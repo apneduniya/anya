@@ -11,9 +11,9 @@ a presentation layer only; it never touches data (see `agents/product/persona.md
 The AI engine is **rocky-proxy** (`@rocky-proxy/sdk`, sibling repo at `../rocky`), which wraps
 the Claude Agent SDK behind a provider-agnostic session contract.
 
-> **STATUS: greenfield.** No application code exists yet. Only `docs/` and `agents/` are
-> populated. Do not assume any module, file, or command in this document already exists —
-> paths below describe the *agreed target*, not the current tree. Verify before referencing.
+> **STATUS: implementation starting.** The floor (`config/`, `lib/`, `db/`) exists; everything
+> above it does not yet. Paths marked *planned* below describe the agreed target, not the current
+> tree — **verify a path exists before referencing it.**
 
 **Before making changes, read:**
 1. `docs/research/platform-research.md` — 27 sections of verified platform research (pricing,
@@ -25,25 +25,46 @@ the Claude Agent SDK behind a provider-agnostic session contract.
 
 Repo root:
 
-- `agents/` - Agent-facing architecture, convention, integration, product, and risk docs.
-- `docs/` - Human-facing docs: research, architecture, decision records.
 - `AGENTS.md` - This file. Agent entry point.
 - `CLAUDE.md` - Pointer to `AGENTS.md`.
-- `README.md` - Human entry point.
+- `README.md` - Human entry point: principles, ADR index, module table.
+- `docs/` - Human docs. `architecture.md`, `research/platform-research.md` (27 sections, sourced),
+  `decisions/` (ADRs 0001-0006 + template).
+- `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
+- `src/` - Application. Module boundaries in `docs/architecture.md` §3.
 
-Planned application layout (see `docs/architecture.md` — **not yet created**):
+Application layout — **built** vs *planned*:
 
-- `src/config/` - Environment schema (zod) and runtime config.
-- `src/transport/` - WhatsApp connection, session persistence, inbound normalisation.
-- `src/identity/` - Sender JID to role resolution; group participant sync.
-- `src/agent/` - rocky-proxy session construction, per-role capability scoping, persona.
-- `src/social/publish/` - Outbound posting adapters (Upload-Post, X).
-- `src/social/listen/` - Listening adapters (twitterapi.io, HikerAPI, LinkedIn post search).
-- `src/insights/` - Mention normalisation, handle extraction, aggregation, sentiment.
-- `src/scheduler/` - Time ticks, rule evaluation, the speak gate.
-- `src/rules/` - Individual proactive-behaviour rule definitions.
-- `src/db/` - Drizzle schema, migrations, repositories.
-- `src/lib/` - Logger, errors, time helpers.
+- **`src/config/`** - Environment schema (zod). The only reader of `process.env`.
+- **`src/lib/`** - Logger, errors, time. Depends on nothing internal.
+- **`src/db/`** - Drizzle schema, migrations, repositories.
+- *`src/transport/`* - WhatsApp connection, session persistence, inbound normalisation.
+- *`src/identity/`* - Sender JID to role resolution; group participant sync.
+- *`src/agent/`* - rocky-proxy session construction, per-role capability scoping, persona.
+- *`src/tools/`* - MCP registration; local tool definitions.
+- *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
+- *`src/social/listen/`* - Listening adapters behind the `ListeningProvider` port.
+- *`src/insights/`* - Handle extraction, aggregation, sentiment, baselines.
+- *`src/scheduler/`* - Tick, rule evaluation, the speak gate.
+- *`src/rules/`* - One file per proactive rule.
+
+**Dependency direction is one-way downward.** `rules/` may use `insights/` and `db/`; `insights/`
+may use `db/` and `lib/`; `lib/` depends on nothing internal. `src/index.ts` is the composition
+root and the only place a vendor is selected.
+
+## Decisions on Record
+
+Read the ADR before changing anything it covers. Each records its rejected alternatives and its
+revisit trigger.
+
+| ADR | Decision |
+|---|---|
+| 0001 | Single package, not a pnpm workspace |
+| 0002 | `zaileys` as the WhatsApp transport, consumed only through `transport/` |
+| ~~0003~~ | ~~Hetzner CX23~~ - superseded by 0004, retained as the fallback |
+| 0004 | Third-party AWS (`ap-south-1`); VM treated as disposable |
+| 0005 | Events local, keyed by `notion_page_id`; state mirrored to Notion, humans edit *intent* |
+| 0006 | Publish via the vendor's shared platform apps (Model A); X stays direct |
 
 ## Core Architectural Rules
 

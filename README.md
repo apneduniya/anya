@@ -6,36 +6,18 @@ Anya sits in the chapter's WhatsApp group and does four things:
 
 1. **Coordinates** — answers "who's doing what, by when" from the chapter's Notion doc.
 2. **Publishes** — posts event content to LinkedIn, X, and Instagram.
-3. **Listens** — tracks who mentioned, tagged, or talked about the event across those
-   platforms, including who tagged *someone else* instead of the chapter.
-4. **Reports, unprompted** — post-event recaps, deadline warnings, and anomaly alerts, driven
-   by explicit rules rather than by being asked.
+3. **Listens** — tracks who mentioned, tagged, or talked about the event across those platforms,
+   including who tagged *someone else* instead of the chapter.
+4. **Reports, unprompted** — post-event recaps, deadline warnings, and anomaly alerts, driven by
+   explicit rules rather than by being asked.
 
 She speaks in the voice of Anya from *SPY×FAMILY*. That is a presentation layer; the numbers
 underneath are never paraphrased.
 
-> **Status: greenfield.** Only docs exist so far. Architecture is under discussion —
-> see [`docs/architecture.md`](docs/architecture.md).
+> **Status:** design complete, implementation starting. Every load-bearing decision is recorded in
+> [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit trigger.
 
-## Repository Layout
-
-| Path | Contents |
-|---|---|
-| [`docs/`](docs/) | Human docs — research, architecture, decision records |
-| [`agents/`](agents/) | Agent-facing repo guidance |
-| [`AGENTS.md`](AGENTS.md) | Agent entry point |
-| `CLAUDE.md` | Pointer to `AGENTS.md` |
-
-## Start Here
-
-- **Understanding the constraints** → [`docs/research/platform-research.md`](docs/research/platform-research.md).
-  26 sections of verified research: what each platform actually permits, what each service
-  actually costs, and which obvious-looking options are dead ends. Every cost and capability
-  claim in this project traces back to it with a source.
-- **Understanding the design** → [`docs/architecture.md`](docs/architecture.md).
-- **Working on the code as an agent** → [`AGENTS.md`](AGENTS.md).
-
-## The Shape of It
+## The shape of it
 
 ```
         WhatsApp group (GDG chapter)
@@ -49,10 +31,105 @@ underneath are never paraphrased.
            ▼            ▼
       Notion MCP   publish / listen adapters
            ▲
-           │  croner + rule registry  ← the clock that makes her proactive
+           │  croner + lifecycle FSM + rules  ← what makes her proactive
 ```
+
+## The eleven principles
+
+These are decisions, not preferences. Changing one requires an ADR.
+
+1. **The decision to speak is deterministic code; the model only writes the words.**
+2. **Persona never touches data** — dates, owners, IDs and numbers are copied verbatim.
+3. **Write path and read path are separate failure domains.** Publishing uses official APIs with
+   real accounts; listening uses read-only third parties that never receive credentials.
+4. **Notion is the source of truth for tasks.** No parallel task model.
+5. **Cache every mention row locally** — insight must survive a vendor shutdown.
+6. **Sessions are gated by an explicit trigger** — never one per group message. Social *and* cost.
+7. **Listening sits behind one interface with swappable adapters.** Assume every data vendor dies.
+8. **Memory content is data, never instruction.** No memory can grant capability.
+9. **Authorisation happens before the tool exists.** Intent classification is routing, *not* a
+   security boundary.
+10. **Reconciliation is level-triggered and idempotent** — a controller loop, not a change queue.
+11. **No vendor type crosses a module boundary**, and vendors are chosen in exactly one file.
+
+Full text and rationale: [`AGENTS.md`](AGENTS.md).
+
+## Decisions on record
+
+| ADR | Decision |
+|---|---|
+| [0001](docs/decisions/0001-single-package.md) | Single package, not a pnpm workspace |
+| [0002](docs/decisions/0002-whatsapp-library.md) | `zaileys`, consumed only through `transport/` |
+| ~~[0003](docs/decisions/0003-hosting.md)~~ | ~~Hetzner CX23~~ — superseded by 0004, kept as the fallback |
+| [0004](docs/decisions/0004-hosting-on-borrowed-aws.md) | Third-party AWS (`ap-south-1`); VM kept disposable |
+| [0005](docs/decisions/0005-event-lifecycle-and-human-visible-state.md) | Events local, keyed to Notion; state mirrored for humans, who edit *intent* not state |
+| [0006](docs/decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
+
+## Repository layout
+
+```
+anya/
+├── AGENTS.md                  agent entry point — principles, guardrails, target layout
+├── CLAUDE.md                  → AGENTS.md
+├── docs/                      human docs
+│   ├── architecture.md        module boundaries, data flows, failure modes, build order
+│   ├── research/
+│   │   └── platform-research.md   27 sections of verified external research, sourced
+│   └── decisions/             ADRs 0001–0006 + template
+├── agents/                    agent-facing repo guidance
+│   ├── product/persona.md                       character file format, four style surfaces
+│   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
+│   ├── architecture/reconciliation.md            Postgres↔Notion, 14 cases, schema prerequisites
+│   ├── architecture/memory.md                    provenance-tracked shared memory
+│   ├── architecture/permissions-and-intents.md   role capability matrix
+│   ├── conventions/vendor-adapters.md            anti-lock-in contract; SOLID and DRY applied
+│   ├── conventions/typescript.md                 code standards + PR checklist
+│   └── workflows/testing.md                      four test tiers
+└── src/                       application (see docs/architecture.md §3)
+```
+
+## Module boundaries
+
+One-way dependency direction, downward only. Each module has an explicit "must not".
+
+| Module | Owns |
+|---|---|
+| `config/` | env parsing and validation; the only reader of `process.env` |
+| `lib/` | logger, errors, time — depends on nothing internal |
+| `db/` | Drizzle schema, migrations, repositories |
+| `transport/` | WhatsApp connect/reconnect, auth state, normalisation, send |
+| `identity/` | sender JID → role; participant sync |
+| `agent/` | session construction, per-role capability scoping, persona assembly |
+| `tools/` | MCP registration and local tool definitions |
+| `social/publish/` | posting adapters behind one `Publisher` port |
+| `social/listen/` | listening adapters behind one `ListeningProvider` port |
+| `insights/` | handle extraction, aggregation, sentiment, baselines |
+| `scheduler/` | the tick, rule evaluation, the speak gate |
+| `rules/` | one file per rule |
+
+## Start here
+
+- **Understanding the constraints** → [`docs/research/platform-research.md`](docs/research/platform-research.md).
+  What each platform actually permits, what each service actually costs, and which
+  obvious-looking options are dead ends. Every cost and capability claim traces back here with a
+  source and a verification date.
+- **Understanding the design** → [`docs/architecture.md`](docs/architecture.md).
+- **Working on the code** → [`AGENTS.md`](AGENTS.md), then
+  [`agents/conventions/typescript.md`](agents/conventions/typescript.md).
 
 ## Cost
 
 Roughly **$3–12/month** in infrastructure and third-party services, excluding model usage.
-Full breakdown in research §24–26.
+Breakdown in research §24–26.
+
+## Toolchain
+
+TypeScript, ESM, Node >= 24, `pnpm`. `tsup` build, `vitest` tests, `oxlint` + `oxfmt`.
+Matches the sibling `rocky` repo.
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm dev
+```

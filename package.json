@@ -1,0 +1,46 @@
+{
+  "name": "anya",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WhatsApp-native operations agent for a GDG chapter",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "packageManager": "pnpm@10.28.2",
+  "scripts": {
+    "build": "tsup",
+    "dev": "node --env-file=.env --watch src/index.ts",
+    "start": "node --env-file=.env dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint .",
+    "format": "oxfmt -c .oxfmtrc.json",
+    "format:check": "oxfmt -c .oxfmtrc.json --check",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:studio": "drizzle-kit studio"
+  },
+  "dependencies": {
+    "croner": "^9.0.0",
+    "drizzle-orm": "^0.44.0",
+    "luxon": "^3.5.0",
+    "pino": "^10.0.0",
+    "postgres": "^3.4.5",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.4.2",
+    "@types/node": "^24.0.0",
+    "drizzle-kit": "^0.31.0",
+    "oxfmt": "^0.5.0",
+    "oxlint": "^1.0.0",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.0"
+  }
+}

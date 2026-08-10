@@ -7,6 +7,11 @@ Matches the sibling `rocky` repo so the team moves between them without friction
 TypeScript, ESM (`"type": "module"`), Node >= 24, `pnpm`. Build with `tsup`, test with `vitest`,
 lint and format with `oxlint` + `oxfmt`.
 
+**Never hand-format.** `pnpm format` is authoritative; the committed style is whatever oxfmt
+produces. `.oxfmtrc.json` carries only options this oxfmt version actually honours — `singleQuote`
+is not among them yet, so the codebase uses double quotes. Do not add config keys the tool ignores;
+a config that lies is worse than no config.
+
 ## Types
 
 - **`strict: true`, and no `any`.** Where a type is genuinely unknown — a vendor response before

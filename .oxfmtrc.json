@@ -1,0 +1,13 @@
+{
+  "printWidth": 100,
+  "tabWidth": 2,
+  "useTabs": false,
+  "semi": true,
+  "trailingComma": "es5",
+  "bracketSpacing": true,
+  "arrowParens": "always",
+  "endOfLine": "lf",
+  "ignorePatterns": ["**/node_modules", "**/dist", "**/drizzle/**", "**/*.md"],
+  "sortImports": { "newlinesBetween": false },
+  "sortPackageJson": true
+}
