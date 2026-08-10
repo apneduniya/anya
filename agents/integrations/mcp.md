@@ -67,10 +67,17 @@ Two independent questions, and the answer to each may differ per source:
 1. **Should Anya have a durable, synced copy of this data?** → a new `DirectorySource`-shaped (or
    analogous) adapter, following `agents/conventions/vendor-adapters.md`'s pattern: one port, a
    new directory per adapter, no vendor type crossing the module boundary, a fake for tests.
-2. **Should Anya be able to call out to it live, mid-conversation?** → an MCP server entry in
-   `SessionOptions.mcpServers`, if a mature one exists for that app; otherwise a local tool
-   definition in `tools/` wrapping the same read-only or write client, gated by the capability
-   system (`identity/access.ts`) exactly like every other tool.
+2. **Should Anya be able to call out to it live, mid-conversation?** → an entry in
+   `SessionOptions.mcpServers` — either a mature external MCP server if one exists for that app,
+   or (**verified against rocky-proxy's actual source**: there is no separate local-tool-
+   registration API — `@rocky-proxy/core`'s `mcpServers` is the only tool-exposure mechanism) a
+   small in-process stdio MCP server wrapping the same read-only or write client, registered the
+   same way as any external one. Either way it is gated by the capability system
+   (`identity/access.ts`, via `allowedTools`/`disallowedTools`) exactly like every other tool —
+   **on the `claude`/`claude-cli` providers only**; Codex's session protocol has no per-session
+   `mcpServers`/`allowedTools`/`disallowedTools` field at all, so capability-gating silently does
+   nothing there. Anya pins to `claude`/`claude-cli`; Codex is not a supported provider for
+   capability-gated sessions.
 
 A source can have either, both, or neither — Notion will likely end up with both (MCP for live
 task queries, and potentially its own `DirectorySource` adapter once "later if we have Notion

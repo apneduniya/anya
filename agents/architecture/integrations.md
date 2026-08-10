@@ -25,12 +25,21 @@ dependency and not a framework adoption; nothing here changes existing code.
   in exactly one file — the composition root) and rule 1 (an `oxlint`-enforced import boundary per
   adapter directory). Ports stay separate, registered individually, exactly as today.
 
+**Correction (2026-08-11), against this page's own first version:** the Action row and checklist
+item 2 below originally said a live integration without a mature MCP server gets "a local tool
+definition in `tools/`," implying rocky-proxy has a local, in-process tool-registration API
+separate from MCP. It does not — verified directly against `@rocky-proxy/core`'s source
+(`core/src/options.ts`, `core/src/tools.ts`): `SessionOptions.mcpServers` is the *only*
+tool-exposure mechanism; `core/src/tools.ts` only normalises tool-use events after the fact, it
+does not register anything. A "local tool" is a small in-process **stdio MCP server**, wired
+through `mcpServers` exactly like an external one — there is no second, simpler path. Fixed below.
+
 ## The four pieces
 
 | Name | What it means for Anya | Where it already lives |
 |---|---|---|
 | **Service** | A persistent, vendor-specific connection or client, constructed once at the composition root. | The existing port+adapter pattern — `WhatsAppTransport`, `DirectorySource`, `Publisher`, `ListeningProvider` (`vendor-adapters.md`). No new code; this is just the name for what's already there. |
-| **Action** (a.k.a. Tool) | A discrete, model-callable operation, visible in a session only if the resolved capability set covers it. | The planned `tools/` module — local tool definitions and MCP server entries (`architecture.md`'s `tools/` row, `permissions-and-intents.md`'s `capabilities → { allowedTools, disallowedTools, mcpServers }`). |
+| **Action** (a.k.a. Tool) | A discrete, model-callable operation, visible in a session only if the resolved capability set covers it. | The planned `tools/` module — every Action is an `mcpServers` entry, external or a small in-process stdio server; there is no separate local-tool API (`architecture.md`'s `tools/` row, `permissions-and-intents.md`'s `capabilities → { allowedTools, disallowedTools, mcpServers }`). Capability gating via `allowedTools`/`disallowedTools` only works on the `claude`/`claude-cli` providers — Codex's session protocol has no per-session field for either, so it is not a supported provider for capability-gated sessions. |
 | **Provider** | Contextual data injected *before* the model decides anything, without a tool call. | `memory.md`'s **recall path** — relevant memories injected as a delimited data block ahead of a turn. Already designed under a different name. |
 | **Evaluator** | Post-turn analysis that decides what, if anything, gets written back. | `memory.md`'s **write path** — the post-turn Haiku classifier proposing candidate memories. Already designed under a different name. |
 
@@ -68,8 +77,10 @@ Unchanged from `mcp.md`, restated as one list:
 1. Does it need a durable, synced copy? → a new port, following `vendor-adapters.md`'s checklist
    (new directory, adapter-owned zod schema, shared error taxonomy, contract test, composition-root
    registration, `oxlint` import boundary).
-2. Does it need live, mid-conversation access? → an MCP server entry in `SessionOptions.mcpServers`
-   if a mature one exists; otherwise a local tool in `tools/`, gated by a `CapabilityKey`.
+2. Does it need live, mid-conversation access? → an `mcpServers` entry — a mature external MCP
+   server if one exists, otherwise a small in-process stdio MCP server wrapping the same client —
+   gated by a `CapabilityKey` via `allowedTools`/`disallowedTools`. Only on `claude`/`claude-cli`
+   sessions; never route a capability-gated integration through Codex.
 3. Does looking someone or something up belong in context automatically, not behind a tool call? →
    a Provider (once the mechanism exists in `agent/`).
 4. Does something said in conversation need to be captured as durable, provenance-tracked fact? →

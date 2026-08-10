@@ -61,7 +61,7 @@ a reason** (§ nothing in the research demands it).
 | `identity/` | sender JID → capability set (ADR 0008: org/domain/role-tier data, not a fixed role); group participant sync | decide *whether* to act on a capability, contain business rules |
 | `directory/` | external people-directory sync (ADR 0009: Google Sheets today, port-based); domain/role fuzzy matching (LLM, scoped strictly to that); reconciling `contacts`/`directory_profiles`/`role_grants` | write to the source directory; touch a `manual`-sourced grant |
 | `agent/` | session construction, per-capability-set scoping, persona assembly | contain business rules |
-| `tools/` | MCP server registration; local tool definitions exposed to the model | call vendors directly |
+| `tools/` | MCP server registration — external servers, or a small in-process stdio MCP server for anything without a mature external one (verified: rocky-proxy has no separate local-tool-registration API, only `mcpServers`) | call vendors directly |
 | `social/publish/` | posting adapters behind one `Publisher` interface | ever be used by `social/listen/` |
 | `social/listen/` | listening adapters behind one `ListeningProvider` interface | ever hold account credentials |
 | `insights/` | handle extraction, aggregation, sentiment classification, baselines | fetch data itself |
