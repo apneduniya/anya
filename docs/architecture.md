@@ -88,12 +88,18 @@ Proactive messages originate in `rules/`, never in the model. Each rule declares
 cooldown, dedupes on `(ruleId, entityId, day)`, and only then asks `agent/` to phrase the
 message. Rationale and the initial rule set: §20.
 
+The full five-layer design — lifecycle FSM, rules, budget, single `speak()` choke point, and
+deployment guardrails — is in
+[`../agents/architecture/lifecycle-and-guardrails.md`](../agents/architecture/lifecycle-and-guardrails.md).
+
 Two rules need special handling from day one:
 - `engagement_anomaly` stays **silent** until ≥5 prior events exist (a rolling median over
   fewer samples is noise).
 - `negative_cluster` routes to an **organiser DM**, never the group.
 
 ### 4.2 Persona is a wrapper, not a transform
+
+Design and character-file format: [`../agents/product/persona.md`](../agents/product/persona.md).
 
 `agent/` assembles a two-layer system prompt: an operational contract (tool rules, output
 shape, "copy dates, owners, IDs verbatim") plus a short voice layer. Long persona prompts
@@ -166,7 +172,9 @@ labels must reflect this (§19).
 |---|---|
 | [0001](decisions/0001-single-package.md) | Single package, not a pnpm workspace |
 | [0002](decisions/0002-whatsapp-library.md) | `zaileys`, consumed only through `transport/` |
-| [0003](decisions/0003-hosting.md) | Hetzner CX23 + Neon Postgres |
+| ~~[0003](decisions/0003-hosting.md)~~ | superseded by 0004; retained as fallback |
+| [0004](decisions/0004-hosting-on-borrowed-aws.md) | Third-party AWS (`ap-south-1`), VM disposable |
+| [0005](decisions/0005-event-lifecycle-and-human-visible-state.md) | Events local, keyed to Notion; state mirrored for humans |
 
 **Still open ❓DISCUSS:**
 
@@ -177,10 +185,8 @@ labels must reflect this (§19).
    default elsewhere. Still inference rather than an explicit statement, so confirm by email.
    The live sub-question is narrower: whether their LinkedIn support covers **personal profiles
    or only organization Pages** (docs say Pages).
-4. **Event lifecycle model.** Is an "event" a Notion database row, or a local entity that
-   references one? Affects whether `scheduler/` reads Notion on every tick.
-5. **Persona regression testing.** `promptfoo` was recommended (§14). Worth wiring from the
-   start, or after the first working reply loop?
+4. **`promptfoo` scope.** Mechanical assertions are agreed for day one; the open part is how much
+   `llm-rubric` calibration is worth before the group sees Anya at all.
 
 ## 9. Build order (proposed)
 
