@@ -185,8 +185,7 @@ labels must reflect this (§19).
    default elsewhere. Still inference rather than an explicit statement, so confirm by email.
    The live sub-question is narrower: whether their LinkedIn support covers **personal profiles
    or only organization Pages** (docs say Pages).
-4. **`promptfoo` scope.** Mechanical assertions are agreed for day one; the open part is how much
-   `llm-rubric` calibration is worth before the group sees Anya at all.
+*(Resolved — see [`decisions/README.md`](decisions/README.md). Nothing open blocks implementation.)*
 
 ## 9. Build order (proposed)
 

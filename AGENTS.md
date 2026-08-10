@@ -71,6 +71,10 @@ These are decisions, not preferences. Changing one requires an ADR in `docs/deci
    may not use. Intent classification is routing and cost control — **not** a security boundary.
 10. **Reconciliation is level-triggered and idempotent.** `reconcile()` reads current desired state
     and converges; it never consumes a change queue.
+11. **No vendor type crosses a module boundary, and vendors are chosen in one file.** Every external
+    service is behind a port with a contract test. Adding a vendor is a new directory plus one line
+    at the composition root — never a branch elsewhere. Do **not** wrap `@rocky-proxy/sdk`; it is
+    already the abstraction.
 
 ## Code Style & Conventions
 
@@ -113,3 +117,6 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/architecture/reconciliation.md` - Postgres/Notion sync, all 14 cases, schema prerequisites
 - `agents/architecture/memory.md` - provenance-tracked shared memory and scopes
 - `agents/architecture/permissions-and-intents.md` - role capability matrix and enforcement
+- `agents/conventions/vendor-adapters.md` - the anti-lock-in contract; SOLID and DRY applied
+- `agents/conventions/typescript.md` - code standards and the PR checklist
+- `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
