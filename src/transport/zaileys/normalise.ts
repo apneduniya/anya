@@ -58,6 +58,7 @@ export function toInboundMessage(
     kind: toMessageKind(ctx.chatType),
     text: ctx.text.length > 0 ? ctx.text : null,
     isMentioned: ctx.isTagMe,
+    isCommand: ctx.isPrefix,
     sentAt: new Date(ctx.timestamp),
     raw,
   };

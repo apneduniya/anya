@@ -183,10 +183,12 @@ for what's tracked as a pending follow-up rather than a blocker.)*
 
 ## 9. Build order (proposed)
 
-1. `config/` + `db/` + `lib/` — the floor.
-2. `transport/` — get a message in and a reply out, no agent involved.
-3. Trigger gate + `identity/` — only respond when addressed, with a role attached.
-4. `agent/` + Notion MCP — "who's doing what" works end to end.
+1. **`config/` + `db/` + `lib/`** — the floor. Built.
+2. **`transport/`** — get a message in and a reply out, no agent involved. Built.
+3. **Trigger gate + `identity/`** — only respond when addressed, with a role attached. Built.
+   `src/index.ts`'s reply is a temporary role-echo, replaced by step 4 — the gate and role
+   resolution themselves are permanent.
+4. `agent/` + Notion MCP — "who's doing what" works end to end. Next.
 5. `social/publish/` — X first (no approval gate, §17), then Upload-Post.
 6. `social/listen/` + `insights/` — X first again, same reason.
 7. `scheduler/` + `rules/` — proactive behaviour last, once there is data worth reporting.

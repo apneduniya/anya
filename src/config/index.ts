@@ -58,6 +58,12 @@ const schema = z.object({
       organiserDmJid: z.string().default(""),
       authMethod: z.enum(["pairing", "qr"]).default("pairing"),
       /**
+       * zaileys computes `MessageContext.isPrefix` from this itself — the
+       * trigger gate (src/identity/trigger.ts) just reads the resulting
+       * `InboundMessage.isCommand` flag, never string-matches a prefix itself.
+       */
+      commandPrefix: z.string().min(1).default("/"),
+      /**
        * E.164 digits, no leading '+' — zaileys' documented pairing-code format.
        * `z.preprocess` maps an empty string (what `.env`'s `KEY=` loads as, not
        * `undefined`) to `undefined` so "not provided" and "blank" mean the same
@@ -131,6 +137,7 @@ function read(env: NodeJS.ProcessEnv) {
       organiserDmJid: env.ANYA_ORGANISER_DM_JID,
       authMethod: env.WHATSAPP_AUTH_METHOD,
       phoneNumber: env.WHATSAPP_PHONE_NUMBER,
+      commandPrefix: env.WHATSAPP_COMMAND_PREFIX,
     },
     notion: {
       token: env.NOTION_TOKEN,

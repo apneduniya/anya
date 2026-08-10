@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { VendorError } from "../../lib/errors.js";
 import type {
   ConnectionState,
+  GroupParticipant,
   InboundMessage,
   Jid,
   SendOptions,
@@ -27,6 +28,11 @@ export interface FakeTransport extends WhatsAppTransport {
   emitMessage(message: InboundMessage): void;
   /** Forces a connection-state transition without going through start()/stop(). */
   emitStateChange(state: ConnectionState): void;
+  /** Sets what getGroupParticipants(groupJid) resolves to for a given group. */
+  setGroupParticipants(
+    groupJid: Jid,
+    participants: readonly GroupParticipant[],
+  ): void;
   readonly sentMessages: readonly SentMessage[];
 }
 
@@ -54,6 +60,7 @@ export function createFakeTransport(
   const messageHandlers = new Set<(message: InboundMessage) => void>();
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const sent: SentMessage[] = [];
+  const groupParticipants = new Map<Jid, readonly GroupParticipant[]>();
   let state: ConnectionState = { status: "disconnected" };
 
   function setState(next: ConnectionState): void {
@@ -106,6 +113,14 @@ export function createFakeTransport(
 
     emitStateChange(next) {
       setState(next);
+    },
+
+    async getGroupParticipants(groupJid): Promise<readonly GroupParticipant[]> {
+      return groupParticipants.get(groupJid) ?? [];
+    },
+
+    setGroupParticipants(groupJid, participants) {
+      groupParticipants.set(groupJid, participants);
     },
 
     get sentMessages() {

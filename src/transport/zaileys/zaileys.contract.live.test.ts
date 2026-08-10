@@ -31,6 +31,7 @@ runWhatsAppTransportContract(
           ? { phoneNumber: config.whatsapp.phoneNumber }
           : {}),
         authStore: { kind: "file", dir: config.whatsapp.sessionDir },
+        commandPrefix: config.whatsapp.commandPrefix,
       },
       // "silent" suppresses output for the contract run itself; the transport's
       // own operational logs are not the thing under test here.

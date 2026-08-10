@@ -75,6 +75,13 @@ export interface InboundMessage {
   /** Raw "was Anya tagged" signal. transport makes no decision from this — it is
    * the trigger-gate's input (phase 3), not transport's business. */
   readonly isMentioned: boolean;
+  /**
+   * Raw "does this start with the configured command prefix" signal (e.g.
+   * `/status`), computed by the adapter from `config.whatsapp.commandPrefix` —
+   * transport makes no decision from this either. Together with `isMentioned`
+   * it is `identity/`'s trigger-gate input (`src/identity/trigger.ts`).
+   */
+  readonly isCommand: boolean;
   readonly sentAt: Date;
   /**
    * Opaque archival payload. Only `repository.ts` reads this, and only to
@@ -119,6 +126,17 @@ export interface TransportCapabilities {
 }
 
 /**
+ * One group participant, as `identity/`'s sync needs it — never the vendor's
+ * own participant shape (Baileys' `GroupParticipant` carries a dozen fields we
+ * don't use, under a `Contact & {...}` type this module has no business
+ * knowing about).
+ */
+export interface GroupParticipant {
+  readonly jid: Jid;
+  readonly isAdmin: boolean;
+}
+
+/**
  * The port. `transport/` owns "WhatsApp connect/reconnect, auth-state
  * persistence, inbound normalisation, outbound send" (docs/architecture.md §3)
  * and must not know about agents, rules, or social platforms — nothing here
@@ -147,4 +165,13 @@ export interface WhatsAppTransport {
    * proactive sends actually belongs (a later phase, not this one).
    */
   send(chatId: Jid, text: string, options?: SendOptions): Promise<SendResult>;
+
+  /**
+   * Fetches the current participant list for a group, with admin flags —
+   * backs `capabilities.groupAdminFlags`. Used by `identity/`'s periodic sync
+   * (`src/identity/sync.ts`), never called per-message: a message from within
+   * the group is itself proof of membership, so this is only needed to learn
+   * *admin* status, which no per-message event carries.
+   */
+  getGroupParticipants(groupJid: Jid): Promise<readonly GroupParticipant[]>;
 }

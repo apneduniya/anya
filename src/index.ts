@@ -8,6 +8,12 @@
 import { loadConfig } from "./config/index.js";
 import { connect } from "./db/index.js";
 import {
+  getContactRole,
+  isTriggered,
+  resolveRole,
+  syncGroupParticipants,
+} from "./identity/index.js";
+import {
   ConfigError,
   createLogger,
   isValidTimezone,
@@ -25,6 +31,9 @@ const TRANSPORT_VENDOR = "zaileys";
 
 /** Re-assert the Postgres advisory lock this often — see the leader-lock note below. */
 const LEADERSHIP_REASSERT_MS = 60_000;
+
+/** How often to refresh WhatsApp admin flags — not per-message; see identity/sync.ts. */
+const GROUP_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
 /** Force-exit if graceful shutdown hasn't completed within this long. */
 const SHUTDOWN_WATCHDOG_MS = 10_000;
@@ -83,6 +92,19 @@ async function main(): Promise<void> {
     }
   }
 
+  let configuredOrganiserDmJid: Jid | null = null;
+  if (config.whatsapp.organiserDmJid) {
+    try {
+      configuredOrganiserDmJid = toJid(config.whatsapp.organiserDmJid);
+    } catch (cause) {
+      throw new ConfigError(
+        "ANYA_ORGANISER_DM_JID is not a valid WhatsApp JID",
+        { organiserDmJid: config.whatsapp.organiserDmJid },
+        { cause },
+      );
+    }
+  }
+
   // ADR 0007: file-based session storage. The `AuthStoreConfig` union exists
   // so switching to the Postgres-backed variant later is a one-line change
   // here plus one function in transport/zaileys/client.ts — never a rewrite.
@@ -93,6 +115,7 @@ async function main(): Promise<void> {
         ? { phoneNumber: config.whatsapp.phoneNumber }
         : {}),
       authStore: { kind: "file", dir: config.whatsapp.sessionDir },
+      commandPrefix: config.whatsapp.commandPrefix,
     },
     { log },
   );
@@ -107,10 +130,6 @@ async function main(): Promise<void> {
       },
     );
 
-    // TEMPORARY (docs/architecture.md §9 step 2 smoke test: "get a message in
-    // and a reply out, no agent involved"). Deleted wholesale once identity/
-    // and the trigger gate (phase 3) subscribe to transport.onMessage instead
-    // — nothing about InboundMessage's shape needs to change for that swap.
     if (configuredGroupJid === null) {
       log.warn(
         { chatId: message.chatId, isGroup: message.isGroup },
@@ -118,23 +137,63 @@ async function main(): Promise<void> {
       );
       return;
     }
-    if (
-      !message.isGroup ||
-      message.chatId !== configuredGroupJid ||
-      message.kind !== "text"
-    ) {
-      return;
-    }
-    if (config.safety.dryRun) {
-      log.info({ chatId: message.chatId }, "dryRun: would echo reply");
-      return;
-    }
-    void transport.send(message.chatId, "pong").catch((err: unknown) => {
-      log.error({ err, chatId: message.chatId }, "echo reply failed");
+
+    // docs/architecture.md §5 steps 2-3: the trigger gate, then role
+    // resolution. Anya only ever reacts within the configured group or the
+    // pre-configured organiser DM — anything else resolves to "unknown" and
+    // gets silence, matching that role's empty capability set
+    // (agents/architecture/permissions-and-intents.md) even before agent/
+    // (phase 4) exists to enforce it formally.
+    const isFromConfiguredGroup =
+      message.isGroup && message.chatId === configuredGroupJid;
+    const isFromOrganiserDm =
+      !message.isGroup &&
+      configuredOrganiserDmJid !== null &&
+      message.chatId === configuredOrganiserDmJid;
+
+    if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
+    if (!isTriggered(message)) return;
+
+    void (async () => {
+      const contactRole = await getContactRole(db, message.senderJid);
+      const role = resolveRole({
+        isGroupMessage: message.isGroup,
+        isFromConfiguredGroup,
+        isFromOrganiserDm,
+        contactRole,
+      });
+
+      // TEMPORARY (docs/architecture.md §9 step 3 smoke test: prove the
+      // trigger gate and role resolution work end to end). The reply text
+      // itself is replaced once agent/ (phase 4) exists — the gate and role
+      // resolution above it are the real, permanent behaviour, not scaffolding.
+      if (config.safety.dryRun) {
+        log.info({ chatId: message.chatId, role }, "dryRun: would reply");
+        return;
+      }
+      await transport.send(message.chatId, `Anya heard you — role: ${role}`);
+    })().catch((err: unknown) => {
+      log.error({ err, chatId: message.chatId }, "trigger-gate reply failed");
     });
   });
 
   await transport.start(); // after the listener is attached — no message dropped between construction and first `connected`
+
+  if (configuredGroupJid !== null) {
+    const runGroupSync = (): void => {
+      void syncGroupParticipants(
+        transport,
+        db,
+        systemClock,
+        configuredGroupJid,
+      ).catch((err: unknown) => {
+        log.error({ err }, "group participant sync failed");
+      });
+    };
+    runGroupSync();
+    const syncTimer = setInterval(runGroupSync, GROUP_SYNC_INTERVAL_MS);
+    syncTimer.unref();
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -174,9 +233,9 @@ async function main(): Promise<void> {
   process.once("SIGINT", () => void shutdown("SIGINT"));
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
-  // TODO(build order, docs/architecture.md §9):
-  //   transport/ → trigger gate + identity/ → agent/ + Notion MCP
-  //   → social/publish/ (X first) → social/listen/ + insights/ → scheduler/ + rules/
+  // TODO(build order, docs/architecture.md §9): transport/ + trigger gate +
+  // identity/ done (phases 2-3) → agent/ + Notion MCP (next) → social/publish/
+  // (X first) → social/listen/ + insights/ → scheduler/ + rules/
 }
 
 main().catch((error: unknown) => {

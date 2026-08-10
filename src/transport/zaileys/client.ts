@@ -28,6 +28,8 @@ export interface ZaileysClientConfig {
   readonly authMethod: "pairing" | "qr";
   readonly phoneNumber?: string;
   readonly authStore: AuthStoreConfig;
+  /** e.g. "/" — zaileys computes `MessageContext.isPrefix` from this itself. */
+  readonly commandPrefix: string;
 }
 
 export function createClient(config: ZaileysClientConfig): Client {
@@ -40,6 +42,7 @@ export function createClient(config: ZaileysClientConfig): Client {
       ? { phoneNumber: config.phoneNumber }
       : {}),
     auth: toAuthStoreBundle(config.authStore),
+    commandPrefix: config.commandPrefix,
     // We drive `connect()` explicitly (see zaileys/index.ts) rather than trust
     // the constructor's implicit auto-connect, so no event listener can race
     // construction — the same reasoning docs/architecture.md §9 step 4 states.

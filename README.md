@@ -14,10 +14,10 @@ Anya sits in the chapter's WhatsApp group and does four things:
 She speaks in the voice of Anya from *SPY×FAMILY*. That is a presentation layer; the numbers
 underneath are never paraphrased.
 
-> **Status:** implementation in progress. The floor (`config/`, `lib/`, `db/`) and `transport/`
-> (phase 2 — connect, persist, a temporary echo-reply smoke test) are built. Every load-bearing
-> decision is recorded in [`docs/decisions/`](docs/decisions/) with its rejected alternatives and
-> its revisit trigger.
+> **Status:** implementation in progress. The floor (`config/`, `lib/`, `db/`), `transport/`
+> (phase 2 — connect, persist, send), and `identity/` (phase 3 — trigger gate, role resolution,
+> group participant sync) are built. Every load-bearing decision is recorded in
+> [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit trigger.
 
 ## The shape of it
 
@@ -90,7 +90,7 @@ anya/
 │   ├── workflows/testing.md                      four test tiers
 │   └── workflows/whatsapp-pairing.md             pairing, re-pairing, auth-exhausted recovery
 └── src/                       application (see docs/architecture.md §3) — config/, lib/, db/,
-                                and transport/ built; the rest planned
+                                transport/, and identity/ built; the rest planned
 ```
 
 ## Module boundaries

@@ -15,6 +15,7 @@ function fixture(
     isFromMe: false,
     isGroup: true,
     isTagMe: false,
+    isPrefix: false,
     timestamp: 1_755_000_000_000,
     ...overrides,
   };
@@ -65,6 +66,15 @@ describe("toInboundMessage", () => {
       true,
     );
     expect(toInboundMessage(fixture({ isTagMe: false }), {})?.isMentioned).toBe(
+      false,
+    );
+  });
+
+  it("maps isPrefix to isCommand without making any decision from it", () => {
+    expect(toInboundMessage(fixture({ isPrefix: true }), {})?.isCommand).toBe(
+      true,
+    );
+    expect(toInboundMessage(fixture({ isPrefix: false }), {})?.isCommand).toBe(
       false,
     );
   });

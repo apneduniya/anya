@@ -57,6 +57,8 @@ export const messageContextSchema = z.object({
   isFromMe: z.boolean(),
   isGroup: z.boolean(),
   isTagMe: z.boolean(),
+  /** Computed by zaileys from `ClientOptions.commandPrefix` (`client.ts`). */
+  isPrefix: z.boolean(),
   timestamp: z.number().int().positive(),
 });
 

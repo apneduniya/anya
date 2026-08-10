@@ -71,4 +71,14 @@ describe("loadConfig", () => {
       /WHATSAPP_PHONE_NUMBER is required/,
     );
   });
+
+  it("defaults the command prefix to '/'", () => {
+    expect(loadConfig(minimal).whatsapp.commandPrefix).toBe("/");
+  });
+
+  it("rejects an empty command prefix rather than silently matching every message", () => {
+    expect(() =>
+      loadConfig({ ...minimal, WHATSAPP_COMMAND_PREFIX: "" }),
+    ).toThrow();
+  });
 });

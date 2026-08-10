@@ -11,9 +11,11 @@
  * disconnects call for a clean stop, not another retry).
  */
 import type { Logger } from "../../lib/logger.js";
+import { toJid } from "../jid.js";
 import type {
   AuthStoreConfig,
   ConnectionState,
+  GroupParticipant,
   InboundMessage,
   SendOptions,
   SendResult,
@@ -32,6 +34,7 @@ export interface ZaileysTransportConfig {
   readonly authMethod: "pairing" | "qr";
   readonly phoneNumber?: string;
   readonly authStore: AuthStoreConfig;
+  readonly commandPrefix: string;
 }
 
 export interface ZaileysTransportDeps {
@@ -53,6 +56,7 @@ export function createZaileysTransport(
       ? { phoneNumber: config.phoneNumber }
       : {}),
     authStore: config.authStore,
+    commandPrefix: config.commandPrefix,
   });
 
   const messageHandlers = new Set<(message: InboundMessage) => void>();
@@ -270,6 +274,26 @@ export function createZaileysTransport(
         return { providerMessageId: key.id ?? null };
       } catch (cause) {
         throw toVendorError(cause, { event: "send", chatId });
+      }
+    },
+
+    async getGroupParticipants(groupJid): Promise<readonly GroupParticipant[]> {
+      try {
+        const metadata = await client.group.metadata(groupJid);
+        return metadata.participants.map(
+          (p): GroupParticipant => ({
+            jid: toJid(p.id),
+            // Baileys carries both a computed boolean and the raw string —
+            // trust the boolean when present, fall back to the string for
+            // older payload shapes rather than assuming either is always set.
+            isAdmin:
+              p.isAdmin === true ||
+              p.admin === "admin" ||
+              p.admin === "superadmin",
+          }),
+        );
+      } catch (cause) {
+        throw toVendorError(cause, { event: "getGroupParticipants", groupJid });
       }
     },
   };

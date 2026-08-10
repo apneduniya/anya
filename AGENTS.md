@@ -11,10 +11,10 @@ a presentation layer only; it never touches data (see `agents/product/persona.md
 The AI engine is **rocky-proxy** (`@rocky-proxy/sdk`, sibling repo at `../rocky`), which wraps
 the Claude Agent SDK behind a provider-agnostic session contract.
 
-> **STATUS: implementation starting.** The floor (`config/`, `lib/`, `db/`) and `transport/`
-> (phase 2 — WhatsApp connect/reconnect, persistence, a temporary echo scaffold) exist; everything
-> above them does not yet. Paths marked *planned* below describe the agreed target, not the
-> current tree — **verify a path exists before referencing it.**
+> **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
+> (phase 2), and `identity/` (phase 3 — trigger gate, role resolution, group participant sync)
+> exist; everything above them does not yet. Paths marked *planned* below describe the agreed
+> target, not the current tree — **verify a path exists before referencing it.**
 
 **Before making changes, read:**
 1. `docs/research/platform-research.md` — 27 sections of verified platform research (pricing,
@@ -42,9 +42,13 @@ Application layout — **built** vs *planned*:
 - **`src/transport/`** - WhatsApp connection, session persistence, inbound normalisation, outbound
   send. `WhatsAppTransport` port in `types.ts`; the `zaileys` adapter is the only place that
   library may be imported (`.oxlintrc.json`-enforced); a `fake` adapter backs the shared contract
-  suite. `src/index.ts` currently wires a **temporary** echo-reply scaffold onto it for the phase 2
-  smoke test — deleted wholesale once `identity/` and the trigger gate (phase 3) subscribe instead.
-- *`src/identity/`* - Sender JID to role resolution; group participant sync.
+  suite.
+- **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
+  both from the raw signal, no string-matching here), `role.ts` (`resolveRole` — pure — and
+  `getContactRole`), `sync.ts` (`syncGroupParticipants` — upserts `waAdmin`, promotes `member` →
+  `organiser` for current WhatsApp admins, **never demotes**). `src/index.ts` wires these onto
+  `transport.onMessage` and replies with the resolved role for now — a **temporary** reply text,
+  replaced once `agent/` (phase 4) exists; the gate and role resolution above it are permanent.
 - *`src/agent/`* - rocky-proxy session construction, per-role capability scoping, persona.
 - *`src/tools/`* - MCP registration; local tool definitions.
 - *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
