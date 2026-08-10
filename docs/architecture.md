@@ -1,0 +1,205 @@
+# System Architecture
+
+**Status: proposal, under discussion.** Nothing here is built. Open questions are marked
+`❓DISCUSS` and should be resolved into `decisions/` records before implementation starts.
+
+All external constraints referenced here are verified in
+[`research/platform-research.md`](research/platform-research.md); section numbers are cited as
+`§n`.
+
+---
+
+## 1. What the system is
+
+A single long-running Node process that:
+
+- holds a WhatsApp Web session and receives group messages,
+- opens a scoped Claude agent session when addressed,
+- reads task state from Notion and publishes to social platforms through adapters,
+- runs a clock that evaluates rules and lets Anya speak on her own initiative.
+
+It is **not** serverless and cannot be. The WhatsApp Web connection is a persistent socket, so
+one always-on process is the irreducible floor (§26).
+
+## 2. Runtime topology
+
+```
+┌─────────────────────────────── VM (single Node process) ───────────────────────────────┐
+│                                                                                        │
+│   transport/          identity/            agent/                                      │
+│   WhatsApp socket ──▶ JID → role ────────▶ session factory ──▶ @rocky-proxy/sdk        │
+│   (zaileys)           (participants        (per-role                │                  │
+│        ▲               + role table)        SessionOptions)         │                  │
+│        │                                                            ▼                  │
+│        │                                          ┌─────────────────────────────┐      │
+│        │                                          │ MCP: Notion  │ local tools  │      │
+│        │                                          └──────┬───────┴──────┬───────┘      │
+│        │                                                 │              │              │
+│        │                                    social/publish/      social/listen/        │
+│        │                                    (Upload-Post, X)     (twitterapi.io,       │
+│        │                                                          HikerAPI, LinkedIn)  │
+│        │                                                                │              │
+│   scheduler/  ◀── rules/ ◀── insights/  ◀────────────────────────────────┘             │
+│   (croner tick)   (registry)  (aggregate + sentiment)                                  │
+│        │                                                                               │
+│        └──▶ speak gate ──▶ transport (proactive message)                               │
+│                                                                                        │
+│                              db/ (drizzle) ──▶ Neon Postgres (managed)                 │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 3. Module boundaries
+
+Single package to start. Each directory below is a module with an explicit public surface;
+several are candidates for extraction into workspace packages later, but **not before there is
+a reason** (§ nothing in the research demands it).
+
+| Module | Owns | Must not |
+|---|---|---|
+| `config/` | env parsing and validation (zod), typed runtime config | read `process.env` anywhere else |
+| `transport/` | WhatsApp connect/reconnect, auth-state persistence, inbound normalisation, outbound send | know about agents, rules, or social platforms |
+| `identity/` | sender JID → role; group participant sync; role table | make capability decisions |
+| `agent/` | session construction, per-role capability scoping, persona assembly | contain business rules |
+| `tools/` | MCP server registration; local tool definitions exposed to the model | call vendors directly |
+| `social/publish/` | posting adapters behind one `Publisher` interface | ever be used by `social/listen/` |
+| `social/listen/` | listening adapters behind one `ListeningProvider` interface | ever hold account credentials |
+| `insights/` | handle extraction, aggregation, sentiment classification, baselines | fetch data itself |
+| `scheduler/` | the tick, rule evaluation order, the speak gate | define individual rules |
+| `rules/` | one file per rule: trigger, reason, cooldown, dedupe key | send messages directly |
+| `db/` | schema, migrations, repositories | contain domain logic |
+| `lib/` | logger, errors, time | depend on any module above |
+
+**Dependency direction is one-way downward.** `rules/` may use `insights/` and `db/`;
+`insights/` may use `db/` and `lib/`; `lib/` depends on nothing internal.
+
+## 4. The five load-bearing decisions
+
+These are the decisions that, if reversed, change the shape of everything else.
+
+### 4.1 Deterministic speak gate
+
+Proactive messages originate in `rules/`, never in the model. Each rule declares:
+
+```
+{ id, trigger, reason, cooldown, dedupeKey }
+```
+
+`scheduler/` evaluates rules, applies a global cap (~3 proactive messages/day) and per-rule
+cooldown, dedupes on `(ruleId, entityId, day)`, and only then asks `agent/` to phrase the
+message. Rationale and the initial rule set: §20.
+
+Two rules need special handling from day one:
+- `engagement_anomaly` stays **silent** until ≥5 prior events exist (a rolling median over
+  fewer samples is noise).
+- `negative_cluster` routes to an **organiser DM**, never the group.
+
+### 4.2 Persona is a wrapper, not a transform
+
+`agent/` assembles a two-layer system prompt: an operational contract (tool rules, output
+shape, "copy dates, owners, IDs verbatim") plus a short voice layer. Long persona prompts
+measurably erode instruction-following, so the voice layer stays small.
+
+Operational payloads are produced by deterministic formatters. Output uses WhatsApp markup
+(`*bold*`, `_italic_`), not Markdown.
+
+### 4.3 Role → capability, resolved before the session exists
+
+`identity/` resolves the sender to a role using group admin flags plus a local role table.
+`agent/` then constructs `SessionOptions` for that role — `allowedTools`, `disallowedTools`,
+`mcpServers`, `systemPrompt`. The rocky-proxy `PermissionHandler` is an enforcement **backstop**,
+not the gate: it has no notion of a requesting human.
+
+### 4.4 Write path and read path never touch
+
+- **Write**: official APIs, real chapter accounts, OAuth. Credentials live in one place and are
+  used by `social/publish/` only.
+- **Read**: third-party services, read-only, **no account credentials or cookies ever**.
+
+A listening vendor disappearing must degrade to "insight unavailable" and nothing more (§21).
+
+### 4.5 Notion owns tasks; Postgres owns Anya's own state
+
+Postgres holds: role assignments, event lifecycle, the mention cache, rule firing history,
+credential metadata (not secrets), and computed baselines. It does **not** hold tasks.
+
+The mention cache is non-negotiable — repeat-attendee and co-tag metrics need local history,
+and it is the only mitigation that survives a vendor shutdown (§22).
+
+## 5. Data flow: an inbound message
+
+1. `transport/` receives a group message, normalises it, persists it.
+2. Trigger gate: is Anya mentioned, or is there a command prefix? If not, **stop** (§7 of
+   `AGENTS.md`; also the primary model-cost control).
+3. `identity/` resolves sender → role.
+4. `agent/` builds or resumes a session with that role's `SessionOptions`.
+5. Model runs; tools resolve through `tools/` to Notion MCP or local adapters.
+6. Reply goes back through `transport/`.
+
+## 6. Data flow: an event insight cycle
+
+1. `scheduler/` fires an event-phase checkpoint (T-7d … T+7d).
+2. `social/listen/` adapters fetch mentions, tagged media, and event-hashtag posts.
+3. `insights/` normalises, extracts every `@handle`, classifies sentiment, writes to the cache.
+4. `insights/` computes the report: tagged us / tagged someone else and who / no tags /
+   sentiment split / new vs repeat attendees.
+5. A rule fires; the speak gate approves; `agent/` phrases it; `transport/` sends it.
+
+**Measurement honesty:** "used the event hashtag without tagging us" is measurable. "Attendees
+who posted about something else" is **not** — it cannot be enumerated on any platform. Metric
+labels must reflect this (§19).
+
+## 7. Failure modes to design for
+
+| Failure | Required behaviour |
+|---|---|
+| Listening vendor dies or repricing | one adapter swap; historical data intact in cache |
+| WhatsApp session invalidated | reconnect with persisted auth state; alert organiser if re-pair needed |
+| LinkedIn token expires (~60 days, programmatic refresh is partner-only, §17) | rule warns the organiser 7 days out |
+| Notion MCP unavailable | degrade to "can't reach the doc", do not guess task state |
+| Model budget exhausted | trigger gate tightens; proactive messages pause before replies do |
+
+## 8. Decisions and open questions
+
+**Settled** — see [`decisions/`](decisions/):
+
+| ADR | Decision |
+|---|---|
+| [0001](decisions/0001-single-package.md) | Single package, not a pnpm workspace |
+| [0002](decisions/0002-whatsapp-library.md) | `zaileys`, consumed only through `transport/` |
+| [0003](decisions/0003-hosting.md) | Hetzner CX23 + Neon Postgres |
+
+**Still open ❓DISCUSS:**
+
+3. **Does Upload-Post supply its own approved Meta/LinkedIn apps?** Evidence now points to
+   **yes** (§27): its docs describe the connect flow as `oauth/{platform}/start` → platform
+   consent screen → "Upload-Post completes the token exchange server-side", and document a
+   custom-credentials option for **YouTube only** — the exception implying a shared app is the
+   default elsewhere. Still inference rather than an explicit statement, so confirm by email.
+   The live sub-question is narrower: whether their LinkedIn support covers **personal profiles
+   or only organization Pages** (docs say Pages).
+4. **Event lifecycle model.** Is an "event" a Notion database row, or a local entity that
+   references one? Affects whether `scheduler/` reads Notion on every tick.
+5. **Persona regression testing.** `promptfoo` was recommended (§14). Worth wiring from the
+   start, or after the first working reply loop?
+
+## 9. Build order (proposed)
+
+1. `config/` + `db/` + `lib/` — the floor.
+2. `transport/` — get a message in and a reply out, no agent involved.
+3. Trigger gate + `identity/` — only respond when addressed, with a role attached.
+4. `agent/` + Notion MCP — "who's doing what" works end to end.
+5. `social/publish/` — X first (no approval gate, §17), then Upload-Post.
+6. `social/listen/` + `insights/` — X first again, same reason.
+7. `scheduler/` + `rules/` — proactive behaviour last, once there is data worth reporting.
+8. Persona and `promptfoo` assertions throughout, not at the end.
+
+Rationale for X first at both steps 5 and 6: it has **no approval gate of any kind** — buy
+prepaid credits and post the same day (§17) — so it is the cheapest path to a working
+end-to-end publish and listen loop. Instagram and LinkedIn depend on a third-party vendor
+relationship being confirmed first (§8.3), which is a waiting task, not a building task.
+
+**No Meta app review is expected to be on the critical path** (§27): posting goes through
+Upload-Post's own app, and Instagram listening goes through HikerAPI rather than the official
+Graph API — so neither `instagram_business_content_publish` nor Instagram Public Content Access
+applies to us. The one requirement that cannot be delegated is that the chapter's Instagram must
+be a **Business or Creator** account, which is a free settings change, not a review.
