@@ -45,11 +45,40 @@ const schema = z.object({
     maxProactivePerDay: z.coerce.number().int().positive().default(3),
   }),
 
-  whatsapp: z.object({
-    sessionDir: z.string().default(".wa-session"),
-    groupJid: z.string().default(""),
-    organiserDmJid: z.string().default(""),
-  }),
+  whatsapp: z
+    .object({
+      sessionDir: z.string().default(".wa-session"),
+      /**
+       * Deliberately not `.min(1)` — an unset group JID puts transport/ into a
+       * friendly discovery mode (every group message logs its chatId) rather than
+       * failing boot, since you don't know the value until you're already
+       * receiving messages from the group. See src/index.ts.
+       */
+      groupJid: z.string().default(""),
+      organiserDmJid: z.string().default(""),
+      authMethod: z.enum(["pairing", "qr"]).default("pairing"),
+      /**
+       * E.164 digits, no leading '+' — zaileys' documented pairing-code format.
+       * `z.preprocess` maps an empty string (what `.env`'s `KEY=` loads as, not
+       * `undefined`) to `undefined` so "not provided" and "blank" mean the same
+       * thing here, same as every other optional secret in this file.
+       */
+      phoneNumber: z.preprocess(
+        (v) => (v === "" ? undefined : v),
+        z
+          .string()
+          .regex(
+            /^\d{8,15}$/,
+            "WHATSAPP_PHONE_NUMBER must be 8-15 digits, no '+' prefix",
+          )
+          .optional(),
+      ),
+    })
+    .refine((w) => w.authMethod !== "pairing" || !!w.phoneNumber, {
+      message:
+        "WHATSAPP_PHONE_NUMBER is required when WHATSAPP_AUTH_METHOD=pairing",
+      path: ["phoneNumber"],
+    }),
 
   notion: z.object({
     token: z.string().default(""),
@@ -100,6 +129,8 @@ function read(env: NodeJS.ProcessEnv) {
       sessionDir: env.WHATSAPP_SESSION_DIR,
       groupJid: env.WHATSAPP_GROUP_JID,
       organiserDmJid: env.ANYA_ORGANISER_DM_JID,
+      authMethod: env.WHATSAPP_AUTH_METHOD,
+      phoneNumber: env.WHATSAPP_PHONE_NUMBER,
     },
     notion: {
       token: env.NOTION_TOKEN,

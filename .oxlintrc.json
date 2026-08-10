@@ -9,12 +9,27 @@
     "no-console": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
-    "typescript/consistent-type-imports": ["warn", { "prefer": "type-imports" }]
+    "typescript/consistent-type-imports": ["warn", { "prefer": "type-imports" }],
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "zaileys",
+            "message": "zaileys may only be imported inside src/transport/zaileys/ (agents/conventions/vendor-adapters.md rule 1)."
+          }
+        ]
+      }
+    ]
   },
   "overrides": [
     {
       "files": ["src/**/*.test.ts"],
       "rules": { "typescript/no-explicit-any": "off" }
+    },
+    {
+      "files": ["src/transport/zaileys/**/*.ts"],
+      "rules": { "no-restricted-imports": "off" }
     }
   ]
 }

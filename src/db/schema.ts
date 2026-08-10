@@ -118,7 +118,23 @@ export const contacts = pgTable("contacts", {
   lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
 });
 
-/** Stored inbound messages. Also the provenance target every memory must reference. */
+/**
+ * Stored inbound messages. Also the provenance target every memory must reference.
+ *
+ * `providerMessageId` + `sourceVendor` + `rawPayload` were added alongside `transport/`
+ * (not in the original migration) to fix a real gap: `id` is a random UUID with no
+ * link to any WhatsApp-provided message ID, so nothing prevented double-insertion on
+ * offline-queue redelivery after a reconnect. Composite-unique on `(chatId,
+ * providerMessageId)` mirrors Baileys' own message-key shape (`remoteJid, id, fromMe`)
+ * rather than assuming a bare global ID. Nullable because Postgres treats NULL as
+ * distinct in a unique index — a message without a resolvable ID just loses dedup
+ * protection instead of failing the insert.
+ *
+ * `rawPayload` is metadata-only by design: `transport/repository.ts`'s
+ * `sanitiseRawPayload` strips text-bearing keys before this is written, so message
+ * content is never duplicated between `body` and this column (AGENTS.md: "do not put
+ * community members' personal data into artifacts" — this is the concrete guard).
+ */
 export const messages = pgTable(
   "messages",
   {
@@ -131,9 +147,18 @@ export const messages = pgTable(
     body: text("body").notNull(),
     kind: text("kind").notNull(),
     sentAt: ts("sent_at").notNull(),
+    /** WhatsApp-provided message id. Nullable — see header note on the unique index. */
+    providerMessageId: text("provider_message_id"),
+    /** Which transport adapter produced this row, e.g. "zaileys" — auditable on adapter swap. */
+    sourceVendor: text("source_vendor").notNull(),
+    /** Metadata only (flags, ids, device info) — text/body stripped before insert. */
+    rawPayload: jsonb("raw_payload"),
     createdAt: now(),
   },
-  (t) => [index("messages_chat_sent_idx").on(t.chatId, t.sentAt)],
+  (t) => [
+    index("messages_chat_sent_idx").on(t.chatId, t.sentAt),
+    uniqueIndex("messages_chat_provider_key").on(t.chatId, t.providerMessageId),
+  ],
 );
 
 // ── Events ───────────────────────────────────────────────────────────────────

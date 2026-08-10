@@ -1,0 +1,276 @@
+/**
+ * `createZaileysTransport` — the only export from this directory, and the only
+ * place in the whole codebase besides `client.ts`/`schema.ts`/`normalise.ts`/
+ * `errors.ts` that may import `zaileys` (AGENTS.md rule 11, enforced by
+ * `.oxlintrc.json`'s restricted-import rule).
+ *
+ * Wires zaileys' events onto the `WhatsAppTransport` port: normalises and
+ * forwards messages, classifies and logs disconnects, and tracks the
+ * `bad-session` tripwire (agents/architecture/lifecycle-and-guardrails.md-style
+ * reasoning: a rule the model doesn't get a vote in — repeated corrupted-creds
+ * disconnects call for a clean stop, not another retry).
+ */
+import type { Logger } from "../../lib/logger.js";
+import type {
+  AuthStoreConfig,
+  ConnectionState,
+  InboundMessage,
+  SendOptions,
+  SendResult,
+  WhatsAppTransport,
+} from "../types.js";
+import { createClient } from "./client.js";
+import {
+  classifyDisconnectFailure,
+  createBadSessionCounter,
+  toVendorError,
+} from "./errors.js";
+import { toInboundMessage } from "./normalise.js";
+import { messageContextSchema } from "./schema.js";
+
+export interface ZaileysTransportConfig {
+  readonly authMethod: "pairing" | "qr";
+  readonly phoneNumber?: string;
+  readonly authStore: AuthStoreConfig;
+}
+
+export interface ZaileysTransportDeps {
+  readonly log: Logger;
+}
+
+/** How many `bad-session` disconnects, within what window, mean "stop trusting the retry." */
+const BAD_SESSION_THRESHOLD = 3;
+const BAD_SESSION_WINDOW_MS = 10 * 60 * 1000;
+
+export function createZaileysTransport(
+  config: ZaileysTransportConfig,
+  deps: ZaileysTransportDeps,
+): WhatsAppTransport {
+  const { log } = deps;
+  const client = createClient({
+    authMethod: config.authMethod,
+    ...(config.phoneNumber !== undefined
+      ? { phoneNumber: config.phoneNumber }
+      : {}),
+    authStore: config.authStore,
+  });
+
+  const messageHandlers = new Set<(message: InboundMessage) => void>();
+  const stateHandlers = new Set<(state: ConnectionState) => void>();
+  const badSessionCounter = createBadSessionCounter({
+    threshold: BAD_SESSION_THRESHOLD,
+    windowMs: BAD_SESSION_WINDOW_MS,
+  });
+
+  let state: ConnectionState = { status: "disconnected" };
+  function setState(next: ConnectionState): void {
+    state = next;
+    for (const handler of stateHandlers) handler(next);
+  }
+
+  client.on("connect", ({ me }) => {
+    log.info({ selfJid: me.id }, "transport: connected");
+    setState({ status: "connected", since: new Date() });
+  });
+
+  client.on("qr", ({ qrString }) => {
+    // Should never fire under authType: "pairing" — logged in case config drifts.
+    log.info("transport: QR ready, scan to pair");
+    setState({ status: "awaiting_auth", method: "qr", qr: qrString });
+  });
+
+  client.on("pairing-code", ({ code }) => {
+    // Intentionally logged at `info`, not redacted: this is the ONLY way an
+    // operator on a headless SSH-only box retrieves it (see
+    // agents/workflows/whatsapp-pairing.md). Unlike the phone number, a
+    // pairing code is single-use and short-lived by zaileys' own authGuard
+    // cooldown, so it is treated like an OTP prompt, not a standing credential.
+    log.info(
+      { code },
+      "transport: pairing code ready — enter this on the dedicated SIM's WhatsApp (Linked Devices > Link with phone number)",
+    );
+    setState({ status: "awaiting_auth", method: "pairing_code", code });
+  });
+
+  client.on("reconnecting", ({ attempt, delayMs, reason }) => {
+    log.warn({ attempt, delayMs, reason }, "transport: reconnecting");
+    setState({ status: "reconnecting", attempt });
+  });
+
+  client.on("auth-exhausted", ({ kind, attempts, max }) => {
+    log.fatal(
+      { kind, attempts, max },
+      "transport: auth attempts exhausted — see agents/workflows/whatsapp-pairing.md#re-pairing",
+    );
+    setState({ status: "auth_exhausted" });
+  });
+
+  client.on("error", ({ error }) => {
+    const vendorError = toVendorError(error, { event: "error" });
+    log.error({ err: vendorError }, "transport: zaileys reported an error");
+  });
+
+  client.on("disconnect", ({ reason, willReconnect }) => {
+    const failure = classifyDisconnectFailure(reason);
+    const vendorError = toVendorError(new Error(`disconnected: ${reason}`), {
+      event: "disconnect",
+      reason,
+      willReconnect,
+    });
+
+    if (reason === "bad-session") {
+      const now = new Date();
+      badSessionCounter.record(now);
+      if (badSessionCounter.tripped(now)) {
+        log.fatal(
+          { reason, failure: vendorError.failure },
+          `transport: fatal disconnect (repeated bad-session) — see agents/workflows/whatsapp-pairing.md#re-pairing`,
+        );
+        setState({ status: "auth_exhausted" });
+        // Stop trusting zaileys' own retry — repeated bad-session means the
+        // creds are corrupted and no amount of retrying fixes that.
+        void client.disconnect().catch((err: unknown) => {
+          log.warn(
+            { err },
+            "transport: error while stopping after bad-session threshold",
+          );
+        });
+        return;
+      }
+      log.error(
+        { reason, failure: vendorError.failure },
+        "transport: disconnected (bad-session, retrying)",
+      );
+      return;
+    }
+
+    if (failure === "unauthorized") {
+      // logged-out / connection-replaced / forbidden — zaileys will not
+      // reconnect and has already cleared local auth.
+      log.fatal(
+        { reason, failure: vendorError.failure },
+        `transport: fatal disconnect (${reason}) — see agents/workflows/whatsapp-pairing.md#re-pairing`,
+      );
+      setState({ status: "auth_exhausted" });
+      return;
+    }
+
+    if (failure === "rate_limited") {
+      log.warn(
+        { reason },
+        "transport: rate-limited — expect a multi-minute delay before reconnect",
+      );
+    } else {
+      log.warn(
+        { reason, willReconnect },
+        "transport: disconnected, reconnect expected",
+      );
+    }
+    setState({ status: "disconnected" });
+  });
+
+  client.on("message", (ctx) => {
+    if (ctx.isFromMe) return; // defense-in-depth alongside zaileys' own default ignoreMe: true
+
+    const parsed = messageContextSchema.safeParse(ctx);
+    if (!parsed.success) {
+      const vendorError = toVendorError(parsed.error, { event: "message" });
+      log.error(
+        { err: vendorError },
+        "transport: dropping a message that failed schema validation",
+      );
+      return;
+    }
+
+    let message: InboundMessage | null;
+    try {
+      message = toInboundMessage(parsed.data, ctx);
+    } catch (cause) {
+      const vendorError = toVendorError(cause, { event: "message" });
+      log.error(
+        { err: vendorError },
+        "transport: dropping a message that failed normalisation",
+      );
+      return;
+    }
+
+    if (message === null) {
+      log.warn(
+        { senderId: parsed.data.senderId },
+        "transport: dropping a message with no resolvable chat id",
+      );
+      return;
+    }
+
+    for (const handler of messageHandlers) handler(message);
+  });
+
+  return {
+    capabilities: {
+      pollDecoding: true,
+      buttons: true,
+      pairingCodeAuth: true,
+      // The library supports history-sync; this adapter deliberately does not
+      // subscribe to it this phase (see docs/decisions/0007 and the module
+      // skeleton's history-sync note) — the flag describes the library, not
+      // our current wiring.
+      fetchHistory: true,
+      groupAdminFlags: true,
+    },
+
+    async start() {
+      setState({ status: "connecting" });
+      await client.connect();
+    },
+
+    async stop() {
+      try {
+        await client.disconnect();
+      } catch (cause) {
+        log.debug(
+          { err: cause },
+          "transport: stop() on an already-stopped client",
+        );
+      }
+      setState({ status: "disconnected" });
+    },
+
+    onMessage(handler) {
+      messageHandlers.add(handler);
+      return () => messageHandlers.delete(handler);
+    },
+
+    onStateChange(handler) {
+      stateHandlers.add(handler);
+      return () => stateHandlers.delete(handler);
+    },
+
+    async send(chatId, text, options?: SendOptions): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw toVendorError(
+          new Error(`cannot send while transport is ${state.status}`),
+          {
+            event: "send",
+            chatId,
+            status: state.status,
+          },
+        );
+      }
+
+      try {
+        let builder = client.send(chatId).text(text);
+        if (options?.mentions && options.mentions.length > 0) {
+          builder = builder.mentions([...options.mentions]);
+        }
+        // NOTE: options.replyToId is accepted by the port for future callers but
+        // not wired here — zaileys' reply() needs a full WAMessageKey (id +
+        // remoteJid + fromMe), which a bare message-id string cannot
+        // reconstruct, and this phase's echo scaffold never quotes a reply.
+        const key = await builder;
+        return { providerMessageId: key.id ?? null };
+      } catch (cause) {
+        throw toVendorError(cause, { event: "send", chatId });
+      }
+    },
+  };
+}

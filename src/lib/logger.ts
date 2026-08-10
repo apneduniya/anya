@@ -26,6 +26,18 @@ const REDACT_PATHS = [
   "config.listen",
   "config.model.anthropicApiKey",
   "headers.authorization",
+  // The dedicated SIM's phone number is longer-lived than the log entries it
+  // appears in and is treated as PII, so it's redacted wherever it might be
+  // logged as a structured field.
+  "config.whatsapp.phoneNumber",
+  "phoneNumber",
+  "*.phoneNumber",
+  // Deliberately NOT redacted: the pairing code (transport/zaileys/index.ts's
+  // `pairing-code` handler logs it at `info`, on purpose). On a headless
+  // SSH-only box, that log line is the ONLY way an operator retrieves it — see
+  // agents/workflows/whatsapp-pairing.md. Unlike the phone number, it is
+  // single-use and short-lived under zaileys' own authGuard cooldown, closer
+  // to an OTP prompt than a standing credential, so it is not in this list.
 ];
 
 export function createLogger(opts: { level: string; pretty: boolean }): Logger {

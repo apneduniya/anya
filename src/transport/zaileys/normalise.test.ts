@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import { toInboundMessage, toMessageKind } from "./normalise.js";
+import type { ParsedMessageContext } from "./schema.js";
+
+function fixture(
+  overrides: Partial<ParsedMessageContext> = {},
+): ParsedMessageContext {
+  return {
+    uniqueId: "hash-abc123",
+    roomId: "120363012345678901@g.us",
+    senderId: "919876543210@s.whatsapp.net",
+    senderName: "Priya",
+    chatType: "text",
+    text: "hello group",
+    isFromMe: false,
+    isGroup: true,
+    isTagMe: false,
+    timestamp: 1_755_000_000_000,
+    ...overrides,
+  };
+}
+
+describe("toMessageKind", () => {
+  it("maps every kind this codebase models", () => {
+    expect(toMessageKind("text")).toBe("text");
+    expect(toMessageKind("image")).toBe("image");
+    expect(toMessageKind("video")).toBe("video");
+    expect(toMessageKind("audio")).toBe("audio");
+    expect(toMessageKind("document")).toBe("document");
+    expect(toMessageKind("sticker")).toBe("sticker");
+    expect(toMessageKind("poll")).toBe("poll");
+  });
+
+  it("degrades every unmodelled vendor kind to 'unsupported', never throws", () => {
+    expect(toMessageKind("contact")).toBe("unsupported");
+    expect(toMessageKind("location")).toBe("unsupported");
+    expect(toMessageKind("buttons")).toBe("unsupported");
+    expect(toMessageKind("unknown")).toBe("unsupported");
+    // A vendor kind not in the known union at all — the type system won't allow
+    // this to happen from a real parse, but the runtime behaviour must still hold.
+    expect(toMessageKind("some-future-kind-we-have-never-seen" as never)).toBe(
+      "unsupported",
+    );
+  });
+});
+
+describe("toInboundMessage", () => {
+  it("maps roomId to chatId, not the vendor's chatId field (which is a message id, not a chat id)", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.chatId).toBe("120363012345678901@g.us");
+  });
+
+  it("maps uniqueId to our provider message id, not the vendor's chatId field", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.id).toBe("hash-abc123");
+  });
+
+  it("maps senderId to a branded senderJid", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.senderJid).toBe("919876543210@s.whatsapp.net");
+  });
+
+  it("maps isTagMe to isMentioned without making any decision from it", () => {
+    expect(toInboundMessage(fixture({ isTagMe: true }), {})?.isMentioned).toBe(
+      true,
+    );
+    expect(toInboundMessage(fixture({ isTagMe: false }), {})?.isMentioned).toBe(
+      false,
+    );
+  });
+
+  it("maps an empty text string to null rather than an empty string", () => {
+    const message = toInboundMessage(fixture({ text: "" }), {});
+    expect(message?.text).toBeNull();
+  });
+
+  it("preserves non-empty text", () => {
+    const message = toInboundMessage(fixture({ text: "hello" }), {});
+    expect(message?.text).toBe("hello");
+  });
+
+  it("converts the epoch-ms timestamp to a Date", () => {
+    const message = toInboundMessage(
+      fixture({ timestamp: 1_755_000_000_000 }),
+      {},
+    );
+    expect(message?.sentAt).toEqual(new Date(1_755_000_000_000));
+  });
+
+  it("carries the raw payload through untouched — sanitisation happens later, in repository.ts", () => {
+    const raw = { text: "hello group", isForwarded: false };
+    const message = toInboundMessage(fixture(), raw);
+    expect(message?.raw).toBe(raw);
+  });
+
+  it("returns null when roomId is unresolvable, rather than fabricating a chat id", () => {
+    expect(toInboundMessage(fixture({ roomId: null }), {})).toBeNull();
+  });
+
+  it("throws on a structurally invalid senderId rather than silently passing it through", () => {
+    expect(() =>
+      toInboundMessage(fixture({ senderId: "not-a-jid" }), {}),
+    ).toThrow(/not a recognised WhatsApp JID/);
+  });
+
+  it("maps a DM context (isGroup false, roomId is the peer's JID) the same way as a group", () => {
+    const message = toInboundMessage(
+      fixture({ isGroup: false, roomId: "919876543210@s.whatsapp.net" }),
+      {},
+    );
+    expect(message?.isGroup).toBe(false);
+    expect(message?.chatId).toBe("919876543210@s.whatsapp.net");
+  });
+});

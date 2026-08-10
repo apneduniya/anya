@@ -1,0 +1,115 @@
+/**
+ * An in-memory `WhatsAppTransport` for unit tests and for driving
+ * `transport.contract.ts` without a network. See
+ * agents/conventions/vendor-adapters.md rule 5: every port needs a fake adapter
+ * so callers above it are testable without a live vendor.
+ */
+import { randomUUID } from "node:crypto";
+import { VendorError } from "../../lib/errors.js";
+import type {
+  ConnectionState,
+  InboundMessage,
+  Jid,
+  SendOptions,
+  SendResult,
+  TransportCapabilities,
+  WhatsAppTransport,
+} from "../types.js";
+
+export interface SentMessage {
+  readonly chatId: Jid;
+  readonly text: string;
+  readonly options: SendOptions | undefined;
+}
+
+export interface FakeTransport extends WhatsAppTransport {
+  /** Delivers a message to every current `onMessage` subscriber. */
+  emitMessage(message: InboundMessage): void;
+  /** Forces a connection-state transition without going through start()/stop(). */
+  emitStateChange(state: ConnectionState): void;
+  readonly sentMessages: readonly SentMessage[];
+}
+
+const DEFAULT_CAPABILITIES: TransportCapabilities = {
+  pollDecoding: true,
+  buttons: true,
+  pairingCodeAuth: true,
+  fetchHistory: true,
+  groupAdminFlags: true,
+};
+
+/**
+ * `capabilitiesOverride` lets a test exercise a "degraded" adapter (e.g. one
+ * lacking `groupAdminFlags`) without touching the real zaileys adapter — the
+ * default matches zaileys' actual capabilities so the fake is a faithful
+ * stand-in unless a test deliberately asks otherwise.
+ */
+export function createFakeTransport(
+  capabilitiesOverride: Partial<TransportCapabilities> = {},
+): FakeTransport {
+  const capabilities: TransportCapabilities = {
+    ...DEFAULT_CAPABILITIES,
+    ...capabilitiesOverride,
+  };
+  const messageHandlers = new Set<(message: InboundMessage) => void>();
+  const stateHandlers = new Set<(state: ConnectionState) => void>();
+  const sent: SentMessage[] = [];
+  let state: ConnectionState = { status: "disconnected" };
+
+  function setState(next: ConnectionState): void {
+    state = next;
+    for (const handler of stateHandlers) handler(next);
+  }
+
+  return {
+    capabilities,
+
+    async start() {
+      setState({ status: "connecting" });
+      setState({ status: "connected", since: new Date() });
+    },
+
+    async stop() {
+      setState({ status: "disconnected" });
+    },
+
+    onMessage(handler) {
+      messageHandlers.add(handler);
+      return () => messageHandlers.delete(handler);
+    },
+
+    onStateChange(handler) {
+      stateHandlers.add(handler);
+      return () => stateHandlers.delete(handler);
+    },
+
+    async send(
+      chatId: Jid,
+      text: string,
+      options?: SendOptions,
+    ): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw new VendorError({
+          vendor: "fake",
+          failure: "unavailable",
+          message: `cannot send while transport is ${state.status}`,
+          context: { chatId, status: state.status },
+        });
+      }
+      sent.push({ chatId, text, options });
+      return { providerMessageId: randomUUID() };
+    },
+
+    emitMessage(message) {
+      for (const handler of messageHandlers) handler(message);
+    },
+
+    emitStateChange(next) {
+      setState(next);
+    },
+
+    get sentMessages() {
+      return sent;
+    },
+  };
+}
