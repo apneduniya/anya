@@ -71,6 +71,7 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0007](docs/decisions/0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 | [0008](docs/decisions/0008-organizations-and-role-tiers.md) | Self-deploy per organization; fully custom domains and role tiers, mapped onto a fixed capability catalog |
 | [0009](docs/decisions/0009-directory-sync.md) | External people-directory sync (Google Sheets today, port-based); LLM used only for fuzzy domain/role matching against real slugs; synced grants tagged so manual grants are never touched |
+| [0010](docs/decisions/0010-vendoring-rocky-proxy.md) | `@rocky-proxy/*` vendored in full into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex vendored but never registered (no per-session tool-scoping field) |
 
 ## Repository layout
 
@@ -82,7 +83,7 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0009 + template
+│   └── decisions/             ADRs 0001–0010 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
@@ -97,6 +98,8 @@ anya/
 │   ├── workflows/testing.md                      four test tiers
 │   ├── workflows/whatsapp-pairing.md             pairing, re-pairing, auth-exhausted recovery
 │   └── workflows/google-sheets-setup.md          service-account setup, sync usage
+├── scripts/                   seed-organization.ts, sync-directory.ts, vendor-rocky-proxy.sh
+├── vendor/rocky-proxy/        @rocky-proxy/* vendored in full (ADR 0010) — no sibling-repo dependency
 └── src/                       application (see docs/architecture.md §3) — config/, lib/, db/,
                                 transport/, identity/, and directory/ built; the rest planned
 ```

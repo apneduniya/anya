@@ -17,8 +17,8 @@
     "start": "node --env-file=.env dist/index.js",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint .",
-    "format": "oxfmt -c .oxfmtrc.json",
-    "format:check": "oxfmt -c .oxfmtrc.json --check",
+    "format": "oxfmt -c .oxfmtrc.json src scripts drizzle.config.ts tsup.config.ts vitest.config.ts vitest.live.config.ts",
+    "format:check": "oxfmt -c .oxfmtrc.json --check src scripts drizzle.config.ts tsup.config.ts vitest.config.ts vitest.live.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:live": "vitest run -c vitest.live.config.ts",
@@ -26,10 +26,12 @@
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "seed:org": "tsx --env-file=.env scripts/seed-organization.ts",
-    "sync:directory": "tsx --env-file=.env scripts/sync-directory.ts"
+    "sync:directory": "tsx --env-file=.env scripts/sync-directory.ts",
+    "vendor:rocky-proxy": "bash scripts/vendor-rocky-proxy.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",
+    "@rocky-proxy/sdk": "file:./vendor/rocky-proxy/sdk",
     "croner": "^9.0.0",
     "drizzle-orm": "^0.44.0",
     "google-auth-library": "^11.0.0",

@@ -2,7 +2,7 @@
   "plugins": ["eslint", "typescript", "import"],
   "env": { "node": true, "es2023": true },
   "categories": { "correctness": "error" },
-  "ignorePatterns": ["dist/**", "node_modules/**", "drizzle/**"],
+  "ignorePatterns": ["dist/**", "node_modules/**", "drizzle/**", "vendor/**"],
   "rules": {
     "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
     "prefer-const": "error",

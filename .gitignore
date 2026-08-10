@@ -2,8 +2,10 @@
 node_modules/
 .pnpm-store/
 
-# Build output
-dist/
+# Build output. Anchored to the repo root — Anya's own tsup output only.
+# vendor/rocky-proxy/*/dist is a vendored build artifact, not this project's
+# own build output, and IS committed — see vendor/rocky-proxy/README.md.
+/dist/
 build/
 *.tsbuildinfo
 

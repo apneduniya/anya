@@ -1,0 +1,35 @@
+{
+  "name": "@rocky-proxy/codex",
+  "version": "0.1.0",
+  "description": "OpenAI Codex adapter for rocky-proxy (codex app-server JSON-RPC over stdio).",
+  "license": "Apache-2.0",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsup --watch",
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint .",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "test": "vitest run",
+    "codex:regen-protocol": "codex app-server generate-ts --out src/protocol/generated"
+  },
+  "dependencies": {
+    "@rocky-proxy/core": "file:../core"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.0"
+  }
+}

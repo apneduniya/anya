@@ -23,6 +23,7 @@
   },
   "include": [
     "src",
+    "scripts",
     "drizzle.config.ts",
     "tsup.config.ts"
   ]

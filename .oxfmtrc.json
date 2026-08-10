@@ -7,7 +7,7 @@
   "bracketSpacing": true,
   "arrowParens": "always",
   "endOfLine": "lf",
-  "ignorePatterns": ["**/node_modules", "**/dist", "**/drizzle/**", "**/*.md"],
+  "ignorePatterns": ["**/node_modules", "**/dist", "**/drizzle/**", "**/*.md", "vendor/**"],
   "sortImports": { "newlinesBetween": false },
   "sortPackageJson": true
 }

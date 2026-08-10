@@ -31,9 +31,15 @@ Repo root:
 - `CLAUDE.md` - Pointer to `AGENTS.md`.
 - `README.md` - Human entry point: principles, ADR index, module table.
 - `docs/` - Human docs. `architecture.md`, `research/platform-research.md` (27 sections, sourced),
-  `decisions/` (ADRs 0001-0006 + template).
+  `decisions/` (ADRs 0001-0010 + template).
 - `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
 - `src/` - Application. Module boundaries in `docs/architecture.md` §3.
+- `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm sync:directory`,
+  `pnpm vendor:rocky-proxy`) — outside `src/`'s module boundaries since none run as part of the
+  live process.
+- `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
+  (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
+  independently-buildable copy rather than depending on the sibling `rocky` repo existing.
 
 Application layout — **built** vs *planned*:
 
@@ -96,6 +102,7 @@ revisit trigger.
 | 0007 | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 | 0008 | Self-deploy one Anya per organization; domains and role tiers are fully custom per-org data, mapped onto a fixed `CapabilityKey` catalog |
 | 0009 | Directory sync from an external people-identity source (Google Sheets today, port-based so Notion is a one-adapter swap); LLM used only for fuzzy domain/role matching against real, schema-constrained slugs; `role_grants.source` tags every synced grant so a `manual` grant can never be touched by the sync |
+| 0010 | `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full (source + build) into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex is vendored but never registered — its session protocol has no per-session tool-scoping field, so capability-gating would silently no-op on it |
 
 ## Core Architectural Rules
 
