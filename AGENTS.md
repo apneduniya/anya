@@ -170,7 +170,11 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/architecture/reconciliation.md` - Postgres/Notion sync, all 14 cases, schema prerequisites
 - `agents/architecture/memory.md` - provenance-tracked shared memory and scopes
 - `agents/architecture/permissions-and-intents.md` - capability catalog, domain scoping, enforcement
+- `agents/architecture/directory-sync.md` - directory sync pipeline, 14 cases best-to-worst
+- `agents/architecture/integrations.md` - Service/Action/Provider/Evaluator vocabulary for external apps
+- `agents/integrations/mcp.md` - batch sync vs live MCP tool access, per-integration
 - `agents/conventions/vendor-adapters.md` - the anti-lock-in contract; SOLID and DRY applied
 - `agents/conventions/typescript.md` - code standards and the PR checklist
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
 - `agents/workflows/whatsapp-pairing.md` - pairing, re-pairing, `auth-exhausted` recovery, restart policy
+- `agents/workflows/google-sheets-setup.md` - service-account setup, `pnpm sync:directory` usage

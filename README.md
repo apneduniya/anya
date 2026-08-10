@@ -90,6 +90,7 @@ anya/
 │   ├── architecture/memory.md                    provenance-tracked shared memory
 │   ├── architecture/permissions-and-intents.md   capability catalog, domain scoping
 │   ├── architecture/directory-sync.md            directory sync pipeline, 14 cases best→worst
+│   ├── architecture/integrations.md              Service/Action/Provider/Evaluator vocabulary
 │   ├── integrations/mcp.md                       batch sync vs live MCP tool access
 │   ├── conventions/vendor-adapters.md            anti-lock-in contract; SOLID and DRY applied
 │   ├── conventions/typescript.md                 code standards + PR checklist
