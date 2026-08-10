@@ -1,6 +1,6 @@
 # 0003. Host on a Hetzner CX23; Postgres on Neon
 
-- **Status:** accepted
+- **Status:** superseded by [0004](0004-hosting-on-borrowed-aws.md) — retained as the documented fallback
 - **Date:** 2026-08-10
 
 ## Context

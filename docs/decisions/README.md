@@ -39,7 +39,8 @@ a reason; "requires a Temporal server plus Elasticsearch on a 4 GB VM (§10)" is
 |---|---|
 | [0001](0001-single-package.md) | Single package, not a pnpm workspace |
 | [0002](0002-whatsapp-library.md) | `zaileys` as the WhatsApp transport, behind `transport/` |
-| [0003](0003-hosting.md) | Hetzner CX23 + Neon Postgres |
+| ~~[0003](0003-hosting.md)~~ | ~~Hetzner CX23~~ — superseded by 0004; retained as the fallback |
+| [0004](0004-hosting-on-borrowed-aws.md) | Third-party AWS instance (`ap-south-1`), VM kept disposable; Neon Postgres |
 
 ## Pending
 
