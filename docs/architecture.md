@@ -159,7 +159,7 @@ labels must reflect this (§19).
 | Failure | Required behaviour |
 |---|---|
 | Listening vendor dies or repricing | one adapter swap; historical data intact in cache |
-| WhatsApp session invalidated | reconnect with persisted auth state; alert organiser if re-pair needed |
+| WhatsApp session invalidated | non-fatal reasons: reconnect with persisted auth state automatically. Fatal reasons (`logged-out`/`connection-replaced`/`forbidden`, or repeated `bad-session`): **logs-only**, naming the re-pair runbook — no organiser-DM alert exists for this case, since the failure *is* the WhatsApp connection (agents/workflows/whatsapp-pairing.md) |
 | LinkedIn token expires (~60 days, programmatic refresh is partner-only, §17) | rule warns the organiser 7 days out |
 | Notion MCP unavailable | degrade to "can't reach the doc", do not guess task state |
 | Model budget exhausted | trigger gate tightens; proactive messages pause before replies do |
@@ -175,17 +175,11 @@ labels must reflect this (§19).
 | ~~[0003](decisions/0003-hosting.md)~~ | superseded by 0004; retained as fallback |
 | [0004](decisions/0004-hosting-on-borrowed-aws.md) | Third-party AWS (`ap-south-1`), VM disposable |
 | [0005](decisions/0005-event-lifecycle-and-human-visible-state.md) | Events local, keyed to Notion; state mirrored for humans |
+| [0006](decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
+| [0007](decisions/0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 
-**Still open ❓DISCUSS:**
-
-3. **Does Upload-Post supply its own approved Meta/LinkedIn apps?** Evidence now points to
-   **yes** (§27): its docs describe the connect flow as `oauth/{platform}/start` → platform
-   consent screen → "Upload-Post completes the token exchange server-side", and document a
-   custom-credentials option for **YouTube only** — the exception implying a shared app is the
-   default elsewhere. Still inference rather than an explicit statement, so confirm by email.
-   The live sub-question is narrower: whether their LinkedIn support covers **personal profiles
-   or only organization Pages** (docs say Pages).
-*(Resolved — see [`decisions/README.md`](decisions/README.md). Nothing open blocks implementation.)*
+*(No open question currently blocks implementation — see [`decisions/README.md`](decisions/README.md)
+for what's tracked as a pending follow-up rather than a blocker.)*
 
 ## 9. Build order (proposed)
 

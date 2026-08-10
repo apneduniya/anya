@@ -14,8 +14,10 @@ Anya sits in the chapter's WhatsApp group and does four things:
 She speaks in the voice of Anya from *SPY×FAMILY*. That is a presentation layer; the numbers
 underneath are never paraphrased.
 
-> **Status:** design complete, implementation starting. Every load-bearing decision is recorded in
-> [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit trigger.
+> **Status:** implementation in progress. The floor (`config/`, `lib/`, `db/`) and `transport/`
+> (phase 2 — connect, persist, a temporary echo-reply smoke test) are built. Every load-bearing
+> decision is recorded in [`docs/decisions/`](docs/decisions/) with its rejected alternatives and
+> its revisit trigger.
 
 ## The shape of it
 
@@ -64,6 +66,7 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0004](docs/decisions/0004-hosting-on-borrowed-aws.md) | Third-party AWS (`ap-south-1`); VM kept disposable |
 | [0005](docs/decisions/0005-event-lifecycle-and-human-visible-state.md) | Events local, keyed to Notion; state mirrored for humans, who edit *intent* not state |
 | [0006](docs/decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
+| [0007](docs/decisions/0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 
 ## Repository layout
 
@@ -75,7 +78,7 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0006 + template
+│   └── decisions/             ADRs 0001–0007 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
@@ -84,8 +87,10 @@ anya/
 │   ├── architecture/permissions-and-intents.md   role capability matrix
 │   ├── conventions/vendor-adapters.md            anti-lock-in contract; SOLID and DRY applied
 │   ├── conventions/typescript.md                 code standards + PR checklist
-│   └── workflows/testing.md                      four test tiers
-└── src/                       application (see docs/architecture.md §3)
+│   ├── workflows/testing.md                      four test tiers
+│   └── workflows/whatsapp-pairing.md             pairing, re-pairing, auth-exhausted recovery
+└── src/                       application (see docs/architecture.md §3) — config/, lib/, db/,
+                                and transport/ built; the rest planned
 ```
 
 ## Module boundaries
