@@ -129,6 +129,36 @@ const schema = z.object({
     main: z.string().default("claude-sonnet-5"),
     cheap: z.string().default("claude-haiku-4-5-20251001"),
   }),
+
+  /**
+   * ADR 0009. Only read by `scripts/sync-directory.ts`, never by the main
+   * process — but kept in this shared schema rather than a parallel one, so
+   * there is still exactly one validated config shape and one reader of
+   * `process.env` in the whole codebase.
+   */
+  directorySync: z.object({
+    spreadsheetId: z.string().default(""),
+    sheetName: z.string().default("Sheet1"),
+    /** Path to the downloaded service-account JSON key file — never the key
+     * content itself in an env var. See agents/workflows/google-sheets-setup.md. */
+    serviceAccountKeyPath: z.string().default(""),
+    /** Used by libphonenumber-js when a row's phone number has no country code. */
+    defaultCountry: z.string().length(2).default("IN"),
+    columns: z.object({
+      phone: z.string().default("Phone"),
+      name: z.string().default("Name"),
+      domain: z.string().default("Domain"),
+      role: z.string().default("Role"),
+      bio: z.string().default("Details"),
+    }),
+    socialColumns: z.object({
+      instagram: z.string().default("Instagram"),
+      linkedin: z.string().default("LinkedIn"),
+      twitter: z.string().default("Twitter"),
+      github: z.string().default("GitHub"),
+      portfolio: z.string().default("Portfolio"),
+    }),
+  }),
 });
 
 export type Config = z.infer<typeof schema>;
@@ -177,6 +207,26 @@ function read(env: NodeJS.ProcessEnv) {
       anthropicApiKey: env.ANTHROPIC_API_KEY,
       main: env.ANYA_MODEL_MAIN,
       cheap: env.ANYA_MODEL_CHEAP,
+    },
+    directorySync: {
+      spreadsheetId: env.DIRECTORY_SHEET_ID,
+      sheetName: env.DIRECTORY_SHEET_NAME,
+      serviceAccountKeyPath: env.DIRECTORY_SERVICE_ACCOUNT_KEY_PATH,
+      defaultCountry: env.DIRECTORY_DEFAULT_COUNTRY,
+      columns: {
+        phone: env.DIRECTORY_COLUMN_PHONE,
+        name: env.DIRECTORY_COLUMN_NAME,
+        domain: env.DIRECTORY_COLUMN_DOMAIN,
+        role: env.DIRECTORY_COLUMN_ROLE,
+        bio: env.DIRECTORY_COLUMN_BIO,
+      },
+      socialColumns: {
+        instagram: env.DIRECTORY_COLUMN_INSTAGRAM,
+        linkedin: env.DIRECTORY_COLUMN_LINKEDIN,
+        twitter: env.DIRECTORY_COLUMN_TWITTER,
+        github: env.DIRECTORY_COLUMN_GITHUB,
+        portfolio: env.DIRECTORY_COLUMN_PORTFOLIO,
+      },
     },
   };
 }

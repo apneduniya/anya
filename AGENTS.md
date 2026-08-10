@@ -12,9 +12,10 @@ The AI engine is **rocky-proxy** (`@rocky-proxy/sdk`, sibling repo at `../rocky`
 the Claude Agent SDK behind a provider-agnostic session contract.
 
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
-> (phase 2), and `identity/` (phase 3 — trigger gate, role resolution, group participant sync)
-> exist; everything above them does not yet. Paths marked *planned* below describe the agreed
-> target, not the current tree — **verify a path exists before referencing it.**
+> (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync), and
+> `directory/` (ADR 0009 — Google Sheets people-identity sync) exist; everything above them does
+> not yet. Paths marked *planned* below describe the agreed target, not the current tree —
+> **verify a path exists before referencing it.**
 
 **Before making changes, read:**
 1. `docs/research/platform-research.md` — 27 sections of verified platform research (pricing,
@@ -54,6 +55,19 @@ Application layout — **built** vs *planned*:
   tier left to promote to, see ADR 0008). `src/index.ts` wires these onto `transport.onMessage` and
   replies with the resolved capability keys for now — a **temporary** reply text, replaced once
   `agent/` (phase 4) exists; the gate and access resolution above it are permanent.
+- **`src/directory/`** - People identity from an external directory (a Google Sheet today — ADR
+  0009). `DirectorySource` port in `types.ts`; `google-sheets/` is the only place
+  `google-spreadsheet`/`google-auth-library` may be imported (`.oxlintrc.json`-enforced), read-only
+  scope; `phone.ts` normalises to E.164 (`libphonenumber-js`, deterministic, no LLM); `row.ts`
+  catches duplicate-phone conflicts before matching ever runs; `llm/` is the *only* place Claude
+  Sonnet is called, scoped strictly to fuzzy domain/role-text matching against this org's real,
+  schema-constrained slugs — never phone parsing, never inventing a slug; `matched-row.ts` resolves
+  blank-vs-unmatched domain/role ambiguity; `plan.ts` is the pure reconciliation diff (level-
+  triggered, same model as `agents/architecture/reconciliation.md`); `reconcile.ts` is the DB-facing
+  load/apply half, filtering to `role_grants.source: "directory_sync"` so a `manual` grant (a chat-
+  driven promotion, once that exists) can never be touched. `scripts/sync-directory.ts` is the
+  orchestration entry point — dry-run by default, `--apply` to write. See
+  `agents/workflows/google-sheets-setup.md`.
 - *`src/agent/`* - rocky-proxy session construction, per-capability-set scoping, persona.
 - *`src/tools/`* - MCP registration; local tool definitions.
 - *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
@@ -81,6 +95,7 @@ revisit trigger.
 | 0006 | Publish via the vendor's shared platform apps (Model A); X stays direct |
 | 0007 | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 | 0008 | Self-deploy one Anya per organization; domains and role tiers are fully custom per-org data, mapped onto a fixed `CapabilityKey` catalog |
+| 0009 | Directory sync from an external people-identity source (Google Sheets today, port-based so Notion is a one-adapter swap); LLM used only for fuzzy domain/role matching against real, schema-constrained slugs; `role_grants.source` tags every synced grant so a `manual` grant can never be touched by the sync |
 
 ## Core Architectural Rules
 

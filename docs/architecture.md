@@ -59,6 +59,7 @@ a reason** (§ nothing in the research demands it).
 | `config/` | env parsing and validation (zod), typed runtime config | read `process.env` anywhere else |
 | `transport/` | WhatsApp connect/reconnect, auth-state persistence, inbound normalisation, outbound send | know about agents, rules, or social platforms |
 | `identity/` | sender JID → capability set (ADR 0008: org/domain/role-tier data, not a fixed role); group participant sync | decide *whether* to act on a capability, contain business rules |
+| `directory/` | external people-directory sync (ADR 0009: Google Sheets today, port-based); domain/role fuzzy matching (LLM, scoped strictly to that); reconciling `contacts`/`directory_profiles`/`role_grants` | write to the source directory; touch a `manual`-sourced grant |
 | `agent/` | session construction, per-capability-set scoping, persona assembly | contain business rules |
 | `tools/` | MCP server registration; local tool definitions exposed to the model | call vendors directly |
 | `social/publish/` | posting adapters behind one `Publisher` interface | ever be used by `social/listen/` |
@@ -195,6 +196,10 @@ for what's tracked as a pending follow-up rather than a blocker.)*
    when multi-organization support and per-domain grants were requested.
    `src/index.ts`'s reply is a temporary role-echo, replaced by step 4 — the gate and role
    resolution themselves are permanent.
+   - **`directory/` (ADR 0009)** — built alongside, off the critical path but feeding the same
+     `role_grants`/`contacts` tables: syncs people identity (phone, name, domain, role, socials)
+     from an external directory (Google Sheets today, port-based). Runs as a standalone script
+     (`pnpm sync:directory`), not part of the message-handling path.
 4. `agent/` + Notion MCP — "who's doing what" works end to end. Next.
 5. `social/publish/` — X first (no approval gate, §17), then Upload-Post.
 6. `social/listen/` + `insights/` — X first again, same reason.

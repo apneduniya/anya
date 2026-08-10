@@ -13,7 +13,7 @@
   "packageManager": "pnpm@10.28.2",
   "scripts": {
     "build": "tsup",
-    "dev": "node --env-file=.env --watch src/index.ts",
+    "dev": "tsx --env-file=.env --watch src/index.ts",
     "start": "node --env-file=.env dist/index.js",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint .",
@@ -25,11 +25,16 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
-    "seed:org": "node --env-file=.env scripts/seed-organization.ts"
+    "seed:org": "tsx --env-file=.env scripts/seed-organization.ts",
+    "sync:directory": "tsx --env-file=.env scripts/sync-directory.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.116.0",
     "croner": "^9.0.0",
     "drizzle-orm": "^0.44.0",
+    "google-auth-library": "^11.0.0",
+    "google-spreadsheet": "^5.3.0",
+    "libphonenumber-js": "^1.13.10",
     "luxon": "^3.5.0",
     "pino": "^10.0.0",
     "postgres": "^3.4.5",
@@ -43,6 +48,7 @@
     "oxfmt": "^0.5.0",
     "oxlint": "^1.0.0",
     "tsup": "^8.3.5",
+    "tsx": "^4.23.12",
     "typescript": "^5.7.0",
     "vitest": "^4.1.0"
   }

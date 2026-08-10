@@ -97,6 +97,19 @@ export const sentimentEnum = pgEnum("sentiment", [
   "negative",
 ]);
 
+/**
+ * Unlike `sourceVendor` elsewhere (plain text, so a vendor swap needs no
+ * migration), this is a small, fixed set of *our own* categories, not a
+ * vendor name — a real enum is appropriate. `directory_sync`-sourced grants
+ * are the only ones a re-sync may ever revoke; `manual` grants are never
+ * touched by it, regardless of what any external source says
+ * (docs/decisions/0009-directory-sync.md).
+ */
+export const roleGrantSourceEnum = pgEnum("role_grant_source", [
+  "manual",
+  "directory_sync",
+]);
+
 // ── People and messages ──────────────────────────────────────────────────────
 
 /**
@@ -221,9 +234,63 @@ export const roleGrants = pgTable(
     grantedBy: text("granted_by").references(() => contacts.jid),
     grantedAt: ts("granted_at").notNull().defaultNow(),
     revokedAt: ts("revoked_at"),
+    /** ADR 0009: which system created this grant, and the only thing a re-sync ever checks
+     * before deciding whether it's allowed to touch a row. */
+    source: roleGrantSourceEnum("source").notNull().default("manual"),
   },
   (t) => [
     index("role_grants_contact_active_idx").on(t.contactJid, t.revokedAt),
+  ],
+);
+
+/**
+ * One row per person synced from an external people-directory (ADR 0009) —
+ * distinct from `memories`: this is externally-maintained structured data
+ * (a Google Sheet today, "later Notion instead"), not provenance-tracked
+ * facts learned from conversation. `sourceSystem` is plain text like
+ * `messages.sourceVendor`, not an enum, so adding a new source needs no
+ * migration. `domainId`/`roleTierId` are set only on a confident match — an
+ * unmatched or ambiguous row is flagged (`needsReview`), never guessed.
+ */
+export const directoryProfiles = pgTable(
+  "directory_profiles",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    contactJid: text("contact_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    displayName: text("display_name"),
+    bio: text("bio"),
+    socials: jsonb("socials")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    domainId: uuid("domain_id").references(() => domains.id, {
+      onDelete: "set null",
+    }),
+    roleTierId: uuid("role_tier_id").references(() => roleTiers.id, {
+      onDelete: "set null",
+    }),
+    /** Raw sheet text, kept even after matching — audit trail for a later re-match. */
+    domainRaw: text("domain_raw"),
+    roleRaw: text("role_raw"),
+    sourceSystem: text("source_system").notNull(),
+    /** The raw sheet row (or future Notion page), archived verbatim — same convention as
+     * `mentions.rawPayload`: lets a normalisation bug be diagnosed without re-fetching. */
+    rawSourceData: jsonb("raw_source_data"),
+    needsReview: boolean("needs_review").notNull().default(false),
+    reviewReason: text("review_reason"),
+    lastSyncedAt: ts("last_synced_at").notNull().defaultNow(),
+    createdAt: now(),
+  },
+  (t) => [
+    uniqueIndex("directory_profiles_org_contact_key").on(
+      t.organizationId,
+      t.contactJid,
+    ),
   ],
 );
 

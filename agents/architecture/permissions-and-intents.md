@@ -106,7 +106,16 @@ which matters in a volunteer group where people will not read a permissions tabl
 There is no in-chat "request approval" flow in v1. It sounds friendly and it is an
 injection-shaped hole: any mechanism where a member's message can cause a highly-privileged action
 to execute is a privilege escalation path in a group anyone can be added to. Members ask an
-organiser directly, out of band. Revisit only with a signed, explicitly-confirmed approval step.
+organiser directly, out of band. Revisit only with a signed, explicitly-confirmed
+approval step — **not** a separate approver, a single confirmation round-trip with the same
+person: Anya states the change back in full ("promote Priya to Design Lead?") and only applies it
+on an explicit yes. This is the intended shape for the future chat-driven promote/demote command
+(deferred to `agent/`, phase 4, since it needs real intent recognition — see
+`docs/decisions/0008-organizations-and-role-tiers.md` and the directory-sync design in
+`agents/architecture/directory-sync.md`): confirmed by the user ahead of that feature being built,
+recorded here so it isn't lost by the time `agent/` exists. The underlying grant-reconciliation
+function this would call is the same one `scripts/sync-directory.ts` uses — only how the intent is
+recognised (a script run today, a confirmed chat command later) differs.
 
 ## Notion permissions are not a substitute
 
