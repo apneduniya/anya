@@ -6,7 +6,7 @@ platforms, and reports post-event insight back to the group — proactively, not
 asked.
 
 She is named after the character from *SPY×FAMILY* and speaks in that voice. The persona is
-a presentation layer only; it never touches data (see `agents/product/persona.md` once written).
+a presentation layer only; it never touches data (see `agents/product/persona.md`).
 
 The AI engine is **rocky-proxy** (`@rocky-proxy/sdk`, sibling repo at `../rocky`), which wraps
 the Claude Agent SDK behind a provider-agnostic session contract.
@@ -16,7 +16,7 @@ the Claude Agent SDK behind a provider-agnostic session contract.
 > paths below describe the *agreed target*, not the current tree. Verify before referencing.
 
 **Before making changes, read:**
-1. `docs/research/platform-research.md` — 26 sections of verified platform research (pricing,
+1. `docs/research/platform-research.md` — 27 sections of verified platform research (pricing,
    API limits, legal constraints). Every external cost and capability claim in this project
    traces back to it.
 2. `docs/architecture.md` — the proposed system architecture and module boundaries.
