@@ -3,12 +3,16 @@
 Who may ask Anya for what. Not everyone in the chapter group can edit Notion or publish to the
 chapter's social accounts.
 
+> Superseded by ADR 0008 since this page was first written: there is no fixed `organiser`/`core`/
+> `member` role anymore, and no `CAPABILITIES[role]` constant. Tier *names* are fully custom per
+> organization; what replaces name-matching is below.
+
 ## Three layers, and only two are security boundaries
 
 | Layer | Job | Security boundary? |
 |---|---|---|
 | **Intent classification** | routing and cost control | **No** |
-| **Role → capability** (`SessionOptions`) | what tools exist in the session | **Yes** |
+| **Access resolution** (`identity/access.ts`) | what capabilities exist for this session | **Yes** |
 | **`PermissionHandler`** | last-line veto on a tool call | **Yes** |
 
 **Intent classification is not a security boundary.** A classifier can be talked out of its
@@ -17,77 +21,92 @@ classifier as the gate has built an authorisation system out of a suggestion. It
 two other reasons: it stops an expensive session from opening for a message that will be refused
 anyway, and it produces a clear refusal message instead of a confusing tool failure.
 
-## Roles
+## Capabilities, not roles (ADR 0008)
 
-Resolved by `identity/` from WhatsApp group admin flags plus a local role table (a person can be
-promoted without being a WhatsApp group admin).
+Fully custom role-tier names per organization (`role_tiers.slug`, e.g. GDG's `top_lead`/
+`domain_lead`/`core`/`member` — one organization's choice, not a fixed set) mean a tier's *name*
+carries no fixed meaning across organizations. What Anya can actually do is a fixed, code-owned
+catalog instead — `src/identity/capabilities.ts`'s `CapabilityKey`:
 
-| Role | Source |
+| Key | What it gates |
 |---|---|
-| `organiser` | group admin/superadmin, or local role table |
-| `core` | local role table |
-| `member` | default for anyone in the group |
-| `unknown` | not in the group (DM from a non-member) |
+| `ask_status` | What's happening, who owns what |
+| `ask_own_memory` | `/whatdoyouknow`, `/forget` |
+| `ask_insight_summary` | Event analytics, aggregates only |
+| `ask_insight_full` | Event analytics, including per-person breakdowns |
+| `notion_write` | Create/edit tasks, assign owners |
+| `publish_social` | Post to LinkedIn / X / Instagram |
+| `event_admin` | Change event dates, cancel, override a proactive rule |
+| `memory_promote` | Widen a memory's scope |
 
-## Capability matrix
+**Which tier holds which key is organization data**, not code — `role_tiers.capabilities` (jsonb),
+set by that organization's profile file and loaded by `pnpm seed:org`
+(`src/identity/organizations/gdg.example.ts` is GDG's own choices, not a default Anya assumes for
+anyone else). Two things this preserves from the original design, restated per-tier rather than
+per-role-name:
 
-| Intent | `organiser` | `core` | `member` | `unknown` |
-|---|---|---|---|---|
-| `ask_status` — what's happening, who owns what | ✅ | ✅ | ✅ | ❌ |
-| `ask_own_memory` — `/whatdoyouknow`, `/forget` | ✅ | ✅ | ✅ | ❌ |
-| `ask_insight` — event analytics | ✅ | ✅ | summary only | ❌ |
-| `notion_write` — create/edit tasks, assign owners | ✅ | ✅ | ❌ | ❌ |
-| `publish_social` — post to LinkedIn / X / Instagram | ✅ | ❌ | ❌ | ❌ |
-| `event_admin` — change dates, cancel, override rules | ✅ | ❌ | ❌ | ❌ |
-| `memory_promote` — widen a memory's scope | ✅ | ❌ | ❌ | ❌ |
+- **`publish_social` should stay held by very few tiers.** Publishing is irreversible and public. A
+  wrong post on the chapter's LinkedIn cannot be quietly undone, and the write path is the half of
+  the system designed to be reliable.
+- **A tier can hold `ask_insight_summary` without `ask_insight_full`.** Aggregates yes, per-person
+  breakdowns of named community members no (see [`memory.md`](memory.md) on profiling) — this is a
+  config choice per tier now, not a hardcoded `member` special case.
 
-Two deliberate choices:
+## Domain scoping
 
-- **`publish_social` is organiser-only.** Publishing is irreversible and public. A wrong post on the
-  chapter's LinkedIn cannot be quietly undone, and the write path is the half of the system designed
-  to be reliable.
-- **`member` gets `ask_insight` as summary only.** Aggregates yes; per-person breakdowns of named
-  community members no (see [`memory.md`](memory.md) on profiling).
+A grant (`role_grants`) is either org-wide (`domainId: null` — a top lead, or the implicit default
+for anyone with no grants at all) or scoped to one domain. **This is what makes a cross-domain
+helper free rather than a special case**: a Web3 lead who also has design expertise is simply a
+second grant row, `domainId: design`, alongside their primary Web3 grant — nothing distinguishes
+"primary" from "extra" access, because that distinction was never load-bearing.
+
+Resolution (`identity/capabilities.ts`'s `resolveCapabilities`): asking with no domain in play
+counts only org-wide grants; asking about a specific domain counts org-wide grants **and** grants
+scoped to that domain. A Web3-only grant never leaks into a Design-tagged action.
 
 ## How it is enforced
 
-The matrix is a single exported constant. `agent/` reads it and builds `SessionOptions`:
+`identity/access.ts`'s `resolveAccess` returns a capability *set*, not a role. `agent/` (phase 4)
+reads it to build `SessionOptions`:
 
 ```ts
-CAPABILITIES[role] → { allowedTools, disallowedTools, mcpServers }
+capabilities → { allowedTools, disallowedTools, mcpServers }
 ```
 
-A `member` session simply **does not contain** the Notion write tool or the publish tool. There is
-nothing to refuse because there is nothing to call. This is why the matrix must be one constant and
-not scattered conditionals — the whole authorisation surface should be readable on one screen and
-snapshot-testable.
+A session for someone without `notion_write` simply **does not contain** the Notion write tool.
+There is nothing to refuse because there is nothing to call.
 
-`PermissionHandler` then backstops it: any tool call not explicitly permitted for the role is denied
-even if it somehow appears. rocky-proxy's `PermissionRequest` carries **no requesting-human
-identity**, so the handler is closed over the role at session construction time.
+`PermissionHandler` then backstops it: any tool call not covered by the resolved capability set is
+denied even if it somehow appears. rocky-proxy's `PermissionRequest` carries **no requesting-human
+identity**, so the handler is closed over the resolved set at session construction time.
 
 ## Flow
 
 1. Trigger gate: is Anya addressed? If not, stop.
-2. `identity/` resolves sender → role.
+2. `identity/`'s `getOrganization` + `resolveAccess` resolve a capability set for the sender (and,
+   if the triggering action names one, a domain).
 3. Cheap intent classification (Haiku) → intent label.
-4. **If `CAPABILITIES[role]` excludes the intent, refuse now** — in Anya's voice, naming what the
-   person *can* do. No session is opened. This is the cost control.
-5. Otherwise open the session scoped to that role.
-6. Model runs against only the tools that role has.
+4. **If the resolved set excludes the intent's capability key, refuse now** — in Anya's voice,
+   naming what the person *can* do. No session is opened. This is the cost control.
+5. Otherwise open the session scoped to that capability set.
+6. Model runs against only the tools that set covers.
+
+The pre-configured organiser DM (`ANYA_ORGANISER_DM_JID`) bypasses this entirely — every capability
+key, unconditionally, from config rather than the grants table, so the person setting an
+organization up is never locked out of the system they're setting up (`identity/access.ts`).
 
 ## Refusals should be useful
 
-A refusal names the capability and the route to it: *"Anya can't post that — only organisers can.
-Ask one of them, or Anya can draft it for you."* Offering the adjacent permitted action turns a wall
-into a handoff, which matters in a volunteer group where people will not read a permissions table.
+A refusal names the capability and the route to it: *"Anya can't post that — ask an organiser, or
+Anya can draft it for you."* Offering the adjacent permitted action turns a wall into a handoff,
+which matters in a volunteer group where people will not read a permissions table.
 
 ## Escalation, deliberately absent
 
 There is no in-chat "request approval" flow in v1. It sounds friendly and it is an
-injection-shaped hole: any mechanism where a member's message can cause an organiser-level action to
-execute is a privilege escalation path in a group anyone can be added to. Members ask organisers
-directly, out of band. Revisit only with a signed, explicitly-confirmed approval step.
+injection-shaped hole: any mechanism where a member's message can cause a highly-privileged action
+to execute is a privilege escalation path in a group anyone can be added to. Members ask an
+organiser directly, out of band. Revisit only with a signed, explicitly-confirmed approval step.
 
 ## Notion permissions are not a substitute
 

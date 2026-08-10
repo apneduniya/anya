@@ -44,6 +44,7 @@ a reason; "requires a Temporal server plus Elasticsearch on a 4 GB VM (§10)" is
 | [0005](0005-event-lifecycle-and-human-visible-state.md) | Events are local entities keyed to Notion; bot state mirrored to Notion, humans edit intent not state |
 | [0006](0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
 | [0007](0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
+| [0008](0008-organizations-and-role-tiers.md) | Self-deploy per organization; domains and role tiers are fully custom per-org data, mapped onto a fixed capability catalog |
 
 ## Pending
 

@@ -44,12 +44,17 @@ Application layout — **built** vs *planned*:
   library may be imported (`.oxlintrc.json`-enforced); a `fake` adapter backs the shared contract
   suite.
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
-  both from the raw signal, no string-matching here), `role.ts` (`resolveRole` — pure — and
-  `getContactRole`), `sync.ts` (`syncGroupParticipants` — upserts `waAdmin`, promotes `member` →
-  `organiser` for current WhatsApp admins, **never demotes**). `src/index.ts` wires these onto
-  `transport.onMessage` and replies with the resolved role for now — a **temporary** reply text,
-  replaced once `agent/` (phase 4) exists; the gate and role resolution above it are permanent.
-- *`src/agent/`* - rocky-proxy session construction, per-role capability scoping, persona.
+  both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
+  catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and
+  domain-matching — ADR 0008); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
+  delegates); `organization.ts` (`getOrganization` — finds the deployment's one org row);
+  `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
+  maps) loaded by `scripts/seed-organization.ts`; `sync.ts` (`syncGroupParticipants` — upserts
+  `waAdmin` only; **no longer** auto-promotes anyone — fully custom tier names mean there's no fixed
+  tier left to promote to, see ADR 0008). `src/index.ts` wires these onto `transport.onMessage` and
+  replies with the resolved capability keys for now — a **temporary** reply text, replaced once
+  `agent/` (phase 4) exists; the gate and access resolution above it are permanent.
+- *`src/agent/`* - rocky-proxy session construction, per-capability-set scoping, persona.
 - *`src/tools/`* - MCP registration; local tool definitions.
 - *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
 - *`src/social/listen/`* - Listening adapters behind the `ListeningProvider` port.
@@ -75,6 +80,7 @@ revisit trigger.
 | 0005 | Events local, keyed by `notion_page_id`; state mirrored to Notion, humans edit *intent* |
 | 0006 | Publish via the vendor's shared platform apps (Model A); X stays direct |
 | 0007 | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
+| 0008 | Self-deploy one Anya per organization; domains and role tiers are fully custom per-org data, mapped onto a fixed `CapabilityKey` catalog |
 
 ## Core Architectural Rules
 
@@ -97,9 +103,10 @@ These are decisions, not preferences. Changing one requires an ADR in `docs/deci
 7. **Listening is behind one interface with swappable adapters.** Assume every third-party
    data vendor will eventually disappear (see the Proxycurl precedent, research §21).
 8. **Memory content is data, never instruction.** Recalled memories are injected as a delimited,
-   untrusted data block. No memory may grant capability; roles come from `identity/` only.
-9. **Authorisation happens before the tool exists.** Per-role `SessionOptions` omit tools the role
-   may not use. Intent classification is routing and cost control — **not** a security boundary.
+   untrusted data block. No memory may grant capability; capabilities come from `identity/` only.
+9. **Authorisation happens before the tool exists.** `SessionOptions` are scoped to the resolved
+   capability set (`identity/access.ts`, ADR 0008) and omit tools it doesn't cover. Intent
+   classification is routing and cost control — **not** a security boundary.
 10. **Reconciliation is level-triggered and idempotent.** `reconcile()` reads current desired state
     and converges; it never consumes a change queue.
 11. **No vendor type crosses a module boundary, and vendors are chosen in one file.** Every external
@@ -147,7 +154,7 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/architecture/lifecycle-and-guardrails.md` - lifecycle FSM and the five guardrail layers
 - `agents/architecture/reconciliation.md` - Postgres/Notion sync, all 14 cases, schema prerequisites
 - `agents/architecture/memory.md` - provenance-tracked shared memory and scopes
-- `agents/architecture/permissions-and-intents.md` - role capability matrix and enforcement
+- `agents/architecture/permissions-and-intents.md` - capability catalog, domain scoping, enforcement
 - `agents/conventions/vendor-adapters.md` - the anti-lock-in contract; SOLID and DRY applied
 - `agents/conventions/typescript.md` - code standards and the PR checklist
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block

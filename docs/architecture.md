@@ -58,8 +58,8 @@ a reason** (§ nothing in the research demands it).
 |---|---|---|
 | `config/` | env parsing and validation (zod), typed runtime config | read `process.env` anywhere else |
 | `transport/` | WhatsApp connect/reconnect, auth-state persistence, inbound normalisation, outbound send | know about agents, rules, or social platforms |
-| `identity/` | sender JID → role; group participant sync; role table | make capability decisions |
-| `agent/` | session construction, per-role capability scoping, persona assembly | contain business rules |
+| `identity/` | sender JID → capability set (ADR 0008: org/domain/role-tier data, not a fixed role); group participant sync | decide *whether* to act on a capability, contain business rules |
+| `agent/` | session construction, per-capability-set scoping, persona assembly | contain business rules |
 | `tools/` | MCP server registration; local tool definitions exposed to the model | call vendors directly |
 | `social/publish/` | posting adapters behind one `Publisher` interface | ever be used by `social/listen/` |
 | `social/listen/` | listening adapters behind one `ListeningProvider` interface | ever hold account credentials |
@@ -108,12 +108,16 @@ measurably erode instruction-following, so the voice layer stays small.
 Operational payloads are produced by deterministic formatters. Output uses WhatsApp markup
 (`*bold*`, `_italic_`), not Markdown.
 
-### 4.3 Role → capability, resolved before the session exists
+### 4.3 Capability resolution, resolved before the session exists
 
-`identity/` resolves the sender to a role using group admin flags plus a local role table.
-`agent/` then constructs `SessionOptions` for that role — `allowedTools`, `disallowedTools`,
-`mcpServers`, `systemPrompt`. The rocky-proxy `PermissionHandler` is an enforcement **backstop**,
-not the gate: it has no notion of a requesting human.
+`identity/` resolves the sender to a **capability set** — ADR 0008, superseding an earlier flat
+4-role design. Fully custom role-tier names per organization mean a tier's name has no fixed
+meaning; `role_tiers.capabilities` (org-configured jsonb, keyed by the fixed `CapabilityKey`
+catalog) is what a `role_grants` row actually confers, unioned across every non-revoked grant a
+contact holds, org-wide and domain-matching. `agent/` then constructs `SessionOptions` from that
+set — `allowedTools`, `disallowedTools`, `mcpServers`, `systemPrompt`. The rocky-proxy
+`PermissionHandler` is an enforcement **backstop**, not the gate: it has no notion of a requesting
+human. Full design: [`../agents/architecture/permissions-and-intents.md`](../agents/architecture/permissions-and-intents.md).
 
 ### 4.4 Write path and read path never touch
 
@@ -177,6 +181,7 @@ labels must reflect this (§19).
 | [0005](decisions/0005-event-lifecycle-and-human-visible-state.md) | Events local, keyed to Notion; state mirrored for humans |
 | [0006](decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
 | [0007](decisions/0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
+| [0008](decisions/0008-organizations-and-role-tiers.md) | Self-deploy per organization; fully custom domains and role tiers, mapped onto a fixed capability catalog |
 
 *(No open question currently blocks implementation — see [`decisions/README.md`](decisions/README.md)
 for what's tracked as a pending follow-up rather than a blocker.)*
@@ -185,7 +190,9 @@ for what's tracked as a pending follow-up rather than a blocker.)*
 
 1. **`config/` + `db/` + `lib/`** — the floor. Built.
 2. **`transport/`** — get a message in and a reply out, no agent involved. Built.
-3. **Trigger gate + `identity/`** — only respond when addressed, with a role attached. Built.
+3. **Trigger gate + `identity/`** — only respond when addressed, with a capability set attached.
+   Built, including organizations/domains/role tiers (ADR 0008) — added after the initial build
+   when multi-organization support and per-domain grants were requested.
    `src/index.ts`'s reply is a temporary role-echo, replaced by step 4 — the gate and role
    resolution themselves are permanent.
 4. `agent/` + Notion MCP — "who's doing what" works end to end. Next.

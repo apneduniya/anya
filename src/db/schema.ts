@@ -56,14 +56,6 @@ export const eventStateEnum = pgEnum("event_state", [
   "cancelled",
 ]);
 
-/** Roles resolved by `identity/` (agents/architecture/permissions-and-intents.md). */
-export const roleEnum = pgEnum("role", [
-  "organiser",
-  "core",
-  "member",
-  "unknown",
-]);
-
 export const platformEnum = pgEnum("platform", [
   "x",
   "linkedin",
@@ -107,16 +99,133 @@ export const sentimentEnum = pgEnum("sentiment", [
 
 // ── People and messages ──────────────────────────────────────────────────────
 
+/**
+ * A WhatsApp identity Anya has seen a message from. Global, not
+ * organization-scoped — under the self-deploy-per-org model (ADR 0008) a
+ * single deployment's database already belongs to one organization, so every
+ * contact in it is implicitly that organization's.
+ *
+ * The flat `role` enum this table used to carry (organiser/core/member) is
+ * superseded by `roleGrants` + `roleTiers` (ADR 0008) — fully custom tier
+ * names per organization can't be a fixed enum column. `waAdmin` survives:
+ * it is a WhatsApp platform fact (is this JID a group admin), independent of
+ * any organization's own tier configuration, and `identity/sync.ts` still
+ * uses it to decide which grants to propose.
+ */
 export const contacts = pgTable("contacts", {
   jid: text("jid").primaryKey(),
   pushName: text("push_name"),
-  /** Local role table. A person can be promoted without being a WhatsApp group admin. */
-  role: roleEnum("role").notNull().default("member"),
-  /** Last seen admin flag from group metadata, for audit; `role` is authoritative. */
+  /** Last-synced WhatsApp group admin flag, for audit and grant sync — see identity/sync.ts. */
   waAdmin: boolean("wa_admin").notNull().default(false),
   firstSeenAt: ts("first_seen_at").notNull().defaultNow(),
   lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
 });
+
+// ── Organizations, domains, and role tiers (ADR 0008) ───────────────────────
+
+/**
+ * One row per deployment's own organization (self-deploy-per-org, ADR 0008).
+ * `timezone` is a declarative record matching the profile config, not the
+ * runtime source of truth — `config.chapterTimezone` (env, read at boot) is,
+ * so the process can start before any DB read.
+ */
+export const organizations = pgTable(
+  "organizations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    timezone: text("timezone").notNull().default("Asia/Kolkata"),
+    createdAt: now(),
+  },
+  (t) => [uniqueIndex("organizations_slug_key").on(t.slug)],
+);
+
+/**
+ * Per-organization data, not a global enum — a different organization has a
+ * completely different domain list, added by seeding a profile, never a
+ * code change (ADR 0008).
+ */
+export const domains = pgTable(
+  "domains",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    /** Free-text, unenforced (ADR 0008) — e.g. "tech"/"non-tech" for GDG. A
+     * different organization may have no such grouping, or a different one. */
+    category: text("category"),
+    createdAt: now(),
+  },
+  (t) => [uniqueIndex("domains_org_slug_key").on(t.organizationId, t.slug)],
+);
+
+/**
+ * Fully custom per organization (ADR 0008 — the user's explicit choice over a
+ * fixed shared hierarchy). `capabilities` is keyed by the fixed catalog in
+ * `src/identity/capabilities.ts`'s `CapabilityKey` — the *keys* Anya can
+ * check are code-owned and finite; *which tier holds which key* is org data.
+ */
+export const roleTiers = pgTable(
+  "role_tiers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    capabilities: jsonb("capabilities")
+      .$type<Record<string, boolean>>()
+      .notNull()
+      .default({}),
+    createdAt: now(),
+  },
+  (t) => [uniqueIndex("role_tiers_org_slug_key").on(t.organizationId, t.slug)],
+);
+
+/**
+ * Multi-row per person, by design — this is what makes a cross-domain grant
+ * (a Web3 lead who also has design expertise) a second ordinary row instead
+ * of a special case (ADR 0008). `domainId` nullable = an org-wide grant (a
+ * top lead, or the general-member default); non-null scopes the grant to
+ * that one domain.
+ *
+ * `revokedAt` is a tombstone, never a hard delete — same pattern as
+ * `memories.forgottenReason`, so "who granted this, and who revoked it" stays
+ * answerable. No DB-level uniqueness on active grants: preventing a duplicate
+ * active grant for the same (contact, domain, tier) is an application-level
+ * check (identity/), not a constraint — see ADR 0008's alternatives for why
+ * a partial-unique index was skipped rather than a considered rejection.
+ */
+export const roleGrants = pgTable(
+  "role_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    contactJid: text("contact_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    domainId: uuid("domain_id").references(() => domains.id, {
+      onDelete: "cascade",
+    }),
+    roleTierId: uuid("role_tier_id")
+      .notNull()
+      .references(() => roleTiers.id, { onDelete: "cascade" }),
+    reason: text("reason"),
+    grantedBy: text("granted_by").references(() => contacts.jid),
+    grantedAt: ts("granted_at").notNull().defaultNow(),
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    index("role_grants_contact_active_idx").on(t.contactJid, t.revokedAt),
+  ],
+);
 
 /**
  * Stored inbound messages. Also the provenance target every memory must reference.

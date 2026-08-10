@@ -36,6 +36,19 @@ const schema = z.object({
 
   databaseUrl: required("DATABASE_URL"),
 
+  /**
+   * Optional (ADR 0008): the self-deploy-per-org model means a deployment's
+   * database normally holds exactly one organization, seeded by
+   * `pnpm seed:org`, and it's found without naming it. Set this only to
+   * disambiguate if more than one organization row ever exists in one
+   * database — `identity/organization.ts` throws a ConfigError rather than
+   * guessing if it's needed and absent.
+   */
+  organizationSlug: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
+
   safety: z.object({
     /** Evaluate rules and log intent; send nothing. */
     dryRun: bool.default(true),
@@ -126,6 +139,7 @@ function read(env: NodeJS.ProcessEnv) {
     logLevel: env.LOG_LEVEL,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
+    organizationSlug: env.ORGANIZATION_SLUG,
     safety: {
       dryRun: env.ANYA_DRY_RUN,
       shadowMode: env.ANYA_SHADOW_MODE,

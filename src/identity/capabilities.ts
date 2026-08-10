@@ -1,0 +1,95 @@
+/**
+ * The fixed capability catalog and its resolution (ADR 0008).
+ *
+ * Fully custom role tiers (the user's explicit choice over a fixed shared
+ * hierarchy) mean capabilities can no longer be decided by matching a tier's
+ * *name* — `"organiser"` has no meaning once tier names are arbitrary
+ * per-organization strings. What replaces name-matching: the set of things
+ * Anya can actually do is fixed and code-owned (this file); which tier holds
+ * which of those things is organization data (`role_tiers.capabilities`).
+ *
+ * These keys are the same seven intents `agents/architecture/permissions-and-intents.md`
+ * already named — that page's `CAPABILITIES[role]` constant is superseded by
+ * this module, not duplicated by it.
+ */
+import { and, eq, isNull, or } from "drizzle-orm";
+import type { Db } from "../db/index.js";
+import { roleGrants, roleTiers } from "../db/schema.js";
+import type { Jid } from "../transport/types.js";
+
+export const CAPABILITY_KEYS = [
+  /** What's happening, who owns what. */
+  "ask_status",
+  /** `/whatdoyouknow`, `/forget` — a person's own memory record. */
+  "ask_own_memory",
+  /** Event analytics, aggregates only — no per-person breakdown. */
+  "ask_insight_summary",
+  /** Event analytics, full detail including per-person breakdowns. A tier
+   * granting this without ask_insight_summary is a config mistake this
+   * module does not correct for — see the header note on explicit mapping. */
+  "ask_insight_full",
+  /** Create/edit Notion tasks, assign owners. */
+  "notion_write",
+  /** Post to LinkedIn / X / Instagram. Irreversible and public — see
+   * permissions-and-intents.md on why this stays the most tightly held key. */
+  "publish_social",
+  /** Change event dates, cancel, override a proactive rule. */
+  "event_admin",
+  /** Widen a memory's scope (e.g. private -> group). */
+  "memory_promote",
+] as const;
+
+export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];
+
+const CAPABILITY_KEY_SET: ReadonlySet<string> = new Set(CAPABILITY_KEYS);
+
+function isCapabilityKey(value: string): value is CapabilityKey {
+  return CAPABILITY_KEY_SET.has(value);
+}
+
+/**
+ * Unions capabilities across every currently-active (non-revoked) grant a
+ * contact holds, for a given organization and optional domain context.
+ *
+ * `domainId` absent → only org-wide grants count (e.g. `/whatdoyouknow`,
+ * asked with no domain in play). `domainId` present → org-wide grants AND
+ * grants scoped to that specific domain both count — a top lead's org-wide
+ * grant should still cover a Web3-tagged action; a Web3-only grant should
+ * not leak into a Design-tagged one.
+ *
+ * Stale or unrecognised keys in a tier's stored `capabilities` (e.g. from an
+ * organization's config that referenced a capability later removed from the
+ * catalog) are silently dropped by `isCapabilityKey`, not thrown on — a
+ * config drift here should degrade permissions, not crash a message handler.
+ */
+export async function resolveCapabilities(
+  db: Db,
+  organizationId: string,
+  contactJid: Jid,
+  domainId?: string,
+): Promise<ReadonlySet<CapabilityKey>> {
+  const domainCondition = domainId
+    ? or(isNull(roleGrants.domainId), eq(roleGrants.domainId, domainId))
+    : isNull(roleGrants.domainId);
+
+  const rows = await db
+    .select({ capabilities: roleTiers.capabilities })
+    .from(roleGrants)
+    .innerJoin(roleTiers, eq(roleGrants.roleTierId, roleTiers.id))
+    .where(
+      and(
+        eq(roleGrants.organizationId, organizationId),
+        eq(roleGrants.contactJid, contactJid),
+        isNull(roleGrants.revokedAt),
+        domainCondition,
+      ),
+    );
+
+  const granted = new Set<CapabilityKey>();
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row.capabilities)) {
+      if (value && isCapabilityKey(key)) granted.add(key);
+    }
+  }
+  return granted;
+}

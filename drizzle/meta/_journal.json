@@ -15,6 +15,13 @@
       "when": 1786389013626,
       "tag": "0001_mature_green_goblin",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1786392283399,
+      "tag": "0002_steady_triton",
+      "breakpoints": true
     }
   ]
 }

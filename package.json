@@ -24,7 +24,8 @@
     "test:live": "vitest run -c vitest.live.config.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "seed:org": "node --env-file=.env scripts/seed-organization.ts"
   },
   "dependencies": {
     "croner": "^9.0.0",

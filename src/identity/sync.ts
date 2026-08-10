@@ -7,27 +7,29 @@
  * per-message event carries (`src/transport/types.ts`'s
  * `getGroupParticipants` doc comment). The composition root schedules this
  * on an interval.
+ *
+ * Under the old flat-role model this also auto-promoted `member` →
+ * `organiser` for current WhatsApp admins. That is deliberately **removed**
+ * under ADR 0008: with fully custom tier names, there is no fixed tier this
+ * function could safely grant — WhatsApp admin status doesn't even map onto
+ * a domain, which most of an organization's tiers now are scoped to. A
+ * WhatsApp group admin flag is a platform fact worth recording, not a
+ * reliable proxy for "should hold organization tier X." Turning `waAdmin`
+ * into an actual `role_grants` row is now always a deliberate, human
+ * decision — that's exactly what `role_grants.grantedBy`/`reason` exist to
+ * record, not something this sync should do on its own.
  */
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { contacts } from "../db/schema.js";
 import type { Clock } from "../lib/time.js";
 import type { Jid, WhatsAppTransport } from "../transport/types.js";
 
 /**
- * Two-step, deliberately never combined into one statement:
- *
- * 1. Unconditionally upsert every participant's `waAdmin` flag and
- *    `lastSeenAt`. Never touches `role` here — this step alone can never
- *    change anyone's privileges, which is what makes it safe to run on a
- *    schedule without a human reviewing each pass.
- * 2. Separately, promote `member` → `organiser` for exactly the JIDs that are
- *    *currently* WhatsApp admins. Never demotes, and never touches anyone
- *    already `core`/`organiser` — a role set there for a reason unrelated to
- *    WhatsApp admin status (e.g. manually granted `core`) must not be
- *    silently overwritten by a sync pass. `contacts.role` is authoritative
- *    once above the default (src/db/schema.ts's header comment) — this is
- *    the one place that's allowed to raise it, and only upward.
+ * Unconditionally upserts every participant's `waAdmin` flag and
+ * `lastSeenAt`. Never touches anything grant-related — this function alone
+ * can never change anyone's capabilities, which is what makes it safe to run
+ * on a schedule without a human reviewing each pass.
  */
 export async function syncGroupParticipants(
   transport: WhatsAppTransport,
@@ -56,14 +58,4 @@ export async function syncGroupParticipants(
         lastSeenAt: sql`excluded.last_seen_at`,
       },
     });
-
-  const adminJids = participants.filter((p) => p.isAdmin).map((p) => p.jid);
-  if (adminJids.length > 0) {
-    await db
-      .update(contacts)
-      .set({ role: "organiser" })
-      .where(
-        and(inArray(contacts.jid, adminJids), eq(contacts.role, "member")),
-      );
-  }
 }

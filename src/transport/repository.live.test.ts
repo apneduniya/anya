@@ -105,10 +105,10 @@ describe("recordInboundMessage (live)", () => {
     expect(nullIdRows.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("never resets role/waAdmin on a contact that identity/ has already promoted", async () => {
+  it("never resets waAdmin, which identity/sync.ts owns exclusively", async () => {
     await handle.db
       .update(contacts)
-      .set({ role: "organiser", waAdmin: true })
+      .set({ waAdmin: true })
       .where(eq(contacts.jid, senderJid));
 
     await recordInboundMessage(
@@ -121,7 +121,7 @@ describe("recordInboundMessage (live)", () => {
     const contact = await handle.db.query.contacts.findFirst({
       where: eq(contacts.jid, senderJid),
     });
-    expect(contact?.role).toBe("organiser");
+    expect(contact?.waAdmin).toBe(true);
     expect(contact?.waAdmin).toBe(true);
   });
 });

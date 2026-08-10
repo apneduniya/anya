@@ -15,9 +15,11 @@ She speaks in the voice of Anya from *SPY×FAMILY*. That is a presentation layer
 underneath are never paraphrased.
 
 > **Status:** implementation in progress. The floor (`config/`, `lib/`, `db/`), `transport/`
-> (phase 2 — connect, persist, send), and `identity/` (phase 3 — trigger gate, role resolution,
-> group participant sync) are built. Every load-bearing decision is recorded in
-> [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit trigger.
+> (phase 2), and `identity/` (phase 3 — trigger gate, organizations/domains/role-tiers, capability
+> resolution) are built. Anya self-deploys one instance per organization; domains and role tiers
+> are fully custom per-org config, not fixed to GDG (ADR 0008). Every load-bearing decision is
+> recorded in [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit
+> trigger.
 
 ## The shape of it
 
@@ -27,7 +29,7 @@ underneath are never paraphrased.
                   ▼
         ┌──────────────────────┐
         │   @rocky-proxy/sdk   │  ← orchestration
-        │  (Claude Agent SDK)  │     per-role session scoping
+        │  (Claude Agent SDK)  │     per-capability-set session scoping
         └──┬────────────┬──────┘
            │ MCP        │ local tools
            ▼            ▼
@@ -67,6 +69,7 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0005](docs/decisions/0005-event-lifecycle-and-human-visible-state.md) | Events local, keyed to Notion; state mirrored for humans, who edit *intent* not state |
 | [0006](docs/decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
 | [0007](docs/decisions/0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
+| [0008](docs/decisions/0008-organizations-and-role-tiers.md) | Self-deploy per organization; fully custom domains and role tiers, mapped onto a fixed capability catalog |
 
 ## Repository layout
 
@@ -78,13 +81,13 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0007 + template
+│   └── decisions/             ADRs 0001–0008 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
 │   ├── architecture/reconciliation.md            Postgres↔Notion, 14 cases, schema prerequisites
 │   ├── architecture/memory.md                    provenance-tracked shared memory
-│   ├── architecture/permissions-and-intents.md   role capability matrix
+│   ├── architecture/permissions-and-intents.md   capability catalog, domain scoping
 │   ├── conventions/vendor-adapters.md            anti-lock-in contract; SOLID and DRY applied
 │   ├── conventions/typescript.md                 code standards + PR checklist
 │   ├── workflows/testing.md                      four test tiers
@@ -103,7 +106,7 @@ One-way dependency direction, downward only. Each module has an explicit "must n
 | `lib/` | logger, errors, time — depends on nothing internal |
 | `db/` | Drizzle schema, migrations, repositories |
 | `transport/` | WhatsApp connect/reconnect, auth state, normalisation, send |
-| `identity/` | sender JID → role; participant sync |
+| `identity/` | sender JID → capability set; organizations/domains/role tiers; participant sync |
 | `agent/` | session construction, per-role capability scoping, persona assembly |
 | `tools/` | MCP registration and local tool definitions |
 | `social/publish/` | posting adapters behind one `Publisher` port |

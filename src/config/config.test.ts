@@ -81,4 +81,14 @@ describe("loadConfig", () => {
       loadConfig({ ...minimal, WHATSAPP_COMMAND_PREFIX: "" }),
     ).toThrow();
   });
+
+  it("leaves organizationSlug unset by default — found without being named (ADR 0008)", () => {
+    expect(loadConfig(minimal).organizationSlug).toBeUndefined();
+  });
+
+  it("treats an empty ORGANIZATION_SLUG the same as unset", () => {
+    expect(
+      loadConfig({ ...minimal, ORGANIZATION_SLUG: "" }).organizationSlug,
+    ).toBeUndefined();
+  });
 });

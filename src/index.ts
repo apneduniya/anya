@@ -8,9 +8,9 @@
 import { loadConfig } from "./config/index.js";
 import { connect } from "./db/index.js";
 import {
-  getContactRole,
+  getOrganization,
   isTriggered,
-  resolveRole,
+  resolveAccess,
   syncGroupParticipants,
 } from "./identity/index.js";
 import {
@@ -105,6 +105,19 @@ async function main(): Promise<void> {
     }
   }
 
+  // ADR 0008: one organization per deployment, found without being named
+  // unless ORGANIZATION_SLUG disambiguates. `null` means `pnpm seed:org`
+  // hasn't run yet — not fatal, just "nobody gets any capabilities until it
+  // does" (identity/access.ts's resolveAccess handles that directly).
+  const organization = await getOrganization(db, config.organizationSlug);
+  if (organization === null) {
+    log.warn(
+      "no organization seeded yet — run `pnpm seed:org <profile path>`; everyone but the organiser DM gets no capabilities until then",
+    );
+  } else {
+    log.info({ organization: organization.slug }, "anya: organization loaded");
+  }
+
   // ADR 0007: file-based session storage. The `AuthStoreConfig` union exists
   // so switching to the Postgres-backed variant later is a one-line change
   // here plus one function in transport/zaileys/client.ts — never a rewrite.
@@ -138,12 +151,11 @@ async function main(): Promise<void> {
       return;
     }
 
-    // docs/architecture.md §5 steps 2-3: the trigger gate, then role
+    // docs/architecture.md §5 steps 2-3: the trigger gate, then access
     // resolution. Anya only ever reacts within the configured group or the
-    // pre-configured organiser DM — anything else resolves to "unknown" and
-    // gets silence, matching that role's empty capability set
-    // (agents/architecture/permissions-and-intents.md) even before agent/
-    // (phase 4) exists to enforce it formally.
+    // pre-configured organiser DM — anything else gets silence, matching an
+    // unrecognised sender's empty capability set (identity/access.ts) even
+    // before agent/ (phase 4) exists to enforce it formally.
     const isFromConfiguredGroup =
       message.isGroup && message.chatId === configuredGroupJid;
     const isFromOrganiserDm =
@@ -155,23 +167,31 @@ async function main(): Promise<void> {
     if (!isTriggered(message)) return;
 
     void (async () => {
-      const contactRole = await getContactRole(db, message.senderJid);
-      const role = resolveRole({
-        isGroupMessage: message.isGroup,
-        isFromConfiguredGroup,
+      // No domainId here: nothing yet tags a message to a domain, so only
+      // org-wide grants (and the organiser-DM bypass) can ever apply at this
+      // phase — see identity/capabilities.ts's doc comment on domain scoping.
+      const capabilities = await resolveAccess(db, {
         isFromOrganiserDm,
-        contactRole,
+        organization,
+        contactJid: message.senderJid,
       });
+      const grantedKeys = Array.from(capabilities).sort().join(", ") || "none";
 
       // TEMPORARY (docs/architecture.md §9 step 3 smoke test: prove the
-      // trigger gate and role resolution work end to end). The reply text
-      // itself is replaced once agent/ (phase 4) exists — the gate and role
-      // resolution above it are the real, permanent behaviour, not scaffolding.
+      // trigger gate and access resolution work end to end). The reply text
+      // itself is replaced once agent/ (phase 4) exists — the gate and
+      // access resolution above it are the real, permanent behaviour.
       if (config.safety.dryRun) {
-        log.info({ chatId: message.chatId, role }, "dryRun: would reply");
+        log.info(
+          { chatId: message.chatId, grantedKeys },
+          "dryRun: would reply",
+        );
         return;
       }
-      await transport.send(message.chatId, `Anya heard you — role: ${role}`);
+      await transport.send(
+        message.chatId,
+        `Anya heard you — capabilities: ${grantedKeys}`,
+      );
     })().catch((err: unknown) => {
       log.error({ err, chatId: message.chatId }, "trigger-gate reply failed");
     });
