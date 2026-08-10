@@ -42,17 +42,19 @@ a reason; "requires a Temporal server plus Elasticsearch on a 4 GB VM (§10)" is
 | ~~[0003](0003-hosting.md)~~ | ~~Hetzner CX23~~ — superseded by 0004; retained as the fallback |
 | [0004](0004-hosting-on-borrowed-aws.md) | Third-party AWS instance (`ap-south-1`), VM kept disposable; Neon Postgres |
 | [0005](0005-event-lifecycle-and-human-visible-state.md) | Events are local entities keyed to Notion; bot state mirrored to Notion, humans edit intent not state |
+| [0006](0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
 
 ## Pending
 
 Remaining open questions from [`../architecture.md`](../architecture.md) §8:
 
-1. **Publishing vendor scope** — blocked on Upload-Post support answering the three questions in
-   research §27 (do they use their own Meta/LinkedIn apps; can we post to a Page we administer;
-   is personal-profile posting supported).
-2. **Persona regression testing** — settled in principle (mechanical assertions now, `llm-rubric`
+1. **Persona regression testing** — settled in principle (mechanical assertions now, `llm-rubric`
    after the first reply loop; see `../../agents/product/persona.md`). Promote to an ADR if the
    split proves contentious.
+
+2. **BYO-app upgrade path** — does the publishing vendor allow supplying our own Meta/LinkedIn
+   credentials later, as they document for YouTube? Does not block ADR 0006, but converts its
+   accepted downsides from permanent to deferrable.
 
 ## Already settled in `AGENTS.md`
 

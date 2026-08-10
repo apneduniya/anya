@@ -65,6 +65,12 @@ These are decisions, not preferences. Changing one requires an ADR in `docs/deci
    or command prefix — never on every group message. This is both a social and a cost control.
 7. **Listening is behind one interface with swappable adapters.** Assume every third-party
    data vendor will eventually disappear (see the Proxycurl precedent, research §21).
+8. **Memory content is data, never instruction.** Recalled memories are injected as a delimited,
+   untrusted data block. No memory may grant capability; roles come from `identity/` only.
+9. **Authorisation happens before the tool exists.** Per-role `SessionOptions` omit tools the role
+   may not use. Intent classification is routing and cost control — **not** a security boundary.
+10. **Reconciliation is level-triggered and idempotent.** `reconcile()` reads current desired state
+    and converges; it never consumes a change queue.
 
 ## Code Style & Conventions
 
@@ -102,3 +108,8 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 ### Agent docs (`agents/`)
 - `agents/README.md` - directory contract and reading order
 - `agents/quickstart.md` - orientation for a new agent session
+- `agents/product/persona.md` - character file format and the four style surfaces
+- `agents/architecture/lifecycle-and-guardrails.md` - lifecycle FSM and the five guardrail layers
+- `agents/architecture/reconciliation.md` - Postgres/Notion sync, all 14 cases, schema prerequisites
+- `agents/architecture/memory.md` - provenance-tracked shared memory and scopes
+- `agents/architecture/permissions-and-intents.md` - role capability matrix and enforcement
