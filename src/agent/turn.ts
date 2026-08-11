@@ -47,20 +47,33 @@ export interface RunTurnDeps {
  * handled here (tool_call, thinking_delta, usage, ...) are deliberately
  * ignored for the reply text — they're loggable detail, not part of what
  * gets sent back to WhatsApp.
+ *
+ * `errorDetail` is captured here — not just `isError: true` — because a
+ * backend-surfaced `ErrorEvent`/error `ResultEvent` never throws a JS
+ * exception (that's what `runTurn`'s own try/catch is for); without this,
+ * the only trace of *why* a turn failed was `handle-message.ts`'s generic
+ * "agent: turn ended in error" log, with no `message`/`code` at all — a real
+ * gap that made a failed turn undiagnosable (caught 2026-08-11, a `claude`-
+ * CLI-backed turn failed in `pnpm mock:whatsapp` with nothing to debug from).
+ * `??=` keeps the *first* error if more than one arrives before "done".
  */
 function consumeEvent(
   event: RockyEvent,
-  state: { text: string; isError: boolean },
+  state: { text: string; isError: boolean; errorDetail: string | null },
 ): "continue" | "done" {
   switch (event.type) {
     case "text_delta":
       state.text += event.text;
       return "continue";
     case "result":
-      if (event.isError) state.isError = true;
+      if (event.isError) {
+        state.isError = true;
+        state.errorDetail ??= `result ended with subtype=${event.subtype}`;
+      }
       return "done";
     case "error":
       state.isError = true;
+      state.errorDetail ??= `${event.code ?? "error"}: ${event.message}`;
       return event.fatal ? "done" : "continue";
     default:
       return "continue";
@@ -155,11 +168,21 @@ export async function runTurn(
     { onPermission },
   );
 
-  const state = { text: "", isError: false };
+  const state = {
+    text: "",
+    isError: false,
+    errorDetail: null as string | null,
+  };
   try {
     session.send(sendInput);
     for await (const event of session.events) {
       if (consumeEvent(event, state) === "done") break;
+    }
+    if (state.isError) {
+      deps.log.error(
+        { senderJid: input.senderJid, errorDetail: state.errorDetail },
+        "agent: turn ended with a backend-surfaced error event",
+      );
     }
   } catch (cause) {
     deps.log.error(
