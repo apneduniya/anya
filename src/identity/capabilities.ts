@@ -42,6 +42,24 @@ export const CAPABILITY_KEYS = [
    * subject their own rapport rows regardless of this capability
    * (agents/architecture/memory.md, "the rapport exception"). */
   "ask_rapport_memory",
+  /**
+   * Create role tiers, set their rank, and grant or revoke them — including
+   * the bulk "make everyone in this group a core member" path (plan 0001
+   * §6b). Write-classified, so every use routes through the confirmation
+   * gate like any other write.
+   *
+   * Holding this key is necessary but never sufficient: `role_tiers.rank`
+   * bounds it. You may only assign, create, or re-rank a tier strictly below
+   * your own rank — the Discord rule — so the key answers "may you manage
+   * roles at all" and the rank answers "which ones". Two independent checks,
+   * because a single unbounded "can manage roles" permission is exactly how
+   * a mid-level holder mints a senior one.
+   *
+   * The capabilities a newly created tier may hold are additionally capped at
+   * the actor's own set: you cannot mint a role that can do something you
+   * cannot, then hand it to someone else.
+   */
+  "manage_roles",
   /** Search the raw chat/attachment archive (`archive/repository.ts`) —
    * gates whether the tool exists at all, universally granted by default.
    * The real protection is inside the query itself, not this key: a group

@@ -78,6 +78,13 @@
       "when": 1786483257317,
       "tag": "0010_abandoned_vivisector",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1786491428901,
+      "tag": "0011_goofy_venus",
+      "breakpoints": true
     }
   ]
 }

@@ -19,9 +19,9 @@
  * decision — that's exactly what `role_grants.grantedBy`/`reason` exist to
  * record, not something this sync should do on its own.
  */
-import { sql } from "drizzle-orm";
+import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
-import { contacts } from "../db/schema.js";
+import { contacts, groupParticipants } from "../db/schema.js";
 import type { Clock } from "../lib/time.js";
 import type { Jid, WhatsAppTransport } from "../transport/types.js";
 
@@ -38,24 +38,102 @@ export async function syncGroupParticipants(
   groupJid: Jid,
 ): Promise<void> {
   const participants = await transport.getGroupParticipants(groupJid);
+  // An empty list is ambiguous — it reads the same whether the group really
+  // emptied or the fetch degraded — so it is treated as "no information this
+  // pass" and nothing is marked as departed. Marking everyone gone on a bad
+  // read would revoke an entire group's scope access in one sweep.
   if (participants.length === 0) return;
 
   const now = clock();
 
-  await db
-    .insert(contacts)
-    .values(
-      participants.map((p) => ({
-        jid: p.jid,
-        waAdmin: p.isAdmin,
-        lastSeenAt: now,
-      })),
-    )
-    .onConflictDoUpdate({
-      target: contacts.jid,
-      set: {
-        waAdmin: sql`excluded.wa_admin`,
-        lastSeenAt: sql`excluded.last_seen_at`,
-      },
-    });
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(contacts)
+      .values(
+        participants.map((p) => ({
+          jid: p.jid,
+          waAdmin: p.isAdmin,
+          lastSeenAt: now,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: contacts.jid,
+        set: {
+          waAdmin: sql`excluded.wa_admin`,
+          lastSeenAt: sql`excluded.last_seen_at`,
+        },
+      });
+
+    // `contacts` must land first: `group_participants.contactJid` is a FK to
+    // it, and a participant Anya has never seen in a message has no row yet.
+    await tx
+      .insert(groupParticipants)
+      .values(
+        participants.map((p) => ({
+          groupJid,
+          contactJid: p.jid,
+          isAdmin: p.isAdmin,
+          lastSeenAt: now,
+          leftAt: null,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [groupParticipants.groupJid, groupParticipants.contactJid],
+        set: {
+          isAdmin: sql`excluded.is_admin`,
+          lastSeenAt: sql`excluded.last_seen_at`,
+          // Rejoining clears the tombstone rather than creating a second row,
+          // so `firstSeenAt` keeps meaning "first ever seen in this group".
+          leftAt: sql`NULL`,
+        },
+      });
+
+    // Level-triggered, exactly like `directory/plan.ts` (AGENTS.md rule 10):
+    // the fetched list is the desired state, so anyone still marked present
+    // who is absent from it has left. Set-difference in SQL rather than a
+    // read-then-diff in TypeScript, so a concurrent pass cannot resurrect a
+    // departure between the read and the write.
+    await tx
+      .update(groupParticipants)
+      .set({ leftAt: now })
+      .where(
+        and(
+          eq(groupParticipants.groupJid, groupJid),
+          isNull(groupParticipants.leftAt),
+          notInArray(
+            groupParticipants.contactJid,
+            participants.map((p) => p.jid),
+          ),
+        ),
+      );
+  });
+}
+
+/**
+ * Every group a contact is **currently** in — the membership half of
+ * `scope/visible.ts`'s `Asker`, and the reason `group_participants` exists
+ * (plan 0001, finding D9).
+ *
+ * Read fresh per turn rather than cached on the contact: scenario S6 requires
+ * that leaving a group removes access to what was said in it, and a cached
+ * membership set is exactly how "left last week, still reading" happens.
+ *
+ * An empty set is a normal answer — a DM-only contact belongs to no group —
+ * and callers must treat it as "no group scopes are visible", never as an
+ * error or a reason to fall back to something more permissive.
+ */
+export async function loadGroupMemberships(
+  db: Db,
+  contactJid: Jid,
+): Promise<ReadonlySet<Jid>> {
+  const rows = await db
+    .select({ groupJid: groupParticipants.groupJid })
+    .from(groupParticipants)
+    .where(
+      and(
+        eq(groupParticipants.contactJid, contactJid),
+        isNull(groupParticipants.leftAt),
+      ),
+    );
+  return new Set(rows.map((r) => r.groupJid as Jid));
 }

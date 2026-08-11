@@ -20,8 +20,10 @@
  * Postgres advisory-lock key for leader election lives in `LEADER_LOCK_KEY`
  * (case 9): a VM migration is exactly when two instances briefly run.
  */
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -284,6 +286,58 @@ export const chapterGroups = pgTable(
 );
 
 /**
+ * Who is currently in which group — plan 0001 Phase 2, finding D9.
+ *
+ * This table did not exist before the scope model needed it, and its absence
+ * was load-bearing: `identity/sync.ts` upserts `contacts.waAdmin` and
+ * `lastSeenAt` only, so the database recorded *that* someone was a WhatsApp
+ * admin somewhere and never *which group they belong to*. Every group-scoped
+ * read therefore had nothing to check membership against, which is why
+ * `memories.scope = "group"` was visible to everyone including people in no
+ * group at all.
+ *
+ * `leftAt` rather than a delete: membership is read at query time (plan 0001
+ * S6 — leaving a group must remove access to what was said in it), and an
+ * audit of "who could see this, when" is only answerable if departures leave
+ * a trace. Same tombstone posture as `memories.validTo` and
+ * `role_grants.revokedAt`.
+ *
+ * Deliberately **not** a capability source: like `syncGroupParticipants`
+ * itself (see its doc comment on why ADR 0008 removed auto-promotion), being
+ * in a group grants visibility of that group's scope and nothing else. A
+ * tier still comes from a human-made `role_grants` row.
+ */
+export const groupParticipants = pgTable(
+  "group_participants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** The group's WhatsApp JID. Not a FK to `chapter_groups`: Anya can be
+     * in a group nobody has configured yet (ADR 0013's discovery mode), and
+     * that membership is still a fact worth recording. */
+    groupJid: text("group_jid").notNull(),
+    contactJid: text("contact_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    /** Last-synced WhatsApp admin flag *for this group specifically* —
+     * `contacts.waAdmin` cannot express "admin in A, plain member in B". */
+    isAdmin: boolean("is_admin").notNull().default(false),
+    firstSeenAt: ts("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
+    /** NULL means currently a member. Set when a sync no longer sees them. */
+    leftAt: ts("left_at"),
+  },
+  (t) => [
+    uniqueIndex("group_participants_group_contact_key").on(
+      t.groupJid,
+      t.contactJid,
+    ),
+    /** The membership lookup every scoped read makes: "which groups is this
+     * person currently in". */
+    index("group_participants_contact_active_idx").on(t.contactJid, t.leftAt),
+  ],
+);
+
+/**
  * Fully custom per organization (ADR 0008 — the user's explicit choice over a
  * fixed shared hierarchy). `capabilities` is keyed by the fixed catalog in
  * `src/identity/capabilities.ts`'s `CapabilityKey` — the *keys* Anya can
@@ -298,13 +352,40 @@ export const roleTiers = pgTable(
       .references(() => organizations.id, { onDelete: "cascade" }),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
+    /**
+     * Hierarchy position — **lower number is more senior**, so rank 0 is the
+     * most privileged tier and nothing can sit above it.
+     *
+     * Two rules depend on it, both copied from Discord's tested model (you
+     * may assign only roles positioned below your own highest role, and being
+     * an administrator does not override the hierarchy):
+     *
+     * 1. A tier can only be *assigned* by someone whose own rank is strictly
+     *    smaller. Equal is not enough — a domain lead cannot mint another
+     *    domain lead.
+     * 2. A tier can only be *created or re-ranked* into a position strictly
+     *    below the actor's own rank.
+     *
+     * Ranks are spaced by 10 when seeded so a new tier can be slotted between
+     * two existing ones without renumbering every row — the same reason
+     * Discord exposes reorderable positions rather than a fixed ladder.
+     *
+     * Not unique per organization on purpose: two sibling tiers may share a
+     * rank (two domain leads of equal standing). Rule 1 then means neither can
+     * assign the other, which is the intended reading of "no one can rank
+     * equal or more than their role".
+     */
+    rank: integer("rank").notNull().default(100),
     capabilities: jsonb("capabilities")
       .$type<Record<string, boolean>>()
       .notNull()
       .default({}),
     createdAt: now(),
   },
-  (t) => [uniqueIndex("role_tiers_org_slug_key").on(t.organizationId, t.slug)],
+  (t) => [
+    uniqueIndex("role_tiers_org_slug_key").on(t.organizationId, t.slug),
+    index("role_tiers_org_rank_idx").on(t.organizationId, t.rank),
+  ],
 );
 
 /**
@@ -639,6 +720,23 @@ export const memories = pgTable(
       .notNull()
       .references(() => contacts.jid),
     scope: memoryScopeEnum("scope").notNull(),
+    /**
+     * WHICH group, when `scope = "group"` — plan 0001 finding D1.
+     *
+     * The enum value alone says "a group", not "which one", so before this
+     * column a fact stated in one group was recalled in every other group,
+     * and by DM-only contacts who were in none of them. ADR 0013 made groups
+     * plural; this is the half of that change memory never got.
+     *
+     * NULL for every other scope, and the CHECK constraint below makes the
+     * two states inseparable: a `group` row without a JID would silently
+     * revert to the old any-group behaviour, which is precisely the bug.
+     *
+     * For `scope = "private"` no owner column is needed — `subjectJid` is
+     * already the owner, which is why this migration is one column rather
+     * than a rewrite of the scope representation.
+     */
+    scopeGroupJid: text("scope_group_jid"),
     kind: memoryKindEnum("kind").notNull(),
     content: text("content").notNull(),
 
@@ -665,6 +763,21 @@ export const memories = pgTable(
   (t) => [
     index("memories_subject_valid_idx").on(t.subjectJid, t.validTo),
     index("memories_scope_idx").on(t.scope),
+    /** The scope lookup recall actually makes, now that it filters by which
+     * group rather than by the bare enum. */
+    index("memories_scope_group_idx").on(t.scope, t.scopeGroupJid),
+    /**
+     * Enforced in the database, not just in `extract.ts`, because this is the
+     * invariant finding D1 was: a `group` row with no group JID is
+     * indistinguishable from the old any-group behaviour, and a non-group row
+     * carrying one is a scope confusion waiting to be read the wrong way.
+     * A future writer that forgets either half fails loudly here rather than
+     * quietly widening a scope.
+     */
+    check(
+      "memories_group_scope_has_jid",
+      sql`(${t.scope} = 'group') = (${t.scopeGroupJid} IS NOT NULL)`,
+    ),
   ],
 );
 
