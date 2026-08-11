@@ -56,7 +56,10 @@ Application layout — **built** vs *planned*:
 - **`src/transport/`** - WhatsApp connection, session persistence, inbound normalisation, outbound
   send. `WhatsAppTransport` port in `types.ts`; the `zaileys` adapter is the only place that
   library may be imported (`.oxlintrc.json`-enforced); a `fake` adapter backs the shared contract
-  suite.
+  suite. `repository.ts` persists both directions — `recordInboundMessage` and
+  `recordOutboundMessage`, the latter attributing Anya's own replies to `ANYA_CONTACT_JID` (a
+  synthetic JID: the port exposes no self-identity, and the bot's real JID is a phone number
+  nothing here needs to store) so `agent/history.ts` shows a conversation rather than a monologue.
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
   both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
   catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and
@@ -85,23 +88,37 @@ Application layout — **built** vs *planned*:
 - **`src/agent/`** - `turn.ts` (`runTurn` — one fresh rocky-proxy session per turn, never resumed,
   ADR 0011 §1); `rocky/` constructs `RockyProxy` with `[ClaudeCliProvider, ClaudeProvider]`, never
   `CodexProvider` (ADR 0010), and resolves which one a turn actually uses once at boot
-  (`resolveDefaultProvider` — `claude-cli` if this device has a usable session, checked via a real
-  `auth.status()` call, else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
+  (`resolveDefaultProvider` — `claude-cli` if this device has a usable session, checked via **both**
+  `isAvailable()` (is the binary on PATH) and `auth.status()` (is it logged in), since
+  `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
+  binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
   ADR 0010 addendum); `capabilities.ts` maps the resolved `CapabilityKey` set onto
   `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
   ADR 0011 §3); `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through; `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
-  approved/declined/unclear against a human's reply (ADR 0011 §5); `context.ts` injects the
+  approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the
+  `(contactJid, chatId)` it was raised in, so an approval can only be given in the conversation
+  where the question was asked, and every state transition is a guarded conditional `UPDATE`
+  reporting whether *this* caller won, so one "yes" unlocks exactly one call even with two turns
+  for the same sender in flight; `cooldown.ts` is the per-chat "she just spoke here" gate shared
+  by every soft trigger rule (never the mention/command rule — being addressed directly is always
+  answered), claimed *before* the awaited classifier call so a burst can't all pass it;
+  `untrusted.ts` owns the escaping, the `[End of quoted context]` terminator every quoted-data
+  block closes with, and `anonymousLabel` (a WhatsApp JID is a phone number, so an unnamed sender
+  renders as a stable pseudonym, never the JID); `context.ts` injects the
   sender's `directory_profiles` row, the "Creator" honorific flag, (ADR 0013) a presentation-only
   group-context line when the turn came from a configured group, and recent same-chat message
   history (`history.ts` — raw, mechanical recall from `messages`, quoted as data never
   instruction; a *different, simpler* thing than full provenance-tracked memory recall, which is
   still a scoped-out gap, see both files' doc comments); `triggers.ts` is the ADR 0013 trigger-rule
   pipeline (`mentionOrCommandRule`, `createNameKeywordRule`, `createRelevanceClassifierRule`,
-  composed by `buildGroupTriggerSetup`); `relevance.ts` is the cheap-model (Haiku) relevance
-  classifier + per-chat cooldown behind the pipeline's paid rule; `message-volume.ts` is the
+  composed by `buildGroupTriggerSetup`, which reads her name from the character file rather than a
+  literal and puts every soft rule behind the shared `cooldown.ts`); `relevance.ts` is the
+  cheap-model (Haiku) relevance classifier behind the pipeline's paid rule, with the message
+  JSON-enveloped as data (not a bare user turn, which was steerable by anyone in the group);
+  `message-volume.ts` is the
   reusable per-chat rolling-window message counter the paid rule's volume cap reads;
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
