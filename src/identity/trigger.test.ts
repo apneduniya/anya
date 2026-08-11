@@ -12,6 +12,7 @@ function fixture(overrides: Partial<InboundMessage> = {}): InboundMessage {
     isGroup: true,
     kind: "text",
     text: "just chatting, nothing to do with Anya",
+    image: null,
     isMentioned: false,
     isCommand: false,
     sentAt: new Date(),

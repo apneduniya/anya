@@ -12,10 +12,11 @@
  * sharing a JID would silently see each other's leftover state instead of
  * being isolated.
  */
+import { inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import { contacts } from "../db/schema.js";
+import { contacts, pendingConfirmations } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
 import {
   createPendingConfirmation,
@@ -50,6 +51,15 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // Fixture JIDs are shared numbering space with other *.live.test.ts files
+  // (e.g. directory/reconcile.live.test.ts's locally-scoped jids) — cleaning
+  // up what this file creates, not just closing the handle, is what keeps
+  // that safe regardless of run order.
+  const jidValues = Object.values(jids);
+  await handle.db
+    .delete(pendingConfirmations)
+    .where(inArray(pendingConfirmations.contactJid, jidValues));
+  await handle.db.delete(contacts).where(inArray(contacts.jid, jidValues));
   await handle.close();
 });
 

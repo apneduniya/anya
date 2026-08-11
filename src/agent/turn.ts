@@ -8,13 +8,17 @@
  * connection, so `fake/index.ts` fully substitutes for a real `claude` CLI
  * process in tests.
  */
-import type { RockyEvent } from "@rocky-proxy/sdk";
+import type { MessageInput, RockyEvent } from "@rocky-proxy/sdk";
 import { resolveSessionTools } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
 import { assembleContext, buildTurnPrompt } from "./context.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
 import { DEFAULT_PROVIDER, type SessionFactory } from "./rocky/index.js";
+import {
+  extractStickerMarker,
+  buildStickerInstruction,
+} from "./sticker-marker.js";
 import type { AgentTurnInput, AgentTurnResult } from "./types.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
@@ -63,6 +67,40 @@ function consumeEvent(
   }
 }
 
+/**
+ * Builds the actual `session.send()` input: a plain string when there's no
+ * image (the common case, and the shape every existing test already
+ * exercises), or a `MessageInput` with an inline base64 `ImageAttachment`
+ * (rocky-proxy's real type, `vendor/rocky-proxy/core/src/messages.ts`) when
+ * one is present. `download()` is only ever called here — after the trigger
+ * gate has already decided this message is addressed to Anya — never
+ * earlier, matching `InboundImage`'s own lazy-by-design doc comment.
+ *
+ * UNVERIFIED end to end at the time this was written: rocky-proxy's own
+ * comment says a backend without image support "receives the text content
+ * only and emits a non-fatal error," but whether `claude-cli` specifically
+ * forwards image attachments to a real Claude call has not been confirmed
+ * against a real image + real session — only the mock environment and a
+ * real Claude account can answer that (agents/architecture/agent-runtime.md).
+ */
+async function buildSendInput(
+  prompt: string,
+  image: AgentTurnInput["image"],
+): Promise<string | MessageInput> {
+  if (!image) return prompt;
+  const bytes = await image.download();
+  return {
+    text: prompt,
+    attachments: [
+      {
+        kind: "image",
+        data: bytes.toString("base64"),
+        mediaType: image.mimeType,
+      },
+    ],
+  };
+}
+
 export async function runTurn(
   deps: RunTurnDeps,
   input: AgentTurnInput,
@@ -70,27 +108,32 @@ export async function runTurn(
   // Classify against any pending write-confirmation BEFORE constructing a
   // session — a PermissionRequest has no access to this chat message's
   // text, only confirmation.ts's pre-session check does (ADR 0011 §5).
-  await checkPendingConfirmation(
-    deps.db,
-    deps.clock,
-    deps.confirmationClassifier,
-    { log: deps.log },
-    input.senderJid,
-    input.text,
-  );
+  // Skipped entirely for an image-only message with no text — there is
+  // nothing to classify a confirmation reply against.
+  if (input.text !== null) {
+    await checkPendingConfirmation(
+      deps.db,
+      deps.clock,
+      deps.confirmationClassifier,
+      { log: deps.log },
+      input.senderJid,
+      input.text,
+    );
+  }
 
   const { mcpServers, allowedTools } = resolveSessionTools(
     input.capabilities,
     deps.notion,
   );
   const persona = await loadPersona();
-  const systemPrompt = buildSystemPrompt(persona, "chat");
+  const systemPrompt = `${buildSystemPrompt(persona, "chat")}\n\n${buildStickerInstruction()}`;
   const context = await assembleContext(
     deps.db,
     deps.organizationId,
     input.senderJid,
   );
-  const prompt = buildTurnPrompt(context, input.text);
+  const prompt = buildTurnPrompt(context, input.text ?? "");
+  const sendInput = await buildSendInput(prompt, input.image);
 
   const onPermission = buildPermissionHandler({
     db: deps.db,
@@ -114,7 +157,7 @@ export async function runTurn(
 
   const state = { text: "", isError: false };
   try {
-    session.send(prompt);
+    session.send(sendInput);
     for await (const event of session.events) {
       if (consumeEvent(event, state) === "done") break;
     }
@@ -128,8 +171,11 @@ export async function runTurn(
     await session.close();
   }
 
+  const { text, sticker } = extractStickerMarker(state.text);
+
   return {
-    replyText: state.text.length > 0 ? state.text : null,
+    replyText: text.length > 0 ? text : null,
+    sticker,
     isError: state.isError,
   };
 }

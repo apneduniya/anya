@@ -1,0 +1,247 @@
+#!/usr/bin/env node
+/**
+ * A terminal REPL that mimics real WhatsApp closely enough to exercise
+ * Anya's full pipeline end to end with no phone, no WhatsApp account, and
+ * no `zaileys` session at all — only the transport is mocked
+ * (`src/transport/mock/`). Everything else is real: `identity/`'s trigger
+ * gate and capability resolution, `agent/`'s session construction, and (with
+ * real credentials in `.env`) a real Claude session and real Notion MCP
+ * calls.
+ *
+ * Usage: `pnpm mock:whatsapp`
+ *
+ * Needs a real `DATABASE_URL` and, for Notion-capable people, a real
+ * `NOTION_TOKEN`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
+ * verified empirically (2026-08-11): a turn succeeds off the `claude`
+ * CLI's own already-authenticated session on the machine running this
+ * script, exactly the headless-auth path `vendor/rocky-proxy/claude-cli/src/auth.ts`
+ * documents, confirmed end to end for the first time in this project via
+ * this script. Also set `ANYA_DRY_RUN=false` in `.env` — its default
+ * (`true`) still runs a real turn but only logs the reply instead of
+ * printing it. `WHATSAPP_*` env vars are irrelevant here (this script
+ * never touches `zaileys`) but `config/index.ts`'s schema still validates
+ * them as part of the one shared config shape — set
+ * `WHATSAPP_AUTH_METHOD=qr` in `.env` if you don't already have a real
+ * WhatsApp phone number configured, just to
+ * satisfy that validation.
+ *
+ * Does NOT acquire the Postgres leadership advisory lock
+ * (`db/index.ts`'s `acquireLeadership`) — that exists to stop two *real*
+ * instances double-connecting one WhatsApp session, which has no meaning
+ * for a disposable local testing tool; running this alongside a real `pnpm
+ * dev`/production instance against the same database is fine.
+ *
+ * The mock cast, group, and the organiser-DM-bypass test subject are all
+ * fixed fixture data (`src/transport/mock/fixtures.ts`) — this script
+ * ignores `WHATSAPP_GROUP_JID`/`ANYA_ORGANISER_DM_JID` from your real `.env`
+ * entirely, since those would be real WhatsApp JIDs meaningless in the
+ * mock's own fake JID space.
+ */
+import { createInterface } from "node:readline/promises";
+import {
+  handleIncomingMessage,
+  type MessageHandlerDeps,
+} from "../src/agent/handle-message.js";
+import { createRockyProxy } from "../src/agent/rocky/index.js";
+import { loadConfig } from "../src/config/index.js";
+import { connect } from "../src/db/index.js";
+import { getOrganization } from "../src/identity/index.js";
+import { createLogger, systemClock } from "../src/lib/index.js";
+import { createMockTransport } from "../src/transport/mock/index.js";
+import {
+  mockContacts,
+  mockGroup,
+  seedMockEnvironment,
+} from "../src/transport/mock/fixtures.js";
+
+const SOURCE_VENDOR = "mock";
+
+function printCast(
+  people: ReturnType<typeof mockContacts>,
+  group: ReturnType<typeof mockGroup>,
+  organiserDmName: string,
+): void {
+  process.stdout.write("\nMock people:\n");
+  people.forEach((p, i) => {
+    process.stdout.write(`  ${i + 1}. ${p.pushName.padEnd(10)} ${p.jid}\n`);
+  });
+  process.stdout.write("\nMock chats:\n");
+  process.stdout.write(`  g. ${group.name} (group)\n`);
+  process.stdout.write(
+    `  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`,
+  );
+  process.stdout.write(
+    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :help  :quit\n" +
+      "Anything else is sent as a message from whoever you're acting as.\n" +
+      'Include "@anya" in your message to address her (isMentioned) — a\n' +
+      "message that doesn't address her is correctly ignored, same as real chat.\n\n",
+  );
+}
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  const log = createLogger({ level: config.logLevel, pretty: false });
+
+  const { db, close } = connect(config.databaseUrl);
+  const sessionFactory = createRockyProxy();
+
+  process.stdout.write("Seeding mock environment (org, contacts, roles)...\n");
+  await seedMockEnvironment(db);
+  const organization = await getOrganization(db, "anya-mock");
+  if (!organization) throw new Error("mock organization seed did not take");
+
+  const people = mockContacts();
+  const group = mockGroup();
+  const transport = createMockTransport({ contacts: people, groups: [group] });
+  await transport.start();
+
+  // Aditya (last in the cast, per fixtures.ts's own design note) is the
+  // organiser-DM-bypass test subject: zero role_grants in-group, full
+  // capabilities in DM.
+  const organiserDm = people[people.length - 1];
+  if (!organiserDm) throw new Error("expected at least one mock person");
+
+  const messageHandlerDeps: MessageHandlerDeps = {
+    db,
+    clock: systemClock,
+    log,
+    sessionFactory,
+    transport,
+    sourceVendor: SOURCE_VENDOR,
+    organization,
+    configuredGroupJid: group.jid,
+    configuredOrganiserDmJid: organiserDm.jid,
+    notion: { token: config.notion.token },
+    mainModel: config.model.main,
+    confirmationClassifier: {
+      apiKey: config.model.anthropicApiKey,
+      model: config.model.cheap,
+    },
+    dryRun: config.safety.dryRun,
+  };
+  transport.onMessage((message) => {
+    handleIncomingMessage(messageHandlerDeps, message);
+  });
+
+  if (!config.model.anthropicApiKey) {
+    process.stdout.write(
+      "\nNOTE: ANTHROPIC_API_KEY is not set in .env — turns will still work if the\n" +
+        "`claude` CLI itself already has an authenticated session on this machine\n" +
+        "(verified: this is a real, working fallback, not just a theoretical one),\n" +
+        "otherwise a turn will fail and log an error rather than crash this REPL.\n",
+    );
+  }
+  if (!config.notion.token) {
+    process.stdout.write(
+      "NOTE: NOTION_TOKEN is not set — Notion-capable people will have no Notion tools this session.\n",
+    );
+  }
+  if (config.safety.dryRun) {
+    process.stdout.write(
+      "NOTE: ANYA_DRY_RUN is true (its default) — turns run for real, but a reply\n" +
+        "is only logged (dryRun: would reply), never actually printed here or sent\n" +
+        "anywhere. Set ANYA_DRY_RUN=false in .env to see real replies appear in\n" +
+        "this transcript. The same flag also blocks any real Notion write, whether\n" +
+        "or not it was confirmed — see docs/decisions/0011-agent-runtime-and-notion-mcp.md §5.5.\n",
+    );
+  }
+
+  printCast(people, group, organiserDm.pushName);
+
+  let activePerson = people[0];
+  if (!activePerson) throw new Error("expected at least one mock person");
+  let activeChatId = group.jid;
+  let activeChatLabel = group.name;
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+
+  function printPrompt(): string {
+    return `[${activePerson?.pushName} → ${activeChatLabel}] > `;
+  }
+
+  process.stdout.write(
+    `Acting as ${activePerson.pushName}, sending into ${activeChatLabel}.\n\n`,
+  );
+
+  let running = true;
+  while (running) {
+    const line = (await rl.question(printPrompt())).trim();
+    if (line.length === 0) continue;
+
+    if (line.startsWith(":")) {
+      const [cmd, ...rest] = line.slice(1).split(/\s+/);
+      const arg = rest.join(" ");
+      switch (cmd) {
+        case "quit":
+        case "exit":
+          running = false;
+          break;
+        case "help":
+          printCast(people, group, organiserDm.pushName);
+          break;
+        case "people":
+          people.forEach((p, i) =>
+            process.stdout.write(
+              `  ${i + 1}. ${p.pushName.padEnd(10)} ${p.jid}\n`,
+            ),
+          );
+          break;
+        case "chats":
+          process.stdout.write(`  g. ${group.name} (group)\n`);
+          process.stdout.write(`  d. DM with ${organiserDm.pushName}\n`);
+          break;
+        case "as": {
+          const index = Number.parseInt(arg, 10) - 1;
+          const chosen = people[index];
+          if (!chosen) {
+            process.stdout.write(`No such person: "${arg}". Try :people.\n`);
+            break;
+          }
+          activePerson = chosen;
+          process.stdout.write(`Now acting as ${activePerson.pushName}.\n`);
+          break;
+        }
+        case "chat": {
+          if (arg === "g") {
+            activeChatId = group.jid;
+            activeChatLabel = group.name;
+          } else if (arg === "d") {
+            activeChatId = activePerson.jid;
+            activeChatLabel = `DM with ${activePerson.pushName}`;
+          } else {
+            process.stdout.write(
+              "Usage: :chat g   (group)  or  :chat d   (DM as whoever you're acting as)\n",
+            );
+            break;
+          }
+          process.stdout.write(`Now sending into: ${activeChatLabel}\n`);
+          break;
+        }
+        default:
+          process.stdout.write(`Unknown command ":${cmd}". Try :help.\n`);
+      }
+      continue;
+    }
+
+    const isMentioned = line.toLowerCase().includes("@anya");
+    const isCommand = line.startsWith(config.whatsapp.commandPrefix);
+    transport.receiveMessage({
+      senderJid: activePerson.jid,
+      chatId: activeChatId,
+      text: line,
+      isMentioned,
+      isCommand,
+    });
+  }
+
+  rl.close();
+  await transport.stop();
+  await close();
+  process.stdout.write("\nGoodbye.\n");
+}
+
+main().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`fatal: ${message}\n`);
+  process.exitCode = 1;
+});

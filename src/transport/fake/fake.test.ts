@@ -22,6 +22,7 @@ describe("createFakeTransport (fake-specific driver surface)", () => {
       isGroup: true,
       kind: "text" as const,
       text: "hello",
+      image: null,
       isMentioned: false,
       isCommand: false,
       sentAt: new Date(),

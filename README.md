@@ -18,10 +18,12 @@ underneath are never paraphrased.
 > (phase 2), `identity/` (phase 3 — trigger gate, organizations/domains/role-tiers, capability
 > resolution), `directory/` (ADR 0009 — Google Sheets people-identity sync), and `agent/` +
 > `tools/notion/` (ADR 0011 — stateless per-turn sessions, capability→tool mapping, a generalized
-> write-confirmation gate for the first live MCP integration) are built. Anya self-deploys one
-> instance per organization; domains and role tiers are fully custom per-org config, not fixed to
-> GDG (ADR 0008). Every load-bearing decision is recorded in [`docs/decisions/`](docs/decisions/)
-> with its rejected alternatives and its revisit trigger.
+> write-confirmation gate for the first live MCP integration) are built, along with sticker
+> sending, inbound images, and a mock WhatsApp environment for real end-to-end testing with no
+> phone (ADR 0012). Anya self-deploys one instance per organization; domains and role tiers are
+> fully custom per-org config, not fixed to GDG (ADR 0008). Every load-bearing decision is
+> recorded in [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit
+> trigger.
 
 ## The shape of it
 
@@ -75,6 +77,7 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0009](docs/decisions/0009-directory-sync.md) | External people-directory sync (Google Sheets today, port-based); LLM used only for fuzzy domain/role matching against real slugs; synced grants tagged so manual grants are never touched |
 | [0010](docs/decisions/0010-vendoring-rocky-proxy.md) | `@rocky-proxy/*` vendored in full into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex vendored but never registered (no per-session tool-scoping field) |
 | [0011](docs/decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn rocky-proxy sessions; capability→tool mapping in three layers; a generalized write-confirmation gate required before Notion task writes could ship via chat |
+| [0012](docs/decisions/0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
 
 ## Repository layout
 
@@ -86,7 +89,7 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0011 + template
+│   └── decisions/             ADRs 0001–0012 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
@@ -95,20 +98,20 @@ anya/
 │   ├── architecture/permissions-and-intents.md   capability catalog, domain scoping
 │   ├── architecture/directory-sync.md            directory sync pipeline, 14 cases best→worst
 │   ├── architecture/agent-runtime.md             session lifecycle, capability→tool mapping,
-│   │                                             the write-confirmation gate
+│   │                                             the write-confirmation gate, stickers/images
 │   ├── architecture/integrations.md              Service/Action/Provider/Evaluator vocabulary
 │   ├── integrations/mcp.md                       batch sync vs live MCP tool access
 │   ├── conventions/vendor-adapters.md            anti-lock-in contract; SOLID and DRY applied
 │   ├── conventions/typescript.md                 code standards + PR checklist
-│   ├── workflows/testing.md                      four test tiers
+│   ├── workflows/testing.md                      four test tiers + the mock WhatsApp environment
 │   ├── workflows/whatsapp-pairing.md             pairing, re-pairing, auth-exhausted recovery
 │   └── workflows/google-sheets-setup.md          service-account setup, sync usage
 ├── scripts/                   seed-organization.ts, sync-directory.ts, vendor-rocky-proxy.sh,
-│                              inspect-mcp-tools.ts
+│                              inspect-mcp-tools.ts, mock-whatsapp.ts
 ├── vendor/rocky-proxy/        @rocky-proxy/* vendored in full (ADR 0010) — no sibling-repo dependency
 └── src/                       application (see docs/architecture.md §3) — config/, lib/, db/,
-                                transport/, identity/, directory/, agent/, and tools/notion/ built;
-                                the rest planned
+                                transport/ (incl. transport/mock/), identity/, directory/, agent/,
+                                and tools/notion/ built; the rest planned
 ```
 
 ## Module boundaries

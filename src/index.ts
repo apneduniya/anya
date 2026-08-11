@@ -5,28 +5,18 @@
  * else in the tree branches on which vendor is active; adding one is a new
  * directory plus one line here.
  */
+import { handleIncomingMessage } from "./agent/handle-message.js";
 import { createRockyProxy } from "./agent/rocky/index.js";
-import { runTurn } from "./agent/turn.js";
 import { loadConfig } from "./config/index.js";
 import { connect } from "./db/index.js";
-import {
-  getOrganization,
-  isTriggered,
-  resolveAccess,
-  syncGroupParticipants,
-} from "./identity/index.js";
+import { getOrganization, syncGroupParticipants } from "./identity/index.js";
 import {
   ConfigError,
   createLogger,
   isValidTimezone,
   systemClock,
 } from "./lib/index.js";
-import {
-  createZaileysTransport,
-  recordInboundMessage,
-  toJid,
-  type Jid,
-} from "./transport/index.js";
+import { createZaileysTransport, toJid, type Jid } from "./transport/index.js";
 
 /** Which transport vendor is active — the one literal in the whole codebase. */
 const TRANSPORT_VENDOR = "zaileys";
@@ -140,90 +130,27 @@ async function main(): Promise<void> {
     { log },
   );
 
+  const messageHandlerDeps = {
+    db,
+    clock: systemClock,
+    log,
+    sessionFactory,
+    transport,
+    sourceVendor: TRANSPORT_VENDOR,
+    organization,
+    configuredGroupJid,
+    configuredOrganiserDmJid,
+    notion: { token: config.notion.token },
+    mainModel: config.model.main,
+    confirmationClassifier: {
+      apiKey: config.model.anthropicApiKey,
+      model: config.model.cheap,
+    },
+    dryRun: config.safety.dryRun,
+  };
+
   transport.onMessage((message) => {
-    void recordInboundMessage(db, systemClock, message, TRANSPORT_VENDOR).catch(
-      (err: unknown) => {
-        log.error(
-          { err, chatId: message.chatId },
-          "failed to record inbound message",
-        );
-      },
-    );
-
-    if (configuredGroupJid === null) {
-      log.warn(
-        { chatId: message.chatId, isGroup: message.isGroup },
-        "discovery mode: no WHATSAPP_GROUP_JID set — set this env var to the chatId above, then restart",
-      );
-      return;
-    }
-
-    // docs/architecture.md §5 steps 2-3: the trigger gate, then access
-    // resolution. Anya only ever reacts within the configured group or the
-    // pre-configured organiser DM — anything else gets silence, matching an
-    // unrecognised sender's empty capability set (identity/access.ts),
-    // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
-    const isFromConfiguredGroup =
-      message.isGroup && message.chatId === configuredGroupJid;
-    const isFromOrganiserDm =
-      !message.isGroup &&
-      configuredOrganiserDmJid !== null &&
-      message.chatId === configuredOrganiserDmJid;
-
-    if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
-    if (!isTriggered(message)) return;
-
-    void (async () => {
-      // No domainId here: nothing yet tags a message to a domain, so only
-      // org-wide grants (and the organiser-DM bypass) can ever apply at this
-      // phase — see identity/capabilities.ts's doc comment on domain scoping.
-      const capabilities = await resolveAccess(db, {
-        isFromOrganiserDm,
-        organization,
-        contactJid: message.senderJid,
-      });
-
-      if (message.text === null) return; // nothing for the model to respond to
-
-      const result = await runTurn(
-        {
-          db,
-          clock: systemClock,
-          log,
-          sessionFactory,
-          organizationId: organization?.id ?? null,
-          notion: { token: config.notion.token },
-          mainModel: config.model.main,
-          confirmationClassifier: {
-            apiKey: config.model.anthropicApiKey,
-            model: config.model.cheap,
-          },
-          dryRun: config.safety.dryRun,
-        },
-        {
-          senderJid: message.senderJid,
-          chatId: message.chatId,
-          text: message.text,
-          capabilities,
-        },
-      );
-
-      if (result.isError) {
-        log.error({ chatId: message.chatId }, "agent: turn ended in error");
-      }
-      if (result.replyText === null) return;
-
-      if (config.safety.dryRun) {
-        log.info(
-          { chatId: message.chatId, replyText: result.replyText },
-          "dryRun: would reply",
-        );
-        return;
-      }
-      await transport.send(message.chatId, result.replyText);
-    })().catch((err: unknown) => {
-      log.error({ err, chatId: message.chatId }, "agent turn failed");
-    });
+    handleIncomingMessage(messageHandlerDeps, message);
   });
 
   await transport.start(); // after the listener is attached — no message dropped between construction and first `connected`

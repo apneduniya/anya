@@ -8,7 +8,7 @@
  * `confirmation.live.test.ts`) — a query keyed only by contact + tool name
  * would otherwise see another test's leftover rows.
  */
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PermissionRequest } from "@rocky-proxy/sdk";
 import { loadConfig } from "../config/index.js";
@@ -57,6 +57,14 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // Fixture JIDs share numbering space with other *.live.test.ts files —
+  // clean up what this file creates, not just close the handle (same
+  // reasoning as confirmation.live.test.ts).
+  const jidValues = Object.values(jids);
+  await handle.db
+    .delete(pendingConfirmations)
+    .where(inArray(pendingConfirmations.contactJid, jidValues));
+  await handle.db.delete(contacts).where(inArray(contacts.jid, jidValues));
   await handle.close();
 });
 

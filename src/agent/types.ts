@@ -6,19 +6,31 @@
  * parse" idea, applied to a session instead of a vendor response).
  */
 import type { CapabilityKey } from "../identity/capabilities.js";
-import type { Jid } from "../transport/types.js";
+import type { InboundImage, Jid } from "../transport/types.js";
+import type { StickerMood } from "./persona/stickers/manifest.js";
 
 export interface AgentTurnInput {
   readonly senderJid: Jid;
   readonly chatId: Jid;
-  readonly text: string;
+  /** `null` for an image-only message with no caption — check `image`
+   * before deciding there's nothing for Anya to respond to (an early
+   * `text === null` return, without checking `image` too, would silently
+   * drop every uncaptioned image). */
+  readonly text: string | null;
+  readonly image: InboundImage | null;
   readonly capabilities: ReadonlySet<CapabilityKey>;
 }
 
 export interface AgentTurnResult {
   /** The text to send back, or null if the turn produced nothing to say
    * (e.g. every event was a tool call with no closing text — treated as a
-   * real, loggable case, not an error). */
+   * real, loggable case, not an error). Never contains the raw
+   * `[[sticker:mood]]` marker — `turn.ts` strips it before this is set. */
   readonly replyText: string | null;
+  /** A mood to send as a sticker alongside the reply, or null. Only ever a
+   * name from `STICKER_MANIFEST` — `turn.ts` validates the model's marker
+   * with `isStickerMood` before setting this, never passes an unvalidated
+   * string through. */
+  readonly sticker: StickerMood | null;
   readonly isError: boolean;
 }

@@ -23,6 +23,12 @@ export interface SentMessage {
   readonly options: SendOptions | undefined;
 }
 
+export interface SentSticker {
+  readonly chatId: Jid;
+  readonly source: Buffer;
+  readonly options: { readonly animated?: boolean } | undefined;
+}
+
 export interface FakeTransport extends WhatsAppTransport {
   /** Delivers a message to every current `onMessage` subscriber. */
   emitMessage(message: InboundMessage): void;
@@ -34,6 +40,7 @@ export interface FakeTransport extends WhatsAppTransport {
     participants: readonly GroupParticipant[],
   ): void;
   readonly sentMessages: readonly SentMessage[];
+  readonly sentStickers: readonly SentSticker[];
 }
 
 const DEFAULT_CAPABILITIES: TransportCapabilities = {
@@ -42,6 +49,7 @@ const DEFAULT_CAPABILITIES: TransportCapabilities = {
   pairingCodeAuth: true,
   fetchHistory: true,
   groupAdminFlags: true,
+  stickers: true,
 };
 
 /**
@@ -60,6 +68,7 @@ export function createFakeTransport(
   const messageHandlers = new Set<(message: InboundMessage) => void>();
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const sent: SentMessage[] = [];
+  const sentStickers: SentSticker[] = [];
   const groupParticipants = new Map<Jid, readonly GroupParticipant[]>();
   let state: ConnectionState = { status: "disconnected" };
 
@@ -107,6 +116,23 @@ export function createFakeTransport(
       return { providerMessageId: randomUUID() };
     },
 
+    async sendSticker(
+      chatId: Jid,
+      source: Buffer,
+      options?: { readonly animated?: boolean },
+    ): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw new VendorError({
+          vendor: "fake",
+          failure: "unavailable",
+          message: `cannot send while transport is ${state.status}`,
+          context: { chatId, status: state.status },
+        });
+      }
+      sentStickers.push({ chatId, source, options });
+      return { providerMessageId: randomUUID() };
+    },
+
     emitMessage(message) {
       for (const handler of messageHandlers) handler(message);
     },
@@ -125,6 +151,10 @@ export function createFakeTransport(
 
     get sentMessages() {
       return sent;
+    },
+
+    get sentStickers() {
+      return sentStickers;
     },
   };
 }

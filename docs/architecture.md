@@ -186,6 +186,7 @@ labels must reflect this (§19).
 | [0009](decisions/0009-directory-sync.md) | External people-directory sync (Google Sheets, port-based); LLM used only for fuzzy domain/role matching; synced grants tagged so manual grants are never touched |
 | [0010](decisions/0010-vendoring-rocky-proxy.md) | `@rocky-proxy/*` vendored in full, zero dependency on the sibling rocky repo; Codex vendored but never registered |
 | [0011](decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn sessions; capability→tool mapping in three layers; a generalized write-confirmation gate for Notion writes |
+| [0012](decisions/0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
 
 *(No open question currently blocks implementation — see [`decisions/README.md`](decisions/README.md)
 for what's tracked as a pending follow-up rather than a blocker.)*
@@ -208,6 +209,10 @@ for what's tracked as a pending follow-up rather than a blocker.)*
    real model turn, not the earlier temporary role-echo. Full memory recall
    (`agents/architecture/memory.md`'s provenance-tracked facts) is a known, explicitly-scoped gap
    for a later phase — `agent/context.ts` injects only the sender's `directory_profiles` row today.
+   Extended (ADR 0012): sticker sending via an enum-constrained text marker, lazy-download inbound
+   images, and `src/transport/mock/` + `scripts/mock-whatsapp.ts` — a real end-to-end testing
+   environment (real Claude, real Notion, real DB, mocked WhatsApp only) that produced this
+   project's first verified real-Claude reply.
 5. `social/publish/` — X first (no approval gate, §17), then Upload-Post.
 6. `social/listen/` + `insights/` — X first again, same reason.
 7. `scheduler/` + `rules/` — proactive behaviour last, once there is data worth reporting.

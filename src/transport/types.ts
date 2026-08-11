@@ -58,6 +58,32 @@ export type MessageKind =
   | "system"
   | "unsupported";
 
+/**
+ * The four image MIME types rocky-proxy's `ImageAttachment` accepts
+ * (verified against `vendor/rocky-proxy/core/src/messages.ts`) — a closed
+ * union, not a bare `string`, so a mimetype the model can't actually be
+ * shown never reaches that far. `normalise.ts` maps a vendor's raw mimetype
+ * string onto this with a guard, dropping (not casting) anything outside it.
+ */
+export type SupportedImageMimeType =
+  | "image/jpeg"
+  | "image/png"
+  | "image/gif"
+  | "image/webp";
+
+/**
+ * An inbound image, present only when `kind === "image"`. `download()` is
+ * lazy on purpose — ADR 0011-adjacent reasoning: don't spend bandwidth
+ * downloading an image for a message the trigger gate is about to discard
+ * unaddressed. Never the vendor's own media-attachment type (zaileys'
+ * `MediaAttachment` carries a dozen fields — caption, fileName, ptt, a
+ * `stream()` accessor — this codebase doesn't use for images specifically).
+ */
+export interface InboundImage {
+  readonly mimeType: SupportedImageMimeType;
+  download(): Promise<Buffer>;
+}
+
 export interface InboundMessage {
   /**
    * Provider-supplied message id, if the vendor exposed one. Nullable — some
@@ -70,8 +96,15 @@ export interface InboundMessage {
   readonly senderName: string | null;
   readonly isGroup: boolean;
   readonly kind: MessageKind;
-  /** Present only for kinds that carry text-ish content; `null` otherwise. */
+  /** Present only for kinds that carry text-ish content; `null` otherwise.
+   * An image with no caption is `null` here — check `image`, not `text`,
+   * before deciding a message has nothing for Anya to respond to. */
   readonly text: string | null;
+  /** Present only when `kind === "image"` and the vendor's mimetype mapped
+   * onto a `SupportedImageMimeType`; `null` for every other kind, and also
+   * `null` for an image whose mimetype didn't map (degrades safely, same
+   * "unsupported" convention as `MessageKind`, never a thrown error). */
+  readonly image: InboundImage | null;
   /** Raw "was Anya tagged" signal. transport makes no decision from this — it is
    * the trigger-gate's input (phase 3), not transport's business. */
   readonly isMentioned: boolean;
@@ -123,6 +156,8 @@ export interface TransportCapabilities {
   readonly pairingCodeAuth: boolean;
   readonly fetchHistory: boolean;
   readonly groupAdminFlags: boolean;
+  /** Can `sendSticker` actually deliver one? */
+  readonly stickers: boolean;
 }
 
 /**
@@ -165,6 +200,20 @@ export interface WhatsAppTransport {
    * proactive sends actually belongs (a later phase, not this one).
    */
   send(chatId: Jid, text: string, options?: SendOptions): Promise<SendResult>;
+
+  /**
+   * Sends a sticker — a WebP image buffer, already sticker-shaped (this
+   * codebase's own sticker assets, `agent/persona/stickers/`, ship
+   * pre-made; this method never generates or converts one). Backs
+   * `capabilities.stickers`; callers must check the flag rather than assume
+   * every adapter supports it (rule 4, same as every other capability
+   * here). Rejects fast, same posture as `send()`, if not connected.
+   */
+  sendSticker(
+    chatId: Jid,
+    source: Buffer,
+    options?: { readonly animated?: boolean },
+  ): Promise<SendResult>;
 
   /**
    * Fetches the current participant list for a group, with admin flags —

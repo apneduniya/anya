@@ -220,6 +220,7 @@ export function createZaileysTransport(
       // our current wiring.
       fetchHistory: true,
       groupAdminFlags: true,
+      stickers: true,
     },
 
     async start() {
@@ -274,6 +275,31 @@ export function createZaileysTransport(
         return { providerMessageId: key.id ?? null };
       } catch (cause) {
         throw toVendorError(cause, { event: "send", chatId });
+      }
+    },
+
+    async sendSticker(
+      chatId,
+      source,
+      options?: { readonly animated?: boolean },
+    ): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw toVendorError(
+          new Error(`cannot send while transport is ${state.status}`),
+          { event: "sendSticker", chatId, status: state.status },
+        );
+      }
+      try {
+        // Verified (`node_modules/zaileys/dist/builder/builder.d.ts`):
+        // `.sticker(src: MediaSource, opts?: StickerOptions)` — MediaSource
+        // accepts a Buffer directly, no manual conversion needed. Also
+        // verified: a WebP source (this codebase's own sticker assets,
+        // agent/persona/stickers/) passes through zaileys' own Media
+        // pipeline unresized — only EXIF metadata gets rewritten.
+        const key = await client.send(chatId).sticker(source, options);
+        return { providerMessageId: key.id ?? null };
+      } catch (cause) {
+        throw toVendorError(cause, { event: "sendSticker", chatId });
       }
     },
 

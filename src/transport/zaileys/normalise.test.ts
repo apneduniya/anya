@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { toInboundMessage, toMessageKind } from "./normalise.js";
+import {
+  toInboundImage,
+  toInboundMessage,
+  toMessageKind,
+} from "./normalise.js";
 import type { ParsedMessageContext } from "./schema.js";
 
 function fixture(
@@ -120,5 +124,93 @@ describe("toInboundMessage", () => {
     );
     expect(message?.isGroup).toBe(false);
     expect(message?.chatId).toBe("919876543210@s.whatsapp.net");
+  });
+
+  it("carries a well-formed inbound image through", () => {
+    const download = async () => Buffer.from("fake-jpeg-bytes");
+    const message = toInboundMessage(fixture({ chatType: "image" }), {
+      media: { type: "image", mimetype: "image/jpeg", buffer: download },
+    });
+    expect(message?.image?.mimeType).toBe("image/jpeg");
+  });
+});
+
+describe("toInboundImage", () => {
+  const download = async () => Buffer.from("fake-bytes");
+
+  it("returns null for a non-image chatType, even with a media object present", () => {
+    expect(
+      toInboundImage("text", {
+        media: { type: "image", mimetype: "image/jpeg", buffer: download },
+      }),
+    ).toBeNull();
+  });
+
+  it("maps every supported mimetype", () => {
+    for (const mimetype of [
+      "image/jpeg",
+      "image/png",
+      "image/gif",
+      "image/webp",
+    ]) {
+      const image = toInboundImage("image", {
+        media: { type: "image", mimetype, buffer: download },
+      });
+      expect(image?.mimeType, mimetype).toBe(mimetype);
+    }
+  });
+
+  it("drops (returns null for) an unsupported mimetype rather than casting it through", () => {
+    expect(
+      toInboundImage("image", {
+        media: { type: "image", mimetype: "image/bmp", buffer: download },
+      }),
+    ).toBeNull();
+  });
+
+  it("drops a null mimetype", () => {
+    expect(
+      toInboundImage("image", {
+        media: { type: "image", mimetype: null, buffer: download },
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null when raw has no media field at all", () => {
+    expect(toInboundImage("image", {})).toBeNull();
+  });
+
+  it("returns null when media.type isn't 'image' (e.g. a poll or contact media object)", () => {
+    expect(
+      toInboundImage("image", {
+        media: { type: "poll", name: "x", options: [], selectableCount: 1 },
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null when media has no buffer() function — a structurally malformed vendor payload", () => {
+    expect(
+      toInboundImage("image", {
+        media: { type: "image", mimetype: "image/jpeg" },
+      }),
+    ).toBeNull();
+  });
+
+  it("never throws on a non-object raw payload", () => {
+    expect(toInboundImage("image", null)).toBeNull();
+    expect(toInboundImage("image", "not an object")).toBeNull();
+    expect(toInboundImage("image", undefined)).toBeNull();
+  });
+
+  it("the returned download() actually calls through to the vendor's buffer()", async () => {
+    const bytes = Buffer.from("hello");
+    const image = toInboundImage("image", {
+      media: {
+        type: "image",
+        mimetype: "image/png",
+        buffer: async () => bytes,
+      },
+    });
+    await expect(image?.download()).resolves.toBe(bytes);
   });
 });

@@ -15,9 +15,10 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
 > (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync),
-> `directory/` (ADR 0009 — Google Sheets people-identity sync), and `agent/` + `tools/notion/`
+> `directory/` (ADR 0009 — Google Sheets people-identity sync), `agent/` + `tools/notion/`
 > (ADR 0011 — stateless per-turn sessions, capability→tool mapping, a generalized
-> write-confirmation gate) exist; everything above them does not yet. Paths marked *planned*
+> write-confirmation gate), and sticker sending + inbound images + `transport/mock/`
+> (ADR 0012) exist; everything above them does not yet. Paths marked *planned*
 > below describe the agreed target, not the current tree — **verify a path exists before
 > referencing it.**
 
@@ -35,7 +36,7 @@ Repo root:
 - `CLAUDE.md` - Pointer to `AGENTS.md`.
 - `README.md` - Human entry point: principles, ADR index, module table.
 - `docs/` - Human docs. `architecture.md`, `research/platform-research.md` (27 sections, sourced),
-  `decisions/` (ADRs 0001-0011 + template).
+  `decisions/` (ADRs 0001-0012 + template).
 - `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
 - `src/` - Application. Module boundaries in `docs/architecture.md` §3.
 - `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm sync:directory`,
@@ -95,6 +96,11 @@ Application layout — **built** vs *planned*:
   (`scripts/inspect-mcp-tools.ts`), never guessed from documentation (two independent research
   passes on this exact package both produced wrong tool names). An unreviewed tool name defaults
   to `"write"`, never `"read"` (ADR 0011 §4).
+- **`src/transport/mock/`** - `createMockTransport` (ADR 0012) — a `WhatsAppTransport` adapter
+  driven by a human via `scripts/mock-whatsapp.ts`'s terminal REPL, not by test code (`fake/`'s
+  role). `fixtures.ts` seeds a self-contained mock organization (`slug: "anya-mock"`) with six
+  people covering every access-resolution path (`top_lead`, two `domain_lead`s, `core`, `member`,
+  and one zero-grant person who doubles as the organiser-DM-bypass test subject).
 - *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
 - *`src/social/listen/`* - Listening adapters behind the `ListeningProvider` port.
 - *`src/insights/`* - Handle extraction, aggregation, sentiment, baselines.
@@ -123,6 +129,7 @@ revisit trigger.
 | 0009 | Directory sync from an external people-identity source (Google Sheets today, port-based so Notion is a one-adapter swap); LLM used only for fuzzy domain/role matching against real, schema-constrained slugs; `role_grants.source` tags every synced grant so a `manual` grant can never be touched by the sync |
 | 0010 | `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full (source + build) into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex is vendored but never registered — its session protocol has no per-session tool-scoping field, so capability-gating would silently no-op on it |
 | 0011 | `agent/`: one fresh rocky-proxy session per turn, never resumed; capability→tool mapping in three independent layers (server omission, `allowedTools`, `PermissionHandler`); a generalized write-confirmation gate (`pending_confirmations`) required before Notion task writes could ship via chat, reusing the same mechanism the future promote/demote command needs |
+| 0012 | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker in the reply, not an MCP tool call — validated against `agent/persona/stickers/manifest.ts`'s own keys, never free text; lazy-download inbound images (`InboundMessage.image`), mapped onto a closed MIME-type union, never a blind cast; `src/transport/mock/` + `scripts/mock-whatsapp.ts`, a real end-to-end testing environment (real Claude, real Notion, real DB, mocked WhatsApp only) |
 
 ## Core Architectural Rules
 

@@ -28,7 +28,8 @@
     "seed:org": "tsx --env-file=.env scripts/seed-organization.ts",
     "sync:directory": "tsx --env-file=.env scripts/sync-directory.ts",
     "vendor:rocky-proxy": "bash scripts/vendor-rocky-proxy.sh",
-    "inspect:mcp-tools": "tsx scripts/inspect-mcp-tools.ts"
+    "inspect:mcp-tools": "tsx scripts/inspect-mcp-tools.ts",
+    "mock:whatsapp": "tsx --env-file=.env scripts/mock-whatsapp.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",

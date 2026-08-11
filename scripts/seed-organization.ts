@@ -13,14 +13,16 @@
  *
  * Does NOT seed `role_grants` — who holds which tier is managed data
  * (`identity/sync.ts`'s admin promotion, or a future manual-grant command),
- * not part of the static profile.
+ * not part of the static profile. `scripts/mock-whatsapp.ts` is the one
+ * exception, and deliberately its own thing: a disposable local fixture
+ * environment, not this script's job.
  */
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
-import { domains, organizations, roleTiers } from "../src/db/schema.js";
 import type { OrganizationProfile } from "../src/identity/organization-profile.js";
+import { seedOrganizationProfile } from "../src/identity/seed-profile.js";
 
 async function main(): Promise<void> {
   const profilePath = process.argv[2];
@@ -44,50 +46,7 @@ async function main(): Promise<void> {
   const { db, close } = connect(config.databaseUrl);
 
   try {
-    const [org] = await db
-      .insert(organizations)
-      .values({
-        slug: profile.slug,
-        name: profile.name,
-        timezone: profile.timezone,
-      })
-      .onConflictDoUpdate({
-        target: organizations.slug,
-        set: { name: profile.name, timezone: profile.timezone },
-      })
-      .returning();
-    if (!org) throw new Error("organization upsert returned no row");
-
-    for (const domain of profile.domains) {
-      await db
-        .insert(domains)
-        .values({
-          organizationId: org.id,
-          slug: domain.slug,
-          name: domain.name,
-          category: domain.category,
-        })
-        .onConflictDoUpdate({
-          target: [domains.organizationId, domains.slug],
-          set: { name: domain.name, category: domain.category },
-        });
-    }
-
-    for (const tier of profile.roleTiers) {
-      await db
-        .insert(roleTiers)
-        .values({
-          organizationId: org.id,
-          slug: tier.slug,
-          name: tier.name,
-          capabilities: tier.capabilities,
-        })
-        .onConflictDoUpdate({
-          target: [roleTiers.organizationId, roleTiers.slug],
-          set: { name: tier.name, capabilities: tier.capabilities },
-        });
-    }
-
+    await seedOrganizationProfile(db, profile);
     process.stdout.write(
       `seeded organization "${profile.slug}": ${profile.domains.length} domain(s), ${profile.roleTiers.length} tier(s)\n`,
     );

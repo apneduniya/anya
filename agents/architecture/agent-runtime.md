@@ -127,9 +127,14 @@ set, and a real call costs money and is non-deterministic). `agent/fake/` implem
 `AgentSession` shape rocky-proxy's `core` package defines, driven by a test-supplied script of
 events — the same fake-adapter pattern already used for `DirectorySource` and `WhatsAppTransport`.
 Everything in `turn.ts`, `confirmation.ts`, and `capabilities.ts` is tested against the fake.
-A live contract test (`rocky/rocky.contract.live.test.ts`, excluded from the default run, same
-`*.live.test.ts` convention as `directory/reconcile.live.test.ts`) exercises the real `claude-cli`
-provider end to end — run manually, credentials required.
+
+The real `claude-cli` provider end to end is exercised by **`scripts/mock-whatsapp.ts`**
+(ADR 0012), not a dedicated `*.live.test.ts` file — run manually, real credentials required (or
+none at all: verified 2026-08-11 that `claude-cli` authenticates off the CLI's own
+already-logged-in session without `ANTHROPIC_API_KEY` set). This is a stronger check than an
+isolated rocky-proxy contract test would be: it proves the *whole* pipeline — trigger gate,
+capability resolution, session construction, a real reply — not just that a session can be
+opened.
 
 ## Setting up the Notion MCP tool classification (operator step, once)
 
@@ -147,3 +152,28 @@ provider end to end — run manually, credentials required.
    rename tools (ADR 0011's own research found real naming drift across recent versions). Anything
    not yet re-reviewed defaults safely to `"write"` (ADR 0011 §4) rather than silently trusting the
    old list.
+
+## Stickers, inbound images, and the mock testing environment (ADR 0012)
+
+Full rationale and alternatives (why a text marker, not an MCP tool; why enum-constrained, not
+free text; sticker asset provenance): `docs/decisions/0012-stickers-images-and-the-mock-testing-environment.md`.
+The mechanics, briefly:
+
+- **Sending a sticker** is not a tool call — it's part of composing the reply. The model ends its
+  text with `[[sticker:mood]]`; `agent/sticker-marker.ts`'s `extractStickerMarker` strips it and
+  validates the mood against `agent/persona/stickers/manifest.ts`'s own keys
+  (`isStickerMood`) before `AgentTurnResult.sticker` is ever set. An unrecognised mood is dropped,
+  never sent — the manifest is the single source of truth for what "a valid mood" even means, so
+  the model can never invent one.
+- **`handle-message.ts`** is what actually sends it, after the dry-run gate (a chosen sticker is
+  blocked by `ANYA_DRY_RUN=true` exactly like a text reply) and a `transport.capabilities.stickers`
+  check (never assume every adapter supports it — `agents/conventions/vendor-adapters.md` rule 4).
+- **Receiving an image** is `InboundMessage.image: InboundImage | null` — populated only when the
+  vendor's mimetype mapped onto one of the four types rocky-proxy's `ImageAttachment` accepts
+  (`transport/zaileys/normalise.ts`'s `toInboundImage`). `download()` is lazy — never called before
+  the trigger gate has already decided the message is addressed to Anya. `turn.ts` threads it into
+  the session's `MessageInput` as a base64 `ImageAttachment` only when present.
+- **The `text === null` gate bug**: checking `message.text === null` alone before deciding "nothing
+  for Anya to respond to" would silently drop every uncaptioned image. The gate is
+  `message.text === null && message.image === null` — caught in review before it shipped, not
+  after (ADR 0012's own record of this).

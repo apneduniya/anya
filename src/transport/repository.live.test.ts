@@ -35,6 +35,7 @@ function makeMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     isGroup: true,
     kind: "text",
     text: "hello from a live test",
+    image: null,
     isMentioned: false,
     isCommand: false,
     sentAt: new Date(),

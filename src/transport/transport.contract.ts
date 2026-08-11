@@ -81,6 +81,28 @@ export function runWhatsAppTransportContract(
       ).rejects.toBeInstanceOf(Error);
     });
 
+    it("sendSticker() resolves with a providerMessageId once connected", async () => {
+      const transport = makeAdapter();
+      await transport.start();
+      const result = await transport.sendSticker(
+        targetChatJid,
+        Buffer.from("contract test sticker bytes"),
+      );
+      expect(result).toHaveProperty("providerMessageId");
+      expect(
+        result.providerMessageId === null ||
+          typeof result.providerMessageId === "string",
+      ).toBe(true);
+      await transport.stop();
+    });
+
+    it("sendSticker() rejects rather than hanging when the transport is not connected", async () => {
+      const transport = makeAdapter();
+      await expect(
+        transport.sendSticker(targetChatJid, Buffer.from("x")),
+      ).rejects.toBeInstanceOf(Error);
+    });
+
     it("stop() is idempotent — calling it twice never throws", async () => {
       const transport = makeAdapter();
       await transport.start();

@@ -55,6 +55,7 @@ function turnInput(
     senderJid,
     chatId: senderJid,
     text: "hello anya",
+    image: null,
     capabilities: new Set(),
   };
 }
@@ -93,6 +94,7 @@ describe("runTurn", () => {
 
     expect(result).toEqual({
       replyText: "Anya found three tasks.",
+      sticker: null,
       isError: false,
     });
     expect(recorder.closed).toEqual([true]);

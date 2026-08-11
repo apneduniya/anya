@@ -93,6 +93,17 @@ Everything beyond those three is taste, and taste does not belong in a test suit
 - **Live third-party APIs in CI.** Fixtures in CI, live suite run by hand.
 - **The persona's charm.** If Anya stops being fun, a human will notice long before a rubric does.
 
+## A fifth thing, not a tier: the mock WhatsApp environment
+
+`pnpm mock:whatsapp` (ADR 0012, `agents/architecture/agent-runtime.md`) is not a test tier — it's a
+terminal REPL for a human to drive the *whole real pipeline* (trigger gate, capability resolution,
+a real Claude session, real Notion MCP calls) with a mock cast of WhatsApp contacts instead of a
+paired real account. Nothing here is automated or asserted; it exists because the four tiers above
+all prove something narrower than "does a real conversation actually work" — contract tests prove
+an adapter is structurally correct against a fake, not that a real Claude session produces a
+sensible reply. Run it whenever a change might affect what Anya actually says or does, before
+relying on unit tests alone to catch it.
+
 ## Commands
 
 ```bash
@@ -100,6 +111,7 @@ pnpm test              # unit + contract, fixtures only
 pnpm test:live         # contract suite against real vendors, needs credentials
 pnpm test:persona      # promptfoo mechanical assertions
 pnpm test:persona:rubric   # llm-rubric pass, weekly / pre-persona-change
+pnpm mock:whatsapp     # interactive, real pipeline, mock WhatsApp — see above
 ```
 
 `ANYA_DRY_RUN=true` is not a test tier but belongs in the same habit: it evaluates rules against
