@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
-import { toVendorError } from "./errors.js";
+import { toVendorError } from "./anthropic-errors.js";
 
 describe("toVendorError", () => {
   it("classifies AuthenticationError as unauthorized, not retryable", () => {

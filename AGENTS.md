@@ -8,14 +8,18 @@ asked.
 She is named after the character from *SPY×FAMILY* and speaks in that voice. The persona is
 a presentation layer only; it never touches data (see `agents/product/persona.md`).
 
-The AI engine is **rocky-proxy** (`@rocky-proxy/sdk`, sibling repo at `../rocky`), which wraps
-the Claude Agent SDK behind a provider-agnostic session contract.
+The AI engine is **rocky-proxy** (`@rocky-proxy/sdk`), vendored in full into `vendor/rocky-proxy/`
+(ADR 0010 — originally a sibling repo at `../rocky`, but unpublished and workspace-only there, so
+Anya carries a complete, independently-buildable copy with zero dependency on that repo existing),
+which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
-> (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync), and
-> `directory/` (ADR 0009 — Google Sheets people-identity sync) exist; everything above them does
-> not yet. Paths marked *planned* below describe the agreed target, not the current tree —
-> **verify a path exists before referencing it.**
+> (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync),
+> `directory/` (ADR 0009 — Google Sheets people-identity sync), and `agent/` + `tools/notion/`
+> (ADR 0011 — stateless per-turn sessions, capability→tool mapping, a generalized
+> write-confirmation gate) exist; everything above them does not yet. Paths marked *planned*
+> below describe the agreed target, not the current tree — **verify a path exists before
+> referencing it.**
 
 **Before making changes, read:**
 1. `docs/research/platform-research.md` — 27 sections of verified platform research (pricing,
@@ -31,7 +35,7 @@ Repo root:
 - `CLAUDE.md` - Pointer to `AGENTS.md`.
 - `README.md` - Human entry point: principles, ADR index, module table.
 - `docs/` - Human docs. `architecture.md`, `research/platform-research.md` (27 sections, sourced),
-  `decisions/` (ADRs 0001-0010 + template).
+  `decisions/` (ADRs 0001-0011 + template).
 - `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
 - `src/` - Application. Module boundaries in `docs/architecture.md` §3.
 - `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm sync:directory`,
@@ -58,9 +62,8 @@ Application layout — **built** vs *planned*:
   `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
   maps) loaded by `scripts/seed-organization.ts`; `sync.ts` (`syncGroupParticipants` — upserts
   `waAdmin` only; **no longer** auto-promotes anyone — fully custom tier names mean there's no fixed
-  tier left to promote to, see ADR 0008). `src/index.ts` wires these onto `transport.onMessage` and
-  replies with the resolved capability keys for now — a **temporary** reply text, replaced once
-  `agent/` (phase 4) exists; the gate and access resolution above it are permanent.
+  tier left to promote to, see ADR 0008). `src/index.ts` wires these onto `transport.onMessage`,
+  feeding the resolved capability set into `agent/runTurn` for a real model turn.
 - **`src/directory/`** - People identity from an external directory (a Google Sheet today — ADR
   0009). `DirectorySource` port in `types.ts`; `google-sheets/` is the only place
   `google-spreadsheet`/`google-auth-library` may be imported (`.oxlintrc.json`-enforced), read-only
@@ -74,8 +77,24 @@ Application layout — **built** vs *planned*:
   driven promotion, once that exists) can never be touched. `scripts/sync-directory.ts` is the
   orchestration entry point — dry-run by default, `--apply` to write. See
   `agents/workflows/google-sheets-setup.md`.
-- *`src/agent/`* - rocky-proxy session construction, per-capability-set scoping, persona.
-- *`src/tools/`* - MCP registration; local tool definitions.
+- **`src/agent/`** - `turn.ts` (`runTurn` — one fresh rocky-proxy session per turn, never resumed,
+  ADR 0011 §1); `rocky/` constructs `RockyProxy` with `[ClaudeCliProvider, ClaudeProvider]`, never
+  `CodexProvider` (ADR 0010); `capabilities.ts` maps the resolved `CapabilityKey` set onto
+  `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
+  ADR 0011 §3); `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
+  a write-classified tool call is ever allowed through; `confirmation.ts` is the
+  `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
+  approved/declined/unclear against a human's reply (ADR 0011 §5); `context.ts` injects the
+  sender's `directory_profiles` row (full memory recall is a scoped-out gap, see its doc comment);
+  `persona/` is the validated character-file loader + system-prompt assembly
+  (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
+  against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
+- **`src/tools/notion/`** - `buildNotionMcpServerConfig` (stdio, `npx @notionhq/notion-mcp-server`,
+  `NOTION_TOKEN` env — no OAuth needed); `tool-classification.ts` is reviewed, tested data — real
+  tool names verified by actually connecting and listing them
+  (`scripts/inspect-mcp-tools.ts`), never guessed from documentation (two independent research
+  passes on this exact package both produced wrong tool names). An unreviewed tool name defaults
+  to `"write"`, never `"read"` (ADR 0011 §4).
 - *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
 - *`src/social/listen/`* - Listening adapters behind the `ListeningProvider` port.
 - *`src/insights/`* - Handle extraction, aggregation, sentiment, baselines.
@@ -103,6 +122,7 @@ revisit trigger.
 | 0008 | Self-deploy one Anya per organization; domains and role tiers are fully custom per-org data, mapped onto a fixed `CapabilityKey` catalog |
 | 0009 | Directory sync from an external people-identity source (Google Sheets today, port-based so Notion is a one-adapter swap); LLM used only for fuzzy domain/role matching against real, schema-constrained slugs; `role_grants.source` tags every synced grant so a `manual` grant can never be touched by the sync |
 | 0010 | `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full (source + build) into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex is vendored but never registered — its session protocol has no per-session tool-scoping field, so capability-gating would silently no-op on it |
+| 0011 | `agent/`: one fresh rocky-proxy session per turn, never resumed; capability→tool mapping in three independent layers (server omission, `allowedTools`, `PermissionHandler`); a generalized write-confirmation gate (`pending_confirmations`) required before Notion task writes could ship via chat, reusing the same mechanism the future promote/demote command needs |
 
 ## Core Architectural Rules
 
@@ -178,6 +198,8 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/architecture/memory.md` - provenance-tracked shared memory and scopes
 - `agents/architecture/permissions-and-intents.md` - capability catalog, domain scoping, enforcement
 - `agents/architecture/directory-sync.md` - directory sync pipeline, 14 cases best-to-worst
+- `agents/architecture/agent-runtime.md` - session lifecycle, capability→tool mapping, the
+  write-confirmation gate, setup steps for classifying a new MCP server's tools
 - `agents/architecture/integrations.md` - Service/Action/Provider/Evaluator vocabulary for external apps
 - `agents/integrations/mcp.md` - batch sync vs live MCP tool access, per-integration
 - `agents/conventions/vendor-adapters.md` - the anti-lock-in contract; SOLID and DRY applied

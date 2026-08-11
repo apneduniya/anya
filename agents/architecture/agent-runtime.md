@@ -1,0 +1,149 @@
+# Agent Runtime: From a Triggered Message to a Model Turn
+
+How `src/index.ts`'s trigger gate + `identity/access.ts`'s resolved capability set becomes a real
+rocky-proxy session, and how a write-classified tool call earns the right to actually run. Design
+rationale, alternatives, and the full best-to-worst case list: `docs/decisions/0011-agent-runtime-and-notion-mcp.md`.
+Rocky-proxy's real API surface (verified against source, not assumed): `docs/decisions/0010-vendoring-rocky-proxy.md`.
+
+## Pipeline
+
+```
+transport.onMessage()                 src/index.ts — already built (phases 2-3)
+        │
+isTriggered(message)?                 trigger gate — not a security boundary, cost control only
+        │
+resolveAccess(db, ctx)                identity/access.ts — the capability set, the real boundary
+        │
+        ▼
+src/agent/turn.ts: runTurn()          ONE fresh rocky-proxy session, never resumed (ADR 0011 §1)
+        │
+        ├─ persona/index.ts           systemPrompt: character file + style surface for "chat"
+        ├─ context.ts                 memory recall (memory.md) + directory_profiles lookup,
+        │                             injected as a delimited data block, not a tool call
+        ├─ capabilities.ts            resolved CapabilityKey set → { mcpServers, allowedTools }
+        │                             (@rocky-proxy/sdk types used directly, unrestricted — it IS
+        │                             the abstraction, vendor-adapters.md's "Do NOT wrap
+        │                             @rocky-proxy/sdk"; rule 1's one-file-per-vendor boundary
+        │                             applies to raw vendor SDKs like @notionhq/notion-mcp-server
+        │                             and @modelcontextprotocol/sdk, not to rocky-proxy itself)
+        └─ permissions.ts             PermissionHandler: allowedTools backstop +
+                                      write-classification confirmation gate (ADR 0011 §5)
+        │
+        ▼
+AgentSession.events                   text_delta → transport.send(); tool_call/tool_result → logged
+        │
+        ▼
+session.close()                       every turn, whether it succeeded, errored, or was aborted
+```
+
+## Module layout
+
+```
+src/agent/
+  types.ts                 # AgentTurnInput/Result, the port this module presents to src/index.ts
+  turn.ts                  # runTurn() — the orchestration function; owns session lifecycle
+  context.ts               # assembleContext() — memory recall + directory profile, pure given deps
+  capabilities.ts           # CapabilityKey set -> { mcpServers, allowedTools } — pure
+  confirmation.ts           # pending_confirmations read/write + the cheap-model classifier call
+  persona/
+    schema.ts               # zod character-file schema (agents/product/persona.md)
+    anya.character.json     # the one real character file, validated at load
+    index.ts                # loadPersona() + buildSystemPrompt(persona, surface) — resolves the
+                             #   character file with an import.meta.url-relative path, which is
+                             #   why tsup.config.ts has an onSuccess hook copying it next to
+                             #   dist/index.js: correct with tsx running from source (pnpm dev),
+                             #   but tsup bundles everything into one file, so the built runtime
+                             #   needs its own copy alongside it (verified: pnpm build without
+                             #   that hook leaves dist/anya.character.json missing entirely).
+  rocky/
+    index.ts                # createRockySession(options, handlers) — constructs RockyProxy with
+                             #   [ClaudeCliProvider, ClaudeProvider], never CodexProvider (ADR 0010).
+                             #   @rocky-proxy/sdk types are used directly wherever needed in agent/
+                             #   (capabilities.ts, turn.ts, ...) — it is the abstraction, not a raw
+                             #   vendor SDK, so vendor-adapters.md's one-file-per-vendor rule
+                             #   doesn't apply to it (see "Do NOT wrap @rocky-proxy/sdk").
+  fake/
+    index.ts                # createFakeRockySession() — in-memory AgentSession-shaped test double
+
+src/tools/notion/
+  index.ts                  # buildNotionMcpServerConfig(config) — the McpServerConfig for
+                             #   @notionhq/notion-mcp-server (stdio, NOTION_TOKEN env)
+  tool-classification.ts    # reviewed table: real tool name -> "read" | "write"
+  tool-classification.test.ts
+
+scripts/
+  inspect-mcp-tools.ts       # one-off: connect via @modelcontextprotocol/sdk, print real tool list
+```
+
+## Session construction, concretely
+
+```ts
+const capabilities = await resolveAccess(db, ctx);                    // identity/ — already built
+const { mcpServers, allowedTools } = resolveSessionTools(capabilities); // agent/capabilities.ts
+const persona = await loadPersona();                                   // agent/persona/
+const context = await assembleContext(db, message, capabilities);      // agent/context.ts
+const pending = await loadPendingConfirmation(db, message.senderJid);  // agent/confirmation.ts
+
+const session = await createRockySession(
+  { model: config.model.main, systemPrompt: buildSystemPrompt(persona, "chat"),
+    allowedTools, mcpServers, permissionMode: "default" },
+  { onPermission: (req) => handlePermission(req, { db, senderJid: message.senderJid, allowedTools, pending }) },
+);
+session.send(buildTurnPrompt(context, message.text));
+for await (const event of session.events) { /* text_delta -> transport.send(); result -> break */ }
+await session.close();
+```
+
+`handlePermission` is where ADR 0011 §3's three layers actually meet: it re-checks `allowedTools`
+(layer 2, defense in depth even though the session was already scoped), classifies the tool name
+via `tool-classification.ts` (layer 3's input), and for a `"write"` classification either passes
+through an already-approved `pending` row or denies with the ask-first message and records a new
+one.
+
+## Case analysis
+
+The full 14-case best-to-worst list lives in ADR 0011 (it's the design rationale, not a separate
+copy here). The cases most worth a test each, because they're the ones that would otherwise fail
+silently:
+
+- **Case 6/7** (capability excludes a tool → the model never has it) — the model should have no way
+  to even attempt a call it lacks the capability for; test `resolveSessionTools` directly, not just
+  the permission handler, since layer 1/2 are supposed to make layer 3 unreachable for this case.
+- **Case 2-5** (confirmation flow: approve, decline, ambiguous, expire) — the four `pending_confirmations`
+  state transitions, tested against a fixed clock (`src/lib/time.ts`'s `Clock`, never `new Date()`
+  directly in `confirmation.ts`).
+- **Case 8** (two senders, independent pending rows) — keyed correctly by `contactJid`, not by chat
+  or globally.
+- **Case 13** (dry run) — a write attempt under `ANYA_DRY_RUN=true` never reaches
+  `pending_confirmations` at all, not just "doesn't execute the real tool."
+- **Case 14** (unreviewed new tool name) — `classifyTool` on a name absent from
+  `tool-classification.ts` returns `"write"`, never `"read"` or throws.
+
+## Why a fake `AgentSession`, not a real `claude` CLI, in `pnpm test`
+
+`rocky/index.ts` spawns an actual `claude` binary as a child process — not something `pnpm test`
+can or should depend on (no binary guaranteed present in CI, no `ANTHROPIC_API_KEY` guaranteed
+set, and a real call costs money and is non-deterministic). `agent/fake/` implements the same
+`AgentSession` shape rocky-proxy's `core` package defines, driven by a test-supplied script of
+events — the same fake-adapter pattern already used for `DirectorySource` and `WhatsAppTransport`.
+Everything in `turn.ts`, `confirmation.ts`, and `capabilities.ts` is tested against the fake.
+A live contract test (`rocky/rocky.contract.live.test.ts`, excluded from the default run, same
+`*.live.test.ts` convention as `directory/reconcile.live.test.ts`) exercises the real `claude-cli`
+provider end to end — run manually, credentials required.
+
+## Setting up the Notion MCP tool classification (operator step, once)
+
+1. Set `NOTION_TOKEN` (already in `.env.example`), share the chapter task database with the
+   integration (already-recorded guidance, `permissions-and-intents.md`).
+2. Run `pnpm inspect:mcp-tools -- --command npx --args -y,@notionhq/notion-mcp-server --env NOTION_TOKEN=$NOTION_TOKEN`
+   (or the equivalent invocation for whatever the current package's stdio entrypoint is at the time
+   — the script prints exactly what it connected to and ran).
+3. Read the printed tool list. For each tool, decide `"read"` or `"write"` based on what it
+   actually does (the printed description + input schema, not the name alone — verified example:
+   a tool named ambiguously could still mutate state).
+4. Update `src/tools/notion/tool-classification.ts` to match, and add a matching case to
+   `tool-classification.test.ts` naming the exact tool name reviewed and the date.
+5. Re-run this whenever the Notion MCP server package version changes — a version bump can add or
+   rename tools (ADR 0011's own research found real naming drift across recent versions). Anything
+   not yet re-reviewed defaults safely to `"write"` (ADR 0011 §4) rather than silently trusting the
+   old list.

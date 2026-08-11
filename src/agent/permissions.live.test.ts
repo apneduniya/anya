@@ -1,0 +1,199 @@
+/**
+ * `buildPermissionHandler` wraps real `pending_confirmations` queries
+ * (`confirmation.ts`) — same reasoning as `confirmation.live.test.ts` for
+ * needing a real Postgres. Needs `DATABASE_URL` — run manually via
+ * `pnpm test:live`, never in the default `pnpm test` run.
+ *
+ * Each `it()` uses its own contact JID (same reasoning as
+ * `confirmation.live.test.ts`) — a query keyed only by contact + tool name
+ * would otherwise see another test's leftover rows.
+ */
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { PermissionRequest } from "@rocky-proxy/sdk";
+import { loadConfig } from "../config/index.js";
+import { connect, type DbHandle } from "../db/index.js";
+import { contacts, pendingConfirmations } from "../db/schema.js";
+import { toJid } from "../transport/jid.js";
+import {
+  createPendingConfirmation,
+  loadOpenConfirmation,
+  resolveConfirmation,
+} from "./confirmation.js";
+import { buildPermissionHandler } from "./permissions.js";
+
+const config = loadConfig();
+let handle: DbHandle;
+
+const jids = {
+  wrongKind: toJid("919876500031@s.whatsapp.net"),
+  notAllowed: toJid("919876500032@s.whatsapp.net"),
+  readAllowed: toJid("919876500033@s.whatsapp.net"),
+  writeDenied: toJid("919876500034@s.whatsapp.net"),
+  writeApproved: toJid("919876500035@s.whatsapp.net"),
+  dryRun: toJid("919876500036@s.whatsapp.net"),
+} as const;
+
+function fixedClock(at: Date) {
+  return () => at;
+}
+
+function toolRequest(toolName: string, input: unknown = {}): PermissionRequest {
+  return {
+    id: "req-1",
+    kind: "tool",
+    toolName,
+    input,
+    description: `call ${toolName}`,
+  };
+}
+
+beforeAll(async () => {
+  handle = connect(config.databaseUrl);
+  await handle.db
+    .insert(contacts)
+    .values(Object.values(jids).map((jid) => ({ jid })))
+    .onConflictDoNothing({ target: contacts.jid });
+});
+
+afterAll(async () => {
+  await handle.close();
+});
+
+describe("buildPermissionHandler", () => {
+  it("denies a request whose kind isn't 'tool'", async () => {
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.wrongKind,
+      allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      dryRun: false,
+    });
+    const decision = await handler({
+      id: "req",
+      kind: "command",
+      toolName: "shell",
+      input: {},
+    });
+    expect(decision.behavior).toBe("deny");
+  });
+
+  it("denies a tool not present in allowedTools, even a read-classified one", async () => {
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.notAllowed,
+      allowedTools: new Set([]), // nothing allowed
+      dryRun: false,
+    });
+    const decision = await handler(
+      toolRequest("mcp__notion__API-retrieve-a-page"),
+    );
+    expect(decision.behavior).toBe("deny");
+  });
+
+  it("allows a read-classified tool outright, no DB row created", async () => {
+    const now = new Date();
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.readAllowed,
+      allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      dryRun: false,
+    });
+    const decision = await handler(
+      toolRequest("mcp__notion__API-retrieve-a-page"),
+    );
+    expect(decision.behavior).toBe("allow");
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.readAllowed,
+    );
+    expect(open).toBeNull();
+  });
+
+  it("denies a write-classified tool with no prior approval, and opens a pending confirmation", async () => {
+    const now = new Date();
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.writeDenied,
+      allowedTools: new Set(["mcp__notion__API-post-page"]),
+      dryRun: false,
+    });
+    const decision = await handler(
+      toolRequest("mcp__notion__API-post-page", { title: "New task" }),
+    );
+    expect(decision.behavior).toBe("deny");
+    if (decision.behavior === "deny") {
+      expect(decision.message).toContain("confirmation");
+    }
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeDenied,
+    );
+    expect(open?.toolName).toBe("API-post-page");
+  });
+
+  it("allows a write-classified tool once approved, and consumes the approval", async () => {
+    const now = new Date();
+    await createPendingConfirmation(handle.db, fixedClock(now), {
+      contactJid: jids.writeApproved,
+      toolName: "API-post-page",
+      description: "create a task",
+      inputSnapshot: {},
+    });
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeApproved,
+    );
+    if (!open) throw new Error("expected an open confirmation");
+    await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
+
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.writeApproved,
+      allowedTools: new Set(["mcp__notion__API-post-page"]),
+      dryRun: false,
+    });
+    const first = await handler(toolRequest("mcp__notion__API-post-page"));
+    expect(first.behavior).toBe("allow");
+
+    // Consumed — a second attempt must ask again, not reuse the same approval.
+    const second = await handler(toolRequest("mcp__notion__API-post-page"));
+    expect(second.behavior).toBe("deny");
+  });
+
+  it("dry run denies a write-classified tool without ever creating a pending_confirmations row", async () => {
+    const now = new Date();
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.dryRun,
+      allowedTools: new Set(["mcp__notion__API-delete-a-block"]),
+      dryRun: true,
+    });
+    const before = await handle.db
+      .select()
+      .from(pendingConfirmations)
+      .where(eq(pendingConfirmations.contactJid, jids.dryRun));
+
+    const decision = await handler(
+      toolRequest("mcp__notion__API-delete-a-block"),
+    );
+    expect(decision.behavior).toBe("deny");
+    if (decision.behavior === "deny") {
+      expect(decision.message).toContain("Dry run");
+    }
+
+    const after = await handle.db
+      .select()
+      .from(pendingConfirmations)
+      .where(eq(pendingConfirmations.contactJid, jids.dryRun));
+    expect(after.length).toBe(before.length);
+  });
+});

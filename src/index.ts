@@ -5,6 +5,8 @@
  * else in the tree branches on which vendor is active; adding one is a new
  * directory plus one line here.
  */
+import { createRockyProxy } from "./agent/rocky/index.js";
+import { runTurn } from "./agent/turn.js";
 import { loadConfig } from "./config/index.js";
 import { connect } from "./db/index.js";
 import {
@@ -52,6 +54,11 @@ async function main(): Promise<void> {
   }
 
   const { db, acquireLeadership, close } = connect(config.databaseUrl);
+
+  // ADR 0010/0011: claude-cli + claude only, never codex — constructed once
+  // here (the composition root), passed down as a dependency like db/clock,
+  // never imported as a module-level singleton (agents/conventions/typescript.md).
+  const sessionFactory = createRockyProxy();
 
   if (!(await acquireLeadership())) {
     log.error("another instance holds leadership; exiting");
@@ -154,8 +161,8 @@ async function main(): Promise<void> {
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
     // resolution. Anya only ever reacts within the configured group or the
     // pre-configured organiser DM — anything else gets silence, matching an
-    // unrecognised sender's empty capability set (identity/access.ts) even
-    // before agent/ (phase 4) exists to enforce it formally.
+    // unrecognised sender's empty capability set (identity/access.ts),
+    // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
     const isFromConfiguredGroup =
       message.isGroup && message.chatId === configuredGroupJid;
     const isFromOrganiserDm =
@@ -175,25 +182,47 @@ async function main(): Promise<void> {
         organization,
         contactJid: message.senderJid,
       });
-      const grantedKeys = Array.from(capabilities).sort().join(", ") || "none";
 
-      // TEMPORARY (docs/architecture.md §9 step 3 smoke test: prove the
-      // trigger gate and access resolution work end to end). The reply text
-      // itself is replaced once agent/ (phase 4) exists — the gate and
-      // access resolution above it are the real, permanent behaviour.
+      if (message.text === null) return; // nothing for the model to respond to
+
+      const result = await runTurn(
+        {
+          db,
+          clock: systemClock,
+          log,
+          sessionFactory,
+          organizationId: organization?.id ?? null,
+          notion: { token: config.notion.token },
+          mainModel: config.model.main,
+          confirmationClassifier: {
+            apiKey: config.model.anthropicApiKey,
+            model: config.model.cheap,
+          },
+          dryRun: config.safety.dryRun,
+        },
+        {
+          senderJid: message.senderJid,
+          chatId: message.chatId,
+          text: message.text,
+          capabilities,
+        },
+      );
+
+      if (result.isError) {
+        log.error({ chatId: message.chatId }, "agent: turn ended in error");
+      }
+      if (result.replyText === null) return;
+
       if (config.safety.dryRun) {
         log.info(
-          { chatId: message.chatId, grantedKeys },
+          { chatId: message.chatId, replyText: result.replyText },
           "dryRun: would reply",
         );
         return;
       }
-      await transport.send(
-        message.chatId,
-        `Anya heard you — capabilities: ${grantedKeys}`,
-      );
+      await transport.send(message.chatId, result.replyText);
     })().catch((err: unknown) => {
-      log.error({ err, chatId: message.chatId }, "trigger-gate reply failed");
+      log.error({ err, chatId: message.chatId }, "agent turn failed");
     });
   });
 
@@ -254,7 +283,7 @@ async function main(): Promise<void> {
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
   // TODO(build order, docs/architecture.md §9): transport/ + trigger gate +
-  // identity/ done (phases 2-3) → agent/ + Notion MCP (next) → social/publish/
+  // identity/ + agent/ + Notion MCP done (phases 2-4) → social/publish/
   // (X first) → social/listen/ + insights/ → scheduler/ + rules/
 }
 

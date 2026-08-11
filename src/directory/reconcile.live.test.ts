@@ -223,7 +223,14 @@ describe("applyPlan (live)", () => {
       source: "directory_sync",
     });
 
-    await handle.db.delete(contacts).where(eq(contacts.jid, jid)); // cascades profile/grant
+    // No FK cascade on contacts (deliberately — see schema.ts): delete
+    // dependents first, or this violates role_grants/directory_profiles'
+    // foreign keys.
+    await handle.db.delete(roleGrants).where(eq(roleGrants.contactJid, jid));
+    await handle.db
+      .delete(directoryProfiles)
+      .where(eq(directoryProfiles.contactJid, jid));
+    await handle.db.delete(contacts).where(eq(contacts.jid, jid));
   });
 
   it("tombstones a revoked grant — sets revokedAt, never deletes the row", async () => {
@@ -295,6 +302,10 @@ describe("applyPlan (live)", () => {
     });
     expect(profiles).toHaveLength(1);
 
+    // No FK cascade on contacts — delete the dependent profile first.
+    await handle.db
+      .delete(directoryProfiles)
+      .where(eq(directoryProfiles.contactJid, jid));
     await handle.db.delete(contacts).where(eq(contacts.jid, jid));
   });
 

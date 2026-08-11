@@ -16,10 +16,12 @@ underneath are never paraphrased.
 
 > **Status:** implementation in progress. The floor (`config/`, `lib/`, `db/`), `transport/`
 > (phase 2), `identity/` (phase 3 — trigger gate, organizations/domains/role-tiers, capability
-> resolution), and `directory/` (ADR 0009 — Google Sheets people-identity sync) are built. Anya
-> self-deploys one instance per organization; domains and role tiers are fully custom per-org
-> config, not fixed to GDG (ADR 0008). Every load-bearing decision is recorded in
-> [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit trigger.
+> resolution), `directory/` (ADR 0009 — Google Sheets people-identity sync), and `agent/` +
+> `tools/notion/` (ADR 0011 — stateless per-turn sessions, capability→tool mapping, a generalized
+> write-confirmation gate for the first live MCP integration) are built. Anya self-deploys one
+> instance per organization; domains and role tiers are fully custom per-org config, not fixed to
+> GDG (ADR 0008). Every load-bearing decision is recorded in [`docs/decisions/`](docs/decisions/)
+> with its rejected alternatives and its revisit trigger.
 
 ## The shape of it
 
@@ -72,6 +74,7 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0008](docs/decisions/0008-organizations-and-role-tiers.md) | Self-deploy per organization; fully custom domains and role tiers, mapped onto a fixed capability catalog |
 | [0009](docs/decisions/0009-directory-sync.md) | External people-directory sync (Google Sheets today, port-based); LLM used only for fuzzy domain/role matching against real slugs; synced grants tagged so manual grants are never touched |
 | [0010](docs/decisions/0010-vendoring-rocky-proxy.md) | `@rocky-proxy/*` vendored in full into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex vendored but never registered (no per-session tool-scoping field) |
+| [0011](docs/decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn rocky-proxy sessions; capability→tool mapping in three layers; a generalized write-confirmation gate required before Notion task writes could ship via chat |
 
 ## Repository layout
 
@@ -83,7 +86,7 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0010 + template
+│   └── decisions/             ADRs 0001–0011 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
@@ -91,6 +94,8 @@ anya/
 │   ├── architecture/memory.md                    provenance-tracked shared memory
 │   ├── architecture/permissions-and-intents.md   capability catalog, domain scoping
 │   ├── architecture/directory-sync.md            directory sync pipeline, 14 cases best→worst
+│   ├── architecture/agent-runtime.md             session lifecycle, capability→tool mapping,
+│   │                                             the write-confirmation gate
 │   ├── architecture/integrations.md              Service/Action/Provider/Evaluator vocabulary
 │   ├── integrations/mcp.md                       batch sync vs live MCP tool access
 │   ├── conventions/vendor-adapters.md            anti-lock-in contract; SOLID and DRY applied
@@ -98,10 +103,12 @@ anya/
 │   ├── workflows/testing.md                      four test tiers
 │   ├── workflows/whatsapp-pairing.md             pairing, re-pairing, auth-exhausted recovery
 │   └── workflows/google-sheets-setup.md          service-account setup, sync usage
-├── scripts/                   seed-organization.ts, sync-directory.ts, vendor-rocky-proxy.sh
+├── scripts/                   seed-organization.ts, sync-directory.ts, vendor-rocky-proxy.sh,
+│                              inspect-mcp-tools.ts
 ├── vendor/rocky-proxy/        @rocky-proxy/* vendored in full (ADR 0010) — no sibling-repo dependency
 └── src/                       application (see docs/architecture.md §3) — config/, lib/, db/,
-                                transport/, identity/, and directory/ built; the rest planned
+                                transport/, identity/, directory/, agent/, and tools/notion/ built;
+                                the rest planned
 ```
 
 ## Module boundaries

@@ -66,8 +66,8 @@ scoped to that domain. A Web3-only grant never leaks into a Design-tagged action
 
 ## How it is enforced
 
-`identity/access.ts`'s `resolveAccess` returns a capability *set*, not a role. `agent/` (phase 4)
-reads it to build `SessionOptions`:
+`identity/access.ts`'s `resolveAccess` returns a capability *set*, not a role. `agent/capabilities.ts`
+reads it to build `SessionOptions` (ADR 0011 §3):
 
 ```ts
 capabilities → { allowedTools, disallowedTools, mcpServers }
@@ -101,21 +101,32 @@ A refusal names the capability and the route to it: *"Anya can't post that — a
 Anya can draft it for you."* Offering the adjacent permitted action turns a wall into a handoff,
 which matters in a volunteer group where people will not read a permissions table.
 
-## Escalation, deliberately absent
+## Escalation: a single confirmation round-trip, built for Notion writes (ADR 0011)
 
-There is no in-chat "request approval" flow in v1. It sounds friendly and it is an
-injection-shaped hole: any mechanism where a member's message can cause a highly-privileged action
-to execute is a privilege escalation path in a group anyone can be added to. Members ask an
-organiser directly, out of band. Revisit only with a signed, explicitly-confirmed
-approval step — **not** a separate approver, a single confirmation round-trip with the same
-person: Anya states the change back in full ("promote Priya to Design Lead?") and only applies it
-on an explicit yes. This is the intended shape for the future chat-driven promote/demote command
-(deferred to `agent/`, phase 4, since it needs real intent recognition — see
-`docs/decisions/0008-organizations-and-role-tiers.md` and the directory-sync design in
-`agents/architecture/directory-sync.md`): confirmed by the user ahead of that feature being built,
-recorded here so it isn't lost by the time `agent/` exists. The underlying grant-reconciliation
-function this would call is the same one `scripts/sync-directory.ts` uses — only how the intent is
-recognised (a script run today, a confirmed chat command later) differs.
+This page originally said there was no in-chat "request approval" flow, reasoning that any
+mechanism where a member's message can cause a highly-privileged action to execute is a privilege
+escalation path in a group anyone can be added to, and that a revisit would need "a single
+confirmation round-trip with the same person: Anya states the change back in full ... and only
+applies it on an explicit yes." That mechanism is now built — `pending_confirmations` +
+`agent/permissions.ts`/`agent/confirmation.ts` (ADR 0011 §5) — because the user chose to enable
+Notion task writes via chat immediately rather than deferring them, which needed exactly this
+before it could ship safely.
+
+How it holds the line the original reasoning cared about: a write-classified tool call is **always
+denied on first attempt**, with the model instructed to state the action in full and ask before
+doing anything else. Only an explicit, freshly-classified "yes" to that exact stated action — not a
+vague or ambiguous reply, not a stale one past a 10-minute window, not a "yes" meant for a
+different action — unlocks one retried call, consumed on use. No separate approver, no
+out-of-band channel, no escalation path that a member's message alone can complete without a human
+confirming the specific thing that was named to them.
+
+**The future chat-driven promote/demote command** (still not built — it needs real intent
+recognition this codebase doesn't have yet, `docs/decisions/0008-organizations-and-role-tiers.md`,
+`agents/architecture/directory-sync.md`) reuses this exact mechanism when it is built, rather than
+inventing its own: a promotion/demotion becomes a `pending_confirmations` row the same way a Notion
+write does, gated the same way, calling the same grant-reconciliation function
+`scripts/sync-directory.ts` already uses — only how the intent is recognised (a script run today, a
+confirmed chat command later) differs.
 
 ## Notion permissions are not a substitute
 

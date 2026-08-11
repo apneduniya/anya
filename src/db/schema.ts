@@ -110,6 +110,27 @@ export const roleGrantSourceEnum = pgEnum("role_grant_source", [
   "directory_sync",
 ]);
 
+/**
+ * ADR 0011: how a pending write-tool confirmation's lifecycle can end.
+ * `null` (the column itself is nullable, not a fifth enum value) means still
+ * awaiting a reply — the state the cheap-model classifier
+ * (`agent/confirmation.ts`) checks a human's next message against.
+ *
+ * "approved" and "consumed" are deliberately distinct states, not one:
+ * "approved" means the classifier found a clear yes but the write tool call
+ * hasn't been retried yet; "consumed" means `PermissionHandler` actually
+ * used that approval to unlock one specific tool call. Collapsing them would
+ * let a single "yes" silently unlock the same write action more than once
+ * if the model (for any reason) attempted it again later in the same or a
+ * future session — consuming the approval on first use closes that gap.
+ */
+export const confirmationResolutionEnum = pgEnum("confirmation_resolution", [
+  "approved",
+  "declined",
+  "expired",
+  "consumed",
+]);
+
 // ── People and messages ──────────────────────────────────────────────────────
 
 /**
@@ -558,5 +579,43 @@ export const memories = pgTable(
   (t) => [
     index("memories_subject_valid_idx").on(t.subjectJid, t.validTo),
     index("memories_scope_idx").on(t.scope),
+  ],
+);
+
+/**
+ * ADR 0011: the single mechanism a write-classified tool call can ever pass
+ * through without an explicit human "yes" first. One row per attempt, not
+ * per contact — superseding a still-open row (a new write attempt while one
+ * is already pending) marks the old one `resolved_as: "expired"` rather than
+ * deleting it, so the audit trail shows every attempt, not just the winner.
+ *
+ * `resolvedAt`/`resolvedAs` both null = still awaiting a reply.
+ * `inputSnapshot` is the tool call's actual input, archived for audit and
+ * for the confirmation classifier — same "raw payload, never trust memory of
+ * it" instinct as `directoryProfiles.rawSourceData` and `messages.rawPayload`.
+ */
+export const pendingConfirmations = pgTable(
+  "pending_confirmations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contactJid: text("contact_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    toolName: text("tool_name").notNull(),
+    /** Human-readable summary the model was instructed to have already
+     * stated in chat before this row was created — what the classifier
+     * checks the next reply against. */
+    description: text("description").notNull(),
+    inputSnapshot: jsonb("input_snapshot").notNull(),
+    createdAt: now(),
+    expiresAt: ts("expires_at").notNull(),
+    resolvedAt: ts("resolved_at"),
+    resolvedAs: confirmationResolutionEnum("resolved_as"),
+  },
+  (t) => [
+    index("pending_confirmations_contact_open_idx").on(
+      t.contactJid,
+      t.resolvedAt,
+    ),
   ],
 );

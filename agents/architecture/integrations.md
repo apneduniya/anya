@@ -39,8 +39,8 @@ through `mcpServers` exactly like an external one — there is no second, simple
 | Name | What it means for Anya | Where it already lives |
 |---|---|---|
 | **Service** | A persistent, vendor-specific connection or client, constructed once at the composition root. | The existing port+adapter pattern — `WhatsAppTransport`, `DirectorySource`, `Publisher`, `ListeningProvider` (`vendor-adapters.md`). No new code; this is just the name for what's already there. |
-| **Action** (a.k.a. Tool) | A discrete, model-callable operation, visible in a session only if the resolved capability set covers it. | The planned `tools/` module — every Action is an `mcpServers` entry, external or a small in-process stdio server; there is no separate local-tool API (`architecture.md`'s `tools/` row, `permissions-and-intents.md`'s `capabilities → { allowedTools, disallowedTools, mcpServers }`). Capability gating via `allowedTools`/`disallowedTools` only works on the `claude`/`claude-cli` providers — Codex's session protocol has no per-session field for either, so it is not a supported provider for capability-gated sessions. |
-| **Provider** | Contextual data injected *before* the model decides anything, without a tool call. | `memory.md`'s **recall path** — relevant memories injected as a delimited data block ahead of a turn. Already designed under a different name. |
+| **Action** (a.k.a. Tool) | A discrete, model-callable operation, visible in a session only if the resolved capability set covers it. | `src/tools/notion/` (built, ADR 0011) — every Action is an `mcpServers` entry, external or a small in-process stdio server; there is no separate local-tool API (`architecture.md`'s `tools/` row, `agent/capabilities.ts`'s `capabilities → { allowedTools, mcpServers }`). Capability gating via `allowedTools`/`disallowedTools` only works on the `claude`/`claude-cli` providers — Codex's session protocol has no per-session field for either, so it is not a supported provider for capability-gated sessions. |
+| **Provider** | Contextual data injected *before* the model decides anything, without a tool call. | `agent/context.ts` (built, ADR 0011) — the sender's `directory_profiles` row injected as a delimited data block ahead of a turn. `memory.md`'s full recall path (provenance-tracked facts beyond that one row) is still a scoped-out gap for a later phase. |
 | **Evaluator** | Post-turn analysis that decides what, if anything, gets written back. | `memory.md`'s **write path** — the post-turn Haiku classifier proposing candidate memories. Already designed under a different name. |
 
 ## Two mechanisms an integration can offer
@@ -59,16 +59,18 @@ is still Developer Preview and OAuth-only (`mcp.md`) — not a general rule that
 data must be synced. Notion is expected to end up with both: MCP for live task queries, and
 potentially its own `DirectorySource`-shaped adapter if "later, Notion instead of Sheets" happens.
 
-## A concrete gap this surfaced: a directory-lookup Provider
+## A concrete gap this surfaced, now closed: a directory-lookup Provider
 
-Right now, "does Anya know who this person is" would require the model to explicitly call a
-lookup tool against `directory_profiles`. A **Provider** — auto-injecting the sender's
-`directory_profiles` row (name, domain, role, bio) into context before the model responds, the
-same way the memory recall path already injects relevant memories — would make that automatic,
-cheaper, and closer to the original ask behind ADR 0009 ("make it easy for Anya to know people").
+This page originally flagged a gap: "does Anya know who this person is" required the model to
+explicitly call a lookup tool against `directory_profiles`, when a **Provider** — auto-injecting
+the sender's row into context before the model responds — would make that automatic and closer to
+the original ask behind ADR 0009 ("make it easy for Anya to know people").
 
-This is a **design note for `agent/` (phase 4), not something to build now** — `tools/` and the
-provider-composition mechanism it would need don't exist yet.
+**Built** (ADR 0011, `agent/context.ts`'s `assembleContext`): the sender's `directory_profiles`
+row (name, domain, role, bio) is injected as a delimited context block ahead of their message,
+every turn, with no tool call needed. Full memory recall (`memory.md`'s provenance-tracked facts,
+not just this one directory row) is still a scoped-out gap for a later phase — see
+`context.ts`'s own doc comment.
 
 ## Adding a new integration: the checklist
 

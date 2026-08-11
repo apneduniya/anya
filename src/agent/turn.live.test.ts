@@ -1,0 +1,161 @@
+/**
+ * `runTurn`'s full orchestration, against a real Postgres (context lookup +
+ * the confirmation pre-check both touch real tables — same reasoning as the
+ * other `agent/*.live.test.ts` files) but the *fake* rocky-proxy session
+ * (`fake/index.ts`) — no real `claude` CLI, no `ANTHROPIC_API_KEY` needed
+ * for the main model call. Scenarios here deliberately have no open
+ * `pending_confirmations` row, so `checkPendingConfirmation` short-circuits
+ * before ever calling the classifier, which — unlike the main session — does
+ * need a real Anthropic API key this test suite doesn't assume is present.
+ */
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { RockyEvent } from "@rocky-proxy/sdk";
+import { loadConfig } from "../config/index.js";
+import { connect, type DbHandle } from "../db/index.js";
+import { contacts, organizations } from "../db/schema.js";
+import { createLogger } from "../lib/logger.js";
+import { toJid } from "../transport/jid.js";
+import { createFakeRockySession } from "./fake/index.js";
+import { runTurn, type RunTurnDeps } from "./turn.js";
+import type { AgentTurnInput } from "./types.js";
+
+const config = loadConfig();
+let handle: DbHandle;
+let organizationId: string;
+
+const jids = {
+  cleanReply: toJid("919876500041@s.whatsapp.net"),
+  noText: toJid("919876500042@s.whatsapp.net"),
+} as const;
+
+const log = createLogger({ level: "silent", pretty: false });
+
+function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
+  return {
+    db: handle.db,
+    clock: () => new Date(),
+    log,
+    sessionFactory,
+    organizationId,
+    notion: { token: "" }, // no Notion capability exercised in these scenarios
+    mainModel: "claude-sonnet-5",
+    confirmationClassifier: {
+      apiKey: "unused-in-these-scenarios",
+      model: "claude-haiku-4-5-20251001",
+    },
+    dryRun: false,
+  };
+}
+
+function turnInput(
+  senderJid: (typeof jids)[keyof typeof jids],
+): AgentTurnInput {
+  return {
+    senderJid,
+    chatId: senderJid,
+    text: "hello anya",
+    capabilities: new Set(),
+  };
+}
+
+beforeAll(async () => {
+  handle = connect(config.databaseUrl);
+  await handle.db
+    .insert(contacts)
+    .values(Object.values(jids).map((jid) => ({ jid })))
+    .onConflictDoNothing({ target: contacts.jid });
+  const [org] = await handle.db
+    .insert(organizations)
+    .values({ slug: "agent-turn-live-test", name: "Agent Turn Live Test" })
+    .returning();
+  if (!org) throw new Error("expected an inserted organization");
+  organizationId = org.id;
+});
+
+afterAll(async () => {
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
+  await handle.close();
+});
+
+describe("runTurn", () => {
+  it("accumulates text_delta events into the reply and closes the session", async () => {
+    const events: RockyEvent[] = [
+      { type: "text_delta", text: "Anya " },
+      { type: "text_delta", text: "found three tasks." },
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory, recorder } = createFakeRockySession({ events });
+
+    const result = await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
+
+    expect(result).toEqual({
+      replyText: "Anya found three tasks.",
+      isError: false,
+    });
+    expect(recorder.closed).toEqual([true]);
+    expect(recorder.sentInputs).toHaveLength(1);
+  });
+
+  it("returns replyText: null when the session produced no text at all", async () => {
+    const events: RockyEvent[] = [
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    const result = await runTurn(baseDeps(factory), turnInput(jids.noText));
+
+    expect(result.replyText).toBeNull();
+    expect(result.isError).toBe(false);
+  });
+
+  it("marks isError when the result event reports an error", async () => {
+    const events: RockyEvent[] = [
+      { type: "text_delta", text: "partial" },
+      { type: "result", subtype: "error", isError: true },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    const result = await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
+
+    expect(result.isError).toBe(true);
+  });
+
+  it("stops consuming events on a fatal error, but keeps text collected so far", async () => {
+    const events: RockyEvent[] = [
+      { type: "text_delta", text: "before the crash" },
+      { type: "error", message: "transport closed", fatal: true },
+      // Never reached — the loop should have broken already.
+      { type: "text_delta", text: "should not appear" },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    const result = await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
+
+    expect(result.replyText).toBe("before the crash");
+    expect(result.isError).toBe(true);
+  });
+
+  it("passes the session's onPermission handler through to the fake factory", async () => {
+    const events: RockyEvent[] = [
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory, recorder } = createFakeRockySession({ events }, [
+      {
+        id: "req-1",
+        kind: "tool",
+        toolName: "mcp__notion__API-retrieve-a-page",
+        input: {},
+      },
+    ]);
+
+    await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
+
+    // No Notion capability was granted in this scenario (empty capability
+    // set), so the tool isn't in allowedTools — denied, layer 2.
+    expect(recorder.permissionExchanges).toHaveLength(1);
+    expect(recorder.permissionExchanges[0]?.decision.behavior).toBe("deny");
+  });
+});

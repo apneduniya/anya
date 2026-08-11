@@ -7,7 +7,7 @@ different mechanisms on purpose.
 
 ## The distinction
 
-| | Batch sync (built: ADR 0009) | Live MCP tool access (planned: `agent/`, phase 4) |
+| | Batch sync (built: ADR 0009) | Live MCP tool access (built: `agent/` + `tools/notion/`, ADR 0011) |
 |---|---|---|
 | When it runs | A human runs it, reviews a diff, applies it | During a live conversation, the model decides to call a tool |
 | Where the data ends up | Anya's own Postgres (`directory_profiles`, etc.) | Nowhere — read fresh each time, or a live write |

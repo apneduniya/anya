@@ -1,0 +1,91 @@
+/**
+ * Loads and validates the character file, and assembles it into a system
+ * prompt per persona.md's three-layer recipe: operational contract, then a
+ * short voice layer, then a couple of few-shot examples matched to the
+ * surface. Read from disk (not a static JSON import) so the zod validation
+ * genuinely runs against what's on disk, not something a bundler already
+ * trusted — same "validate every external input" discipline as the rest of
+ * this repo, and the character file is external to the type system even
+ * though it ships in this repo.
+ */
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { AnyaError } from "../../lib/errors.js";
+import { personaSchema, type Persona, type PersonaSurface } from "./schema.js";
+
+const DEFAULT_CHARACTER_FILE = fileURLToPath(
+  new URL("./anya.character.json", import.meta.url),
+);
+
+/** Thrown when the character file is missing, unreadable, or fails validation. */
+export class PersonaLoadError extends AnyaError {}
+
+export async function loadPersona(
+  path: string = DEFAULT_CHARACTER_FILE,
+): Promise<Persona> {
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (cause) {
+    throw new PersonaLoadError(
+      `could not read character file at '${path}'`,
+      { path },
+      { cause },
+    );
+  }
+
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (cause) {
+    throw new PersonaLoadError(
+      `character file at '${path}' is not valid JSON`,
+      { path },
+      { cause },
+    );
+  }
+
+  const result = personaSchema.safeParse(json);
+  if (!result.success) {
+    throw new PersonaLoadError(
+      `character file at '${path}' failed schema validation: ${result.error.message}`,
+      { path },
+    );
+  }
+  return result.data;
+}
+
+const FEW_SHOT_COUNT = 2;
+
+/**
+ * Layer 1 (operational contract) + layer 2 (voice, kept short on purpose —
+ * persona.md: long persona prompts measurably erode instruction-following)
+ * + layer 3 (a couple of matched few-shot examples).
+ *
+ * `messageExamples` back every surface except "post", which uses
+ * `postExamples` instead (persona.md: social copy is a different voice from
+ * chat replies — mixing them in would leak the chat persona into brand
+ * copy).
+ */
+export function buildSystemPrompt(
+  persona: Persona,
+  surface: PersonaSurface,
+): string {
+  const voice = [
+    `Bio: ${persona.bio.join(" ")}`,
+    `Personality: ${persona.adjectives.join(", ")}.`,
+    `Style (all surfaces): ${persona.style.all.join(" ")}`,
+    `Style (${surface}): ${persona.style[surface].join(" ")}`,
+  ].join("\n");
+
+  const fewShot =
+    surface === "post"
+      ? persona.postExamples
+          .slice(0, FEW_SHOT_COUNT)
+          .map((example) => `Example: ${example}`)
+      : persona.messageExamples
+          .slice(0, FEW_SHOT_COUNT)
+          .map((ex) => `User: ${ex.input}\nAnya: ${ex.response}`);
+
+  return [persona.system, voice, ...fewShot].join("\n\n");
+}

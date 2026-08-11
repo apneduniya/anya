@@ -183,6 +183,9 @@ labels must reflect this (§19).
 | [0006](decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
 | [0007](decisions/0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 | [0008](decisions/0008-organizations-and-role-tiers.md) | Self-deploy per organization; fully custom domains and role tiers, mapped onto a fixed capability catalog |
+| [0009](decisions/0009-directory-sync.md) | External people-directory sync (Google Sheets, port-based); LLM used only for fuzzy domain/role matching; synced grants tagged so manual grants are never touched |
+| [0010](decisions/0010-vendoring-rocky-proxy.md) | `@rocky-proxy/*` vendored in full, zero dependency on the sibling rocky repo; Codex vendored but never registered |
+| [0011](decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn sessions; capability→tool mapping in three layers; a generalized write-confirmation gate for Notion writes |
 
 *(No open question currently blocks implementation — see [`decisions/README.md`](decisions/README.md)
 for what's tracked as a pending follow-up rather than a blocker.)*
@@ -194,13 +197,17 @@ for what's tracked as a pending follow-up rather than a blocker.)*
 3. **Trigger gate + `identity/`** — only respond when addressed, with a capability set attached.
    Built, including organizations/domains/role tiers (ADR 0008) — added after the initial build
    when multi-organization support and per-domain grants were requested.
-   `src/index.ts`'s reply is a temporary role-echo, replaced by step 4 — the gate and role
-   resolution themselves are permanent.
    - **`directory/` (ADR 0009)** — built alongside, off the critical path but feeding the same
      `role_grants`/`contacts` tables: syncs people identity (phone, name, domain, role, socials)
      from an external directory (Google Sheets today, port-based). Runs as a standalone script
      (`pnpm sync:directory`), not part of the message-handling path.
-4. `agent/` + Notion MCP — "who's doing what" works end to end. Next.
+4. **`agent/` + `tools/notion/`** — "who's doing what" works end to end. Built (ADR 0010, ADR
+   0011): stateless per-turn rocky-proxy sessions on `claude`/`claude-cli` only; capability→tool
+   mapping in three layers; a generalized write-confirmation gate (`pending_confirmations`) gates
+   the first live MCP integration (Notion tasks, read + write). `src/index.ts`'s reply is now a
+   real model turn, not the earlier temporary role-echo. Full memory recall
+   (`agents/architecture/memory.md`'s provenance-tracked facts) is a known, explicitly-scoped gap
+   for a later phase — `agent/context.ts` injects only the sender's `directory_profiles` row today.
 5. `social/publish/` — X first (no approval gate, §17), then Upload-Post.
 6. `social/listen/` + `insights/` — X first again, same reason.
 7. `scheduler/` + `rules/` — proactive behaviour last, once there is data worth reporting.

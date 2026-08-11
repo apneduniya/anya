@@ -28,7 +28,11 @@
           },
           {
             "name": "@anthropic-ai/sdk",
-            "message": "@anthropic-ai/sdk may only be imported inside src/directory/llm/ (agents/conventions/vendor-adapters.md rule 1)."
+            "message": "@anthropic-ai/sdk may only be imported inside src/lib/anthropic-errors.ts, src/directory/llm/, or src/agent/confirmation.ts (agents/conventions/vendor-adapters.md rule 1)."
+          },
+          {
+            "name": "@modelcontextprotocol/sdk",
+            "message": "@modelcontextprotocol/sdk may only be imported inside scripts/inspect-mcp-tools.ts — a one-off inspection tool, not a runtime dependency of the main process (agents/conventions/vendor-adapters.md rule 1)."
           }
         ]
       }
@@ -49,6 +53,18 @@
     },
     {
       "files": ["src/directory/llm/**/*.ts"],
+      "rules": { "no-restricted-imports": "off" }
+    },
+    {
+      "files": ["src/lib/anthropic-errors.ts", "src/lib/anthropic-errors.test.ts"],
+      "rules": { "no-restricted-imports": "off" }
+    },
+    {
+      "files": ["src/agent/confirmation.ts"],
+      "rules": { "no-restricted-imports": "off" }
+    },
+    {
+      "files": ["scripts/inspect-mcp-tools.ts"],
       "rules": { "no-restricted-imports": "off" }
     }
   ]

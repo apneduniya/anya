@@ -1,0 +1,118 @@
+/**
+ * ADR 0011 §3 layer 3: the `PermissionHandler` backstop. Closed over the
+ * resolved capability set and sender at session construction time —
+ * rocky-proxy's `PermissionRequest` carries no requesting-human identity
+ * (verified against source, `docs/decisions/0010-vendoring-rocky-proxy.md`),
+ * so there is no other point at which "who is this for" could be known.
+ *
+ * This handler only ever *consumes* an already-`"approved"` confirmation
+ * (`confirmation.ts`'s bottom half) — it never classifies a human's reply
+ * itself. Classification happens in `turn.ts`, before a session is even
+ * constructed, against the chat message that arrives as this turn's input,
+ * which a `PermissionRequest` has no access to.
+ */
+import type { PermissionDecision, PermissionRequest } from "@rocky-proxy/sdk";
+import { unqualifyMcpTool } from "./capabilities.js";
+import {
+  createPendingConfirmation,
+  loadApprovedConfirmation,
+  resolveConfirmation,
+} from "./confirmation.js";
+import { classifyTool } from "../tools/notion/tool-classification.js";
+import type { Db } from "../db/index.js";
+import type { Clock } from "../lib/time.js";
+import type { Jid } from "../transport/types.js";
+
+export interface PermissionHandlerDeps {
+  readonly db: Db;
+  readonly clock: Clock;
+  readonly senderJid: Jid;
+  /** The exact `allowedTools` set this session was constructed with (ADR
+   * 0011 §3 layer 2) — re-checked here as defense in depth, not trusted
+   * blindly just because the session was scoped upstream. */
+  readonly allowedTools: ReadonlySet<string>;
+  /** `config.safety.dryRun` (ADR 0011 §5.5): a write-classified attempt is
+   * logged as "would execute" and denied before it ever reaches
+   * `pending_confirmations` or a real vendor call — the same posture this
+   * flag already applies to every other write path (WhatsApp sends). */
+  readonly dryRun: boolean;
+}
+
+function describeAction(request: PermissionRequest): string {
+  return (
+    request.description ??
+    request.title ??
+    `use the tool "${request.displayName ?? request.toolName}"`
+  );
+}
+
+/**
+ * Denies anything outside the resolved `allowedTools` (layer 2 re-check),
+ * then classifies whatever's left as read or write. Read tools are allowed
+ * outright. A write tool is allowed only if an `"approved"`, unexpired,
+ * not-yet-consumed confirmation exists for this exact sender and tool name —
+ * consuming it (marking it `"consumed"`) in the same step, so one approval
+ * can only ever unlock one call. Absent that, the call is denied with a
+ * message instructing the model to state the action and ask the human to
+ * confirm before doing anything else, and a new, awaiting-reply
+ * `pending_confirmations` row is opened (ADR 0011 §5).
+ */
+export function buildPermissionHandler(
+  deps: PermissionHandlerDeps,
+): (request: PermissionRequest) => Promise<PermissionDecision> {
+  return async (request: PermissionRequest): Promise<PermissionDecision> => {
+    if (request.kind !== "tool") {
+      return {
+        behavior: "deny",
+        message: `Requests of kind "${request.kind}" are not permitted in this session.`,
+      };
+    }
+
+    if (!deps.allowedTools.has(request.toolName)) {
+      return {
+        behavior: "deny",
+        message: `The tool "${request.toolName}" is not available in this session.`,
+      };
+    }
+
+    const bareToolName = unqualifyMcpTool(request.toolName);
+    if (classifyTool(bareToolName) === "read") {
+      return { behavior: "allow" };
+    }
+
+    if (deps.dryRun) {
+      return {
+        behavior: "deny",
+        message: `Dry run: would have attempted "${bareToolName}", but writes are disabled while ANYA_DRY_RUN is on.`,
+      };
+    }
+
+    const approved = await loadApprovedConfirmation(
+      deps.db,
+      deps.clock,
+      deps.senderJid,
+      bareToolName,
+    );
+    if (approved) {
+      await resolveConfirmation(deps.db, deps.clock, approved.id, "consumed");
+      return { behavior: "allow" };
+    }
+
+    const description = describeAction(request);
+    await createPendingConfirmation(deps.db, deps.clock, {
+      contactJid: deps.senderJid,
+      toolName: bareToolName,
+      description,
+      inputSnapshot: request.input,
+    });
+
+    return {
+      behavior: "deny",
+      message:
+        `This action requires explicit confirmation first. Before attempting it again, ` +
+        `state exactly what you are about to do (${description}) in your reply to the ` +
+        `person and ask them to confirm — do not retry this tool call until they say yes ` +
+        `in a later message.`,
+    };
+  };
+}

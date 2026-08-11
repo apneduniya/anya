@@ -1,0 +1,264 @@
+/**
+ * ADR 0011 §5: the generalized write-confirmation gate. `pending_confirmations`
+ * read/write plus the cheap-model classifier that decides whether a human's
+ * reply confirmed, declined, or didn't clearly address a pending write
+ * action. `db` and `clock` are parameters, not imports
+ * (agents/conventions/typescript.md), matching `directory/reconcile.ts`.
+ *
+ * State machine, one row per attempt:
+ *
+ *   null (awaiting reply) ──[classifyReply: approved]──> "approved"
+ *                          ──[classifyReply: declined]──> "declined"
+ *                          ──[classifyReply: unclear]───> null (unchanged)
+ *                          ──[expiresAt passed]─────────> "expired"
+ *   "approved" ──[PermissionHandler uses it to unlock one tool call]──> "consumed"
+ *
+ * `turn.ts` drives the top half of this (classification, before a session
+ * is constructed, against the human's new chat message). `permissions.ts`
+ * drives the bottom half (consuming an approval to unlock exactly one write
+ * tool call). Neither reaches into the other's half — `permissions.ts` never
+ * classifies text, `turn.ts` never decides what "approved" unlocks.
+ */
+import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "../db/index.js";
+import { pendingConfirmations } from "../db/schema.js";
+import { toVendorError } from "../lib/anthropic-errors.js";
+import type { Clock } from "../lib/time.js";
+import type { Logger } from "../lib/logger.js";
+import type { Jid } from "../transport/types.js";
+
+export const CONFIRMATION_WINDOW_MS = 10 * 60_000;
+
+export interface PendingConfirmation {
+  readonly id: string;
+  readonly contactJid: Jid;
+  readonly toolName: string;
+  readonly description: string;
+  readonly expiresAt: Date;
+}
+
+/**
+ * The row still awaiting a reply for this contact, if any and if unexpired —
+ * what `turn.ts` classifies the human's new message against. An
+ * expired-but-not-yet-marked row is resolved as `"expired"` here and treated
+ * as "none," so it never lingers looking open just because nothing polled it
+ * sooner.
+ */
+export async function loadOpenConfirmation(
+  db: Db,
+  clock: Clock,
+  contactJid: Jid,
+): Promise<PendingConfirmation | null> {
+  const row = await db.query.pendingConfirmations.findFirst({
+    where: and(
+      eq(pendingConfirmations.contactJid, contactJid),
+      isNull(pendingConfirmations.resolvedAt),
+    ),
+    orderBy: [desc(pendingConfirmations.createdAt)],
+  });
+  if (!row) return null;
+  if (row.expiresAt.getTime() <= clock().getTime()) {
+    await resolveConfirmation(db, clock, row.id, "expired");
+    return null;
+  }
+  return toPendingConfirmation(row);
+}
+
+/**
+ * An `"approved"`-and-not-yet-consumed row for this contact and this exact
+ * tool, if any and if unexpired — what `permissions.ts` checks before
+ * letting a write tool call through. Filtering by `toolName` here (not just
+ * "any approved row") means an approval for one action can never be spent
+ * unlocking a different one.
+ */
+export async function loadApprovedConfirmation(
+  db: Db,
+  clock: Clock,
+  contactJid: Jid,
+  toolName: string,
+): Promise<PendingConfirmation | null> {
+  const row = await db.query.pendingConfirmations.findFirst({
+    where: and(
+      eq(pendingConfirmations.contactJid, contactJid),
+      eq(pendingConfirmations.toolName, toolName),
+      eq(pendingConfirmations.resolvedAs, "approved"),
+    ),
+    orderBy: [desc(pendingConfirmations.createdAt)],
+  });
+  if (!row) return null;
+  if (row.expiresAt.getTime() <= clock().getTime()) {
+    await resolveConfirmation(db, clock, row.id, "expired");
+    return null;
+  }
+  return toPendingConfirmation(row);
+}
+
+function toPendingConfirmation(row: {
+  id: string;
+  contactJid: string;
+  toolName: string;
+  description: string;
+  expiresAt: Date;
+}): PendingConfirmation {
+  return {
+    id: row.id,
+    contactJid: row.contactJid as Jid,
+    toolName: row.toolName,
+    description: row.description,
+    expiresAt: row.expiresAt,
+  };
+}
+
+/**
+ * Supersedes any still-open (unresolved) row for this contact (marked
+ * `"expired"`, not deleted — ADR 0011 §5.3: one pending confirmation per
+ * contact at a time, auditable rather than silently dropped) and inserts a
+ * new one, awaiting a reply.
+ */
+export async function createPendingConfirmation(
+  db: Db,
+  clock: Clock,
+  args: {
+    contactJid: Jid;
+    toolName: string;
+    description: string;
+    inputSnapshot: unknown;
+  },
+): Promise<void> {
+  const now = clock();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(pendingConfirmations)
+      .set({ resolvedAt: now, resolvedAs: "expired" })
+      .where(
+        and(
+          eq(pendingConfirmations.contactJid, args.contactJid),
+          isNull(pendingConfirmations.resolvedAt),
+        ),
+      );
+    await tx.insert(pendingConfirmations).values({
+      contactJid: args.contactJid,
+      toolName: args.toolName,
+      description: args.description,
+      inputSnapshot: args.inputSnapshot,
+      expiresAt: new Date(now.getTime() + CONFIRMATION_WINDOW_MS),
+    });
+  });
+}
+
+export async function resolveConfirmation(
+  db: Db,
+  clock: Clock,
+  id: string,
+  resolvedAs: "approved" | "declined" | "expired" | "consumed",
+): Promise<void> {
+  await db
+    .update(pendingConfirmations)
+    .set({ resolvedAt: clock(), resolvedAs })
+    .where(eq(pendingConfirmations.id, id));
+}
+
+// ── Classifier ───────────────────────────────────────────────────────────────
+
+export type ConfirmationClassification = "approved" | "declined" | "unclear";
+
+const classificationSchema = z.object({
+  classification: z.enum(["approved", "declined", "unclear"]),
+});
+
+const SYSTEM_PROMPT = `A WhatsApp assistant asked a person to confirm a specific action before \
+doing it. You are given the exact action description that was stated to them, and their reply. \
+Classify their reply as "approved" (a clear yes/go-ahead), "declined" (a clear no), or "unclear" \
+(anything that doesn't clearly do either — a question, an unrelated message, silence-shaped text, \
+a "maybe"). When genuinely ambiguous, prefer "unclear" over guessing "approved" — a missed \
+confirmation just means asking again; a wrongly-assumed confirmation lets an unconfirmed write \
+action through.`;
+
+export interface ConfirmationClassifierConfig {
+  readonly apiKey: string;
+  readonly model: string;
+}
+
+/**
+ * One call per reply. Mirrors `directory/llm/client.ts`'s pattern
+ * (`messages.parse` + `zodOutputFormat`, `stop_reason`/`parsed_output`
+ * checked before trusting the result) — the same discipline applied to a
+ * much smaller, single-object schema.
+ */
+export async function classifyReply(
+  config: ConfirmationClassifierConfig,
+  deps: { log: Logger },
+  actionDescription: string,
+  replyText: string,
+): Promise<ConfirmationClassification> {
+  const client = new Anthropic({ apiKey: config.apiKey });
+
+  let message;
+  try {
+    message = await client.messages.parse({
+      model: config.model,
+      max_tokens: 256,
+      system: SYSTEM_PROMPT,
+      messages: [
+        {
+          role: "user",
+          content: JSON.stringify({ actionDescription, replyText }),
+        },
+      ],
+      output_config: { format: zodOutputFormat(classificationSchema) },
+    });
+  } catch (cause) {
+    // A classifier failure must never be treated as an approval — fail
+    // safe to "unclear" rather than throwing and losing the pending
+    // confirmation's chance to be resolved on a later, working attempt.
+    deps.log.error(
+      { err: toVendorError(cause, { event: "classifyReply" }) },
+      "agent: confirmation classifier call failed — treating as unclear",
+    );
+    return "unclear";
+  }
+
+  if (message.stop_reason === "max_tokens" || message.parsed_output === null) {
+    deps.log.warn(
+      { stopReason: message.stop_reason },
+      "agent: confirmation classifier returned an unusable response — treating as unclear",
+    );
+    return "unclear";
+  }
+
+  return message.parsed_output.classification;
+}
+
+/**
+ * The top half of the state machine (see file header): if an open
+ * confirmation exists for this sender, classify the new message against it
+ * and resolve accordingly. Called by `turn.ts` before constructing a
+ * session, so a retried write tool call within that session can find an
+ * already-`"approved"` row. Does nothing (returns `null`) if there was
+ * nothing open to classify against — the common case, most turns aren't a
+ * reply to a pending confirmation.
+ */
+export async function checkPendingConfirmation(
+  db: Db,
+  clock: Clock,
+  classifierConfig: ConfirmationClassifierConfig,
+  deps: { log: Logger },
+  contactJid: Jid,
+  messageText: string,
+): Promise<ConfirmationClassification | null> {
+  const open = await loadOpenConfirmation(db, clock, contactJid);
+  if (!open) return null;
+
+  const classification = await classifyReply(
+    classifierConfig,
+    deps,
+    open.description,
+    messageText,
+  );
+  if (classification === "unclear") return classification;
+  await resolveConfirmation(db, clock, open.id, classification);
+  return classification;
+}
