@@ -50,6 +50,13 @@
       "when": 1786420905374,
       "tag": "0006_strange_matthew_murdock",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1786430755477,
+      "tag": "0007_stiff_typhoid_mary",
+      "breakpoints": true
     }
   ]
 }

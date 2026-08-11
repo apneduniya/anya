@@ -18,6 +18,7 @@ import {
   loadApprovedConfirmation,
   resolveConfirmation,
 } from "./confirmation.js";
+import { quoted } from "./untrusted.js";
 import { classifyTool } from "../tools/notion/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
@@ -27,6 +28,10 @@ export interface PermissionHandlerDeps {
   readonly db: Db;
   readonly clock: Clock;
   readonly senderJid: Jid;
+  /** The chat this session's triggering message came from. Confirmations are
+   * scoped to it so an approval given in one conversation can never unlock a
+   * write attempted in another — see `pending_confirmations.chatId`. */
+  readonly chatId: Jid;
   /** The exact `allowedTools` set this session was constructed with (ADR
    * 0011 §3 layer 2) — re-checked here as defense in depth, not trusted
    * blindly just because the session was scoped upstream. */
@@ -91,16 +96,30 @@ export function buildPermissionHandler(
       deps.db,
       deps.clock,
       deps.senderJid,
+      deps.chatId,
       bareToolName,
     );
     if (approved) {
-      await resolveConfirmation(deps.db, deps.clock, approved.id, "consumed");
-      return { behavior: "allow" };
+      // Only allow if *this* call is the one that consumed the approval.
+      // The load and the consume are two statements with an await between
+      // them, and one sender can have two turns in flight at once
+      // (`handle-message.ts` dispatches each message detached), so without
+      // the guarded update both could read the same approved row and both
+      // proceed — one human "yes", two real writes. `resolveConfirmation`
+      // returns false for the loser, which falls through to asking again.
+      const consumed = await resolveConfirmation(
+        deps.db,
+        deps.clock,
+        approved.id,
+        "consumed",
+      );
+      if (consumed) return { behavior: "allow" };
     }
 
     const description = describeAction(request);
     await createPendingConfirmation(deps.db, deps.clock, {
       contactJid: deps.senderJid,
+      chatId: deps.chatId,
       toolName: bareToolName,
       description,
       inputSnapshot: request.input,
@@ -108,11 +127,16 @@ export function buildPermissionHandler(
 
     return {
       behavior: "deny",
+      // `description` comes from the MCP server's own `PermissionRequest`, so
+      // it can carry text this codebase never wrote — a Notion page title,
+      // say. Quoted rather than dropped straight into the instruction
+      // sentence, for the same reason every other externally-sourced string
+      // in a prompt is (`untrusted.ts`).
       message:
         `This action requires explicit confirmation first. Before attempting it again, ` +
-        `state exactly what you are about to do (${description}) in your reply to the ` +
-        `person and ask them to confirm — do not retry this tool call until they say yes ` +
-        `in a later message.`,
+        `state exactly what you are about to do in your reply to the person and ask them ` +
+        `to confirm — do not retry this tool call until they say yes in a later message. ` +
+        `The action, as a quoted description: "${quoted(description)}"`,
     };
   };
 }

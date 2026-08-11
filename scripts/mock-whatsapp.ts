@@ -62,6 +62,10 @@ import {
 
 const SOURCE_VENDOR = "mock";
 
+/** Set once `connect()` has run, so the top-level failure handler can release
+ * the connection on a path that never reaches the REPL's own cleanup. */
+let releaseDb: (() => Promise<void>) | null = null;
+
 function printCast(
   people: ReturnType<typeof mockContacts>,
   group: ReturnType<typeof mockGroup>,
@@ -88,12 +92,28 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger({ level: config.logLevel, pretty: false });
 
-  const { db, close } = connect(config.databaseUrl);
+  // Before `connect()`, same as src/index.ts: this spawns two `claude`
+  // subprocesses and needs nothing from the database, so a failure here
+  // should not have to unwind an open connection.
   const sessionFactory = createRockyProxy();
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
   );
+
+  const { db, close } = connect(config.databaseUrl);
+  // src/index.ts wraps its post-connect work in try/catch because a leaked
+  // `max: 1` connection there keeps a *production* instance alive holding the
+  // leadership lock. This script never takes that lock, so the stakes are
+  // only "the REPL hangs instead of exiting" — handled by publishing `close`
+  // to the two paths that can leave without reaching the `:quit` cleanup: an
+  // escaping throw, and Ctrl-C (which previously skipped cleanup entirely,
+  // since there was no signal handler at all).
+  releaseDb = close;
+  process.once("SIGINT", () => {
+    process.stdout.write("\nInterrupted.\n");
+    void close().finally(() => process.exit(130));
+  });
 
   process.stdout.write("Seeding mock environment (org, contacts, roles)...\n");
   await seedMockEnvironment(db);
@@ -111,11 +131,9 @@ async function main(): Promise<void> {
   const organiserDm = people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one mock person");
 
-  const configuredGroups = await getChapterGroups(db, organization.id);
-  const { rules: groupTriggerRules, volumeTracker } = buildGroupTriggerSetup(
-    config,
-    { clock: systemClock, log },
-  );
+  const configuredGroups = await getChapterGroups(db, organization.id, log);
+  const { rules: groupTriggerRules, volumeTracker } =
+    await buildGroupTriggerSetup(config, { clock: systemClock, log });
 
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
@@ -267,12 +285,16 @@ async function main(): Promise<void> {
 
   rl.close();
   await transport.stop();
+  releaseDb = null;
   await close();
   process.stdout.write("\nGoodbye.\n");
 }
 
-main().catch((error: unknown) => {
+main().catch(async (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`fatal: ${message}\n`);
   process.exitCode = 1;
+  // Without this the process would print the error and then sit there:
+  // postgres.js keeps its socket open, so `exitCode` never takes effect.
+  if (releaseDb) await releaseDb().catch(() => {});
 });

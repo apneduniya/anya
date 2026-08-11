@@ -17,10 +17,12 @@ import { isTriggered } from "../identity/trigger.js";
 import type { InboundMessage } from "../transport/types.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
+import { createChatCooldown, type ChatCooldown } from "./cooldown.js";
 import {
   createMessageVolumeTracker,
   type MessageVolumeTracker,
 } from "./message-volume.js";
+import { loadPersona } from "./persona/index.js";
 import { createRelevanceGate, type RelevanceGate } from "./relevance.js";
 
 export interface TriggerEvalContext {
@@ -76,17 +78,49 @@ function escapeRegExp(value: string): string {
 }
 
 /**
- * Free: does the message text say Anya's name at all — no @mention entity
- * required, unlike `isTriggered`. Not subject to the volume cap the
- * classifier rule has, since it costs nothing to run on every message.
+ * The name has to stand alone as a word, and `\b` is the wrong tool for it in
+ * two independent ways.
+ *
+ * `\b` is defined over ASCII `[A-Za-z0-9_]` even under the `u` flag, so a
+ * chapter whose character file names her in a non-Latin script (`アーニャ`)
+ * would have had a rule that could never match anything — silently, since
+ * "no message contained the name" and "the pattern is incapable of matching"
+ * look identical from the outside. The lookarounds use Unicode property
+ * escapes instead, so any script works.
+ *
+ * `\b` also treats `@`, `.` and `/` as boundaries, which made
+ * `anya@example.com` and `anya.dev` count as someone saying her name — a
+ * pasted email address or link opened a full session. Those are excluded
+ * explicitly, while an ordinary sentence-ending period ("thanks anya.") still
+ * matches, because only a period followed by a letter reads as part of a
+ * hostname.
  */
-export function createNameKeywordRule(name: string): TriggerRule {
-  const pattern = new RegExp(`\\b${escapeRegExp(name)}\\b`, "i");
+export function createNameKeywordRule(
+  name: string,
+  cooldown: ChatCooldown,
+  clock: Clock,
+): TriggerRule {
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{N}_@./])${escapeRegExp(name)}(?![\\p{L}\\p{N}_@]|\\.\\p{L})`,
+    "iu",
+  );
   return async (ctx) => {
-    if (ctx.message.text !== null && pattern.test(ctx.message.text)) {
-      return { triggered: true, rule: "name_keyword" };
+    if (ctx.message.text === null || !pattern.test(ctx.message.text)) {
+      return null;
     }
-    return null;
+    // A definitive `{triggered: false}` rather than `null`: the rule *did*
+    // apply — she was named — it just declines this time. Falling through to
+    // the paid classifier here would be the worst of both, spending money to
+    // re-decide a message this rule already matched.
+    if (cooldown.isBlocked(clock, ctx.message.chatId)) {
+      return {
+        triggered: false,
+        rule: "name_keyword",
+        detail: "on cooldown",
+      };
+    }
+    cooldown.start(clock, ctx.message.chatId);
+    return { triggered: true, rule: "name_keyword" };
   };
 }
 
@@ -161,14 +195,23 @@ export interface GroupTriggerSetup {
  * shared rather than hand-copied). `mentionOrCommandRule` always leads;
  * everything else is opt-in per `config.relevance`.
  */
-export function buildGroupTriggerSetup(
+export async function buildGroupTriggerSetup(
   config: Config,
   deps: { clock: Clock; log: Logger },
-): GroupTriggerSetup {
+): Promise<GroupTriggerSetup> {
   const rules: TriggerRule[] = [mentionOrCommandRule];
 
+  // One cooldown, shared by every soft rule below — see `cooldown.ts`.
+  const cooldown = createChatCooldown(
+    config.relevance.cooldownMinutes * 60_000,
+  );
+
   if (config.relevance.nameKeywordEnabled) {
-    rules.push(createNameKeywordRule("anya"));
+    // Her name comes from the character file that owns her identity, not a
+    // literal here — the two could drift, and a renamed persona whose trigger
+    // still watched for "anya" would fail silently.
+    const persona = await loadPersona();
+    rules.push(createNameKeywordRule(persona.name, cooldown, deps.clock));
   }
 
   if (config.relevance.enabled) {
@@ -184,7 +227,7 @@ export function buildGroupTriggerSetup(
         apiKey: config.model.anthropicApiKey,
         model: config.model.cheap,
         thresholdScore: config.relevance.threshold,
-        cooldownMs: config.relevance.cooldownMinutes * 60_000,
+        cooldown,
       });
       rules.push(
         createRelevanceClassifierRule({

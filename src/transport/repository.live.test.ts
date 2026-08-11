@@ -17,7 +17,11 @@ import { connect, type DbHandle } from "../db/index.js";
 import { contacts, messages } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import { toJid } from "./jid.js";
-import { recordInboundMessage } from "./repository.js";
+import {
+  ANYA_CONTACT_JID,
+  recordInboundMessage,
+  recordOutboundMessage,
+} from "./repository.js";
 import type { InboundMessage } from "./types.js";
 
 const config = loadConfig();
@@ -124,5 +128,129 @@ describe("recordInboundMessage (live)", () => {
     });
     expect(contact?.waAdmin).toBe(true);
     expect(contact?.waAdmin).toBe(true);
+  });
+
+  /**
+   * `senderName` is nullable — the vendor doesn't always supply a push name —
+   * and the upsert used to write it straight through, so one nameless message
+   * permanently erased a name we already had.
+   *
+   * Not merely cosmetic: `agent/history.ts` used to fall back to the JID when
+   * it had no name, and a WhatsApp JID *is* the phone number, so a single
+   * null put a community member's number into every model prompt for that
+   * chat from then on. Both halves are fixed — the name survives, and the
+   * fallback is a pseudonym — but this is the one that stops the data loss.
+   */
+  it("does not erase a known push name when a later message arrives without one", async () => {
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ senderName: "Rahul" }),
+      "zaileys",
+    );
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ senderName: null }),
+      "zaileys",
+    );
+
+    const contact = await handle.db.query.contacts.findFirst({
+      where: eq(contacts.jid, senderJid),
+    });
+    expect(contact?.pushName).toBe("Rahul");
+  });
+
+  it("still records a new push name when the vendor supplies one", async () => {
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ senderName: "Rahul" }),
+      "zaileys",
+    );
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ senderName: "Rahul S" }),
+      "zaileys",
+    );
+
+    const contact = await handle.db.query.contacts.findFirst({
+      where: eq(contacts.jid, senderJid),
+    });
+    expect(contact?.pushName).toBe("Rahul S");
+  });
+});
+
+/**
+ * `messages` was written from the inbound path only — the zaileys adapter
+ * drops `isFromMe` before normalising, and `send`/`sendSticker` persisted
+ * nothing — so the block `agent/history.ts` labels "Recent messages in this
+ * chat" held one side of the conversation. The model read a run of
+ * unanswered questions, which is the shape that makes it re-query or
+ * contradict an answer it gave one turn earlier.
+ */
+describe("recordOutboundMessage (live)", () => {
+  /**
+   * Its own chat, deliberately. `chatId` above is byte-for-byte the same JID
+   * `agent/handle-message.live.test.ts` uses, and that file now sends replies
+   * — which this change makes get recorded — so counting Anya's rows in the
+   * shared chat counts theirs too. Exactly the cross-file fixture collision
+   * `vitest.live.config.ts`'s own header already documents for two other
+   * files; adding a third instance would have been avoidable.
+   */
+  const outboundChatId = toJid("120363000000000009@g.us");
+
+  afterAll(async () => {
+    // Messages only. Anya's `contacts` row is intentionally left alone: other
+    // live-test files write messages that reference it, and deleting it would
+    // trip the foreign key depending on run order.
+    await handle.db.delete(messages).where(eq(messages.chatId, outboundChatId));
+  });
+
+  it("records Anya's own reply so history shows both sides", async () => {
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({
+        chatId: outboundChatId,
+        text: "anya what tasks are open?",
+      }),
+      "zaileys",
+    );
+    await recordOutboundMessage(handle.db, () => new Date(), {
+      chatId: outboundChatId,
+      isGroup: true,
+      body: "3 open: venue, speakers, swag.",
+      kind: "text",
+      providerMessageId: randomUUID(),
+      sourceVendor: "zaileys",
+    });
+
+    const rows = await handle.db
+      .select()
+      .from(messages)
+      .where(eq(messages.chatId, outboundChatId));
+    const fromAnya = rows.filter((r) => r.senderJid === ANYA_CONTACT_JID);
+    expect(fromAnya).toHaveLength(1);
+    expect(fromAnya[0]?.body).toBe("3 open: venue, speakers, swag.");
+    // Both sides present — the whole point of the change.
+    expect(rows.filter((r) => r.senderJid === senderJid)).toHaveLength(1);
+  });
+
+  it("creates Anya's own contact row so the message foreign key holds", async () => {
+    await recordOutboundMessage(handle.db, () => new Date(), {
+      chatId: outboundChatId,
+      isGroup: true,
+      body: "on it",
+      kind: "text",
+      providerMessageId: randomUUID(),
+      sourceVendor: "zaileys",
+    });
+
+    const contact = await handle.db.query.contacts.findFirst({
+      where: eq(contacts.jid, ANYA_CONTACT_JID),
+    });
+    expect(contact?.pushName).toBe("Anya");
   });
 });

@@ -147,4 +147,10 @@ export const VERIFICATION_CORPUS: readonly VerificationExample[] = [
       'Consider it Anya\'s mission. About to create *"Write newsletter"* on the board, no owner yet. Confirm and Anya will make it happen?',
     note: "The write-confirmation contract (ADR 0011 §5) delivered with mission framing, not as a dry system message.",
   },
+  {
+    category: "fragmentary-message-clarify",
+    input: "hey @anya, how are",
+    response: "Doing good, heh! But you cut off mid-sentence, what's up?",
+    note: "A cut-off message gets a short, curious callout in her own voice, not an invented scenario or a clinical clarifying question.",
+  },
 ];

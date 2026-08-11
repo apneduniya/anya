@@ -20,6 +20,7 @@ import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import {
   recordInboundMessage,
+  recordOutboundMessage,
   type InboundMessage,
   type Jid,
   type WhatsAppTransport,
@@ -101,14 +102,6 @@ export function handleIncomingMessage(
       );
     });
 
-    if (deps.configuredGroups.size === 0) {
-      deps.log.warn(
-        { chatId: message.chatId, isGroup: message.isGroup },
-        "discovery mode: no chapter_groups seeded — seed a profile with at least one group (see identity/organization-profile.ts), then restart",
-      );
-      return;
-    }
-
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
     // resolution. Anya only ever reacts within a configured group or the
     // pre-configured organiser DM — anything else gets silence, matching an
@@ -122,6 +115,24 @@ export function handleIncomingMessage(
       !message.isGroup &&
       deps.configuredOrganiserDmJid !== null &&
       message.chatId === deps.configuredOrganiserDmJid;
+
+    // Discovery mode is a statement about *groups*, and it must stay one.
+    // This warning used to sit above the DM check and return unconditionally,
+    // which meant that on a fresh deployment — no `chapter_groups` rows, no
+    // WHATSAPP_GROUP_JID — every message returned here, the organiser DM
+    // included. That inverts the invariant the rest of the codebase is built
+    // on (identity/access.ts: the organiser DM bypass exists precisely "so
+    // the person setting things up is never locked out of the very system
+    // they're setting up", and context.ts handles `organizationId: null` for
+    // exactly this state). The operator would DM Anya to find out the group
+    // JID and get silence, forever.
+    if (message.isGroup && deps.configuredGroups.size === 0) {
+      deps.log.warn(
+        { chatId: message.chatId },
+        "discovery mode: no chapter_groups seeded — seed a profile with at least one group (see identity/organization-profile.ts), then restart",
+      );
+      return;
+    }
 
     if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
 
@@ -156,6 +167,14 @@ export function handleIncomingMessage(
     }
     if (!triggered) return;
 
+    // Nothing for the model to respond to — checking text alone here would
+    // silently drop every uncaptioned image (a real bug this project caught
+    // before it shipped, not a hypothetical one). Ordered *before*
+    // `resolveAccess` deliberately: this is a free field check, that is a DB
+    // round trip, and there is no point resolving capabilities for a message
+    // there is nothing to reply to.
+    if (message.text === null && message.image === null) return;
+
     // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
     // org-wide group; a domain-tagged group (e.g. "Web3") scopes this one
     // action to that domain in addition to org-wide grants — never instead
@@ -168,11 +187,6 @@ export function handleIncomingMessage(
       contactJid: message.senderJid,
       ...(group?.domainId ? { domainId: group.domainId } : {}),
     });
-
-    // Nothing for the model to respond to — checking text alone here would
-    // silently drop every uncaptioned image (a real bug this project caught
-    // before it shipped, not a hypothetical one).
-    if (message.text === null && message.image === null) return;
 
     const result = await runTurn(
       {
@@ -189,6 +203,7 @@ export function handleIncomingMessage(
       },
       {
         senderJid: message.senderJid,
+        senderName: message.senderName,
         chatId: message.chatId,
         text: message.text,
         image: message.image,
@@ -216,8 +231,41 @@ export function handleIncomingMessage(
       return;
     }
 
+    // Guarded for the same reason the sticker send below is: `transport.send`
+    // throws a VendorError whenever the socket isn't `connected`, which is a
+    // routine condition during a reconnect, not a programming error. Left
+    // unguarded it escaped to the outer catch and took the sticker block with
+    // it — one dropped reply became a dropped reply *and* a dropped sticker,
+    // logged only as the generic "agent turn failed".
     if (result.replyText !== null) {
-      await deps.transport.send(message.chatId, result.replyText);
+      try {
+        const sent = await deps.transport.send(
+          message.chatId,
+          result.replyText,
+        );
+        // Recorded only after a successful send, and only what was actually
+        // delivered — a message that failed to send is not part of the
+        // conversation and must not appear in the next turn's history as
+        // though Anya had said it.
+        await recordOutboundMessage(deps.db, deps.clock, {
+          chatId: message.chatId,
+          isGroup: message.isGroup,
+          body: result.replyText,
+          kind: "text",
+          providerMessageId: sent.providerMessageId,
+          sourceVendor: deps.sourceVendor,
+        }).catch((err: unknown) => {
+          deps.log.error(
+            { err, chatId: message.chatId },
+            "failed to record the outbound reply — it was sent, but won't appear in this chat's history",
+          );
+        });
+      } catch (err: unknown) {
+        deps.log.error(
+          { err, chatId: message.chatId },
+          "agent: failed to send the reply",
+        );
+      }
     }
 
     if (result.sticker !== null) {

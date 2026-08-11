@@ -12,6 +12,10 @@ import type { StickerMood } from "./persona/stickers/manifest.js";
 
 export interface AgentTurnInput {
   readonly senderJid: Jid;
+  /** The vendor's push name for this sender (`InboundMessage.senderName`),
+   * `null` if the vendor gave none. Used by `context.ts` to label the live
+   * message when the sender has no directory profile to draw a name from. */
+  readonly senderName: string | null;
   readonly chatId: Jid;
   /** `null` for an image-only message with no caption — check `image`
    * before deciding there's nothing for Anya to respond to (an early

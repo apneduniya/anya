@@ -2,10 +2,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildSystemPrompt, loadPersona, PersonaLoadError } from "./index.js";
+import {
+  buildSystemPrompt,
+  FEW_SHOT_COUNT,
+  loadPersona,
+  PersonaLoadError,
+} from "./index.js";
 import type { Persona } from "./schema.js";
 
 const VALID: Persona = {
+  name: "Anya",
   system: "operational contract",
   bio: ["bio line"],
   adjectives: ["earnest"],
@@ -90,9 +96,22 @@ describe("buildSystemPrompt", () => {
     expect(report).toContain("numbers first");
   });
 
-  it("includes topics in the voice layer", () => {
+  it("includes topics in the chat voice layer", () => {
     const prompt = buildSystemPrompt(VALID, "chat");
     expect(prompt).toContain("tasks");
+  });
+
+  // `topics` is a list of what she's expected to know about, and one real
+  // entry is explicitly about her own personality. Emitted on every surface,
+  // that put "telepathy jokes, mood, the occasional aside about her own
+  // world" into the post prompt right beside `style.post`'s "No persona
+  // quirks at all" — two contradictory instructions about one output.
+  it("omits topics from the post and report surfaces", () => {
+    for (const surface of ["post", "report"] as const) {
+      expect(buildSystemPrompt(VALID, surface)).not.toContain(
+        "What you're expected to know about",
+      );
+    }
   });
 
   it("gives 'report' no few-shot at all, so chat-shaped dialogue turns can't leak in", () => {
@@ -127,6 +146,60 @@ describe("real character file — flavor leakage and required content", () => {
     for (const marker of CHAT_ONLY_MARKERS) {
       expect(report).not.toContain(marker.toLowerCase());
     }
+  });
+
+  /**
+   * The marker list above is necessary but not sufficient, and that gap was
+   * real: `topics` gained an entry describing her personality ("telepathy
+   * jokes, mood, the occasional aside about her own world"), it was emitted
+   * on every surface, and both leakage tests stayed green because none of the
+   * four literal markers appear in that sentence. Assert the *whole field*
+   * is absent rather than a hand-maintained list of its catchphrases.
+   */
+  it("keeps every chat-only persona field out of the post and report surfaces", async () => {
+    const persona = await loadPersona();
+    for (const surface of ["post", "report"] as const) {
+      const prompt = buildSystemPrompt(persona, surface);
+      for (const topic of persona.topics) {
+        expect(prompt).not.toContain(topic);
+      }
+      for (const example of persona.messageExamples) {
+        expect(prompt).not.toContain(example.response);
+      }
+      expect(prompt).not.toContain(persona.style.chat.join(" "));
+    }
+  });
+
+  /**
+   * `FEW_SHOT_COUNT` sat at 2 while this file grew to 10 examples, so eight
+   * of them — every one added to deepen the persona — were dead weight nobody
+   * noticed, because nothing compared the two numbers. This is that check.
+   */
+  it("actually ships the few-shot examples the character file carries", async () => {
+    const persona = await loadPersona();
+    const chat = buildSystemPrompt(persona, "chat");
+    const shipped = persona.messageExamples.filter((example) =>
+      chat.includes(example.response),
+    );
+    expect(shipped.length).toBe(FEW_SHOT_COUNT);
+    expect(persona.messageExamples.length).toBeGreaterThanOrEqual(
+      FEW_SHOT_COUNT,
+    );
+  });
+
+  /**
+   * Order matters as much as count: the examples that ship are the first
+   * `FEW_SHOT_COUNT`, so the behaviours worth demonstrating have to be at the
+   * top of the array. These are the ones this persona exists to show.
+   */
+  it("leads with the examples that demonstrate distinct behaviours", async () => {
+    const persona = await loadPersona();
+    const chat = buildSystemPrompt(persona, "chat");
+    expect(chat).toContain("Confirm and Anya will make it happen?"); // asks before writing
+    expect(chat).toContain("Waku waku"); // completes the confirmation, with mood
+    expect(chat).toContain("Anya can't post to LinkedIn herself"); // refuses a capability
+    expect(chat).toContain("On it, Creator"); // the Creator honorific
+    expect(chat).toContain("let's not pile on Rahul"); // de-escalates
   });
 
   it("states the no-real-mind-reading rule in style.all, so it's cross-surface", async () => {

@@ -146,4 +146,52 @@ describe("loadRecentHistory (live)", () => {
     const history = await loadRecentHistory(handle.db, emptyChatId, null);
     expect(history).toEqual([]);
   });
+
+  /**
+   * `provider_message_id` is nullable by design, and SQL evaluates
+   * `NULL <> 'abc'` to NULL, not TRUE — so the bare `ne()` this exclusion used
+   * to be silently dropped *every* id-less message, not just the one being
+   * excluded.
+   *
+   * The symptom was maddening rather than obvious: the same chat produced two
+   * different histories on consecutive turns depending on whether the
+   * triggering message happened to carry an id, with nothing logged either
+   * way. Every existing test in this file uses ids uniformly, which is
+   * exactly why none of them could see it — this one deliberately mixes them.
+   */
+  it("keeps messages that have no provider id when excluding one that does", async () => {
+    const mixedChatId = toJid("120363500000000003@g.us");
+    const seed = async (id: string | null, text: string, offset: number) => {
+      await recordInboundMessage(
+        handle.db,
+        () => new Date(Date.now() + offset * 1000),
+        baseMessage({
+          id,
+          chatId: mixedChatId,
+          text,
+          sentAt: new Date(Date.now() + offset * 1000),
+        }),
+        "zaileys",
+      );
+    };
+
+    await seed(null, "no id one", 0);
+    await seed("mixed-a", "has an id", 1);
+    await seed(null, "no id two", 2);
+    await seed("mixed-current", "the triggering message", 3);
+
+    const history = await loadRecentHistory(
+      handle.db,
+      mixedChatId,
+      "mixed-current",
+    );
+    const bodies = history.map((m) => m.body);
+
+    expect(bodies).toContain("no id one");
+    expect(bodies).toContain("no id two");
+    expect(bodies).toContain("has an id");
+    expect(bodies).not.toContain("the triggering message");
+
+    await handle.db.delete(messages).where(eq(messages.chatId, mixedChatId));
+  });
 });

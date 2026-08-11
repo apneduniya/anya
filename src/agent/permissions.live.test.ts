@@ -34,6 +34,11 @@ const jids = {
   dryRun: toJid("919876500036@s.whatsapp.net"),
 } as const;
 
+/** Confirmations are scoped to the chat they were raised in, so the handler
+ * needs one. Cross-chat isolation itself is covered in
+ * `confirmation.live.test.ts`; here it is just part of the handler's identity. */
+const testChat = toJid("120363000000000888@g.us");
+
 function fixedClock(at: Date) {
   return () => at;
 }
@@ -74,6 +79,7 @@ describe("buildPermissionHandler", () => {
       db: handle.db,
       clock: fixedClock(new Date()),
       senderJid: jids.wrongKind,
+      chatId: testChat,
       allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
       dryRun: false,
     });
@@ -91,6 +97,7 @@ describe("buildPermissionHandler", () => {
       db: handle.db,
       clock: fixedClock(new Date()),
       senderJid: jids.notAllowed,
+      chatId: testChat,
       allowedTools: new Set([]), // nothing allowed
       dryRun: false,
     });
@@ -106,6 +113,7 @@ describe("buildPermissionHandler", () => {
       db: handle.db,
       clock: fixedClock(now),
       senderJid: jids.readAllowed,
+      chatId: testChat,
       allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
       dryRun: false,
     });
@@ -117,6 +125,7 @@ describe("buildPermissionHandler", () => {
       handle.db,
       fixedClock(now),
       jids.readAllowed,
+      testChat,
     );
     expect(open).toBeNull();
   });
@@ -127,6 +136,7 @@ describe("buildPermissionHandler", () => {
       db: handle.db,
       clock: fixedClock(now),
       senderJid: jids.writeDenied,
+      chatId: testChat,
       allowedTools: new Set(["mcp__notion__API-post-page"]),
       dryRun: false,
     });
@@ -141,6 +151,7 @@ describe("buildPermissionHandler", () => {
       handle.db,
       fixedClock(now),
       jids.writeDenied,
+      testChat,
     );
     expect(open?.toolName).toBe("API-post-page");
   });
@@ -149,6 +160,7 @@ describe("buildPermissionHandler", () => {
     const now = new Date();
     await createPendingConfirmation(handle.db, fixedClock(now), {
       contactJid: jids.writeApproved,
+      chatId: testChat,
       toolName: "API-post-page",
       description: "create a task",
       inputSnapshot: {},
@@ -157,6 +169,7 @@ describe("buildPermissionHandler", () => {
       handle.db,
       fixedClock(now),
       jids.writeApproved,
+      testChat,
     );
     if (!open) throw new Error("expected an open confirmation");
     await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
@@ -165,6 +178,7 @@ describe("buildPermissionHandler", () => {
       db: handle.db,
       clock: fixedClock(now),
       senderJid: jids.writeApproved,
+      chatId: testChat,
       allowedTools: new Set(["mcp__notion__API-post-page"]),
       dryRun: false,
     });
@@ -182,6 +196,7 @@ describe("buildPermissionHandler", () => {
       db: handle.db,
       clock: fixedClock(now),
       senderJid: jids.dryRun,
+      chatId: testChat,
       allowedTools: new Set(["mcp__notion__API-delete-a-block"]),
       dryRun: true,
     });

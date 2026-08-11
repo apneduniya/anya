@@ -5,7 +5,7 @@
  * transport (`transport/fake/`) and fake rocky-proxy session
  * (`agent/fake/`) — no real WhatsApp socket, no real `claude` CLI.
  */
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RockyEvent } from "@rocky-proxy/sdk";
 import { loadConfig } from "../config/index.js";
@@ -13,6 +13,7 @@ import { connect, type DbHandle } from "../db/index.js";
 import {
   contacts,
   domains,
+  messages,
   organizations,
   roleGrants,
   roleTiers,
@@ -105,11 +106,16 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
 async function flush(): Promise<void> {
   // handleIncomingMessage is fire-and-forget (void async IIFE) — give its
   // async chain (several sequential/parallel DB round trips: record, resolve
-  // access, check confirmation, assemble context) time to finish before
-  // asserting. 20ms was fine against a fast local Postgres but proved too
-  // short against a real network-hop DB (Neon) — measured flaky here,
-  // not a hypothetical margin (2026-08-11).
-  await new Promise((resolve) => setTimeout(resolve, 2500));
+  // access, check confirmation, assemble context, then record the reply)
+  // time to finish before asserting. 20ms was fine against a fast local
+  // Postgres but proved too short against a real network-hop DB (Neon) —
+  // measured flaky here, not a hypothetical margin (2026-08-11). Raised again
+  // when the chain grew another round trip: the sticker tests intermittently
+  // asserted on `sentMessages` while `transport.send` was still in flight,
+  // which reads as "no reply was sent" and is indistinguishable from a real
+  // regression. A fixed sleep is the wrong shape for this and a settle-poll
+  // would be better; the margin is the cheap fix, not the right one.
+  await new Promise((resolve) => setTimeout(resolve, 8000));
 }
 
 beforeAll(async () => {
@@ -118,11 +124,21 @@ beforeAll(async () => {
     .insert(contacts)
     .values({ jid: senderJid })
     .onConflictDoNothing({ target: contacts.jid });
+  // Idempotent, unlike the bare insert this used to be. `organizations.slug`
+  // is unique, so a single interrupted run — a timeout, a Ctrl-C, one failing
+  // test taking `afterAll` down with it — left the row behind and every
+  // subsequent run of this file died in `beforeAll` on a duplicate key, with
+  // no way back except hand-deleting the row. A live-test file that can
+  // permanently break itself is worse than one that occasionally fails.
   const [org] = await handle.db
     .insert(organizations)
     .values({
       slug: "handle-message-live-test",
       name: "Handle Message Live Test",
+    })
+    .onConflictDoUpdate({
+      target: organizations.slug,
+      set: { name: "Handle Message Live Test" },
     })
     .returning();
   if (!org) throw new Error("expected an inserted organization");
@@ -130,6 +146,27 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // Messages are written by `recordInboundMessage` on every handled message
+  // and now by `recordOutboundMessage` on every reply, so this file leaves
+  // rows behind in two chats. They were never cleaned up — which both grew
+  // the table run over run and, since these JIDs are shared numbering space
+  // with other live-test files, let this file's leftovers show up in another
+  // file's assertions. Ordered before the contact delete because `messages`
+  // has a foreign key to it.
+  await handle.db.delete(messages).where(
+    inArray(messages.chatId, [
+      groupJid,
+      outsideGroupJid,
+      senderJid,
+      toJid("120363111111111111@g.us"), // the domain-scoped group below
+    ]),
+  );
+  // Messages only — deliberately not the `contacts` row. `senderJid` here is
+  // byte-for-byte the same JID `agent/turn.live.test.ts` uses, so deleting it
+  // tripped that file's foreign key depending on run order. The shared
+  // fixture numbering space these files use (see `vitest.live.config.ts`)
+  // makes "clean up your own contacts" the wrong instinct: a contact row is
+  // harmless to leave, a deleted one another file still references is not.
   await handle.db
     .delete(organizations)
     .where(eq(organizations.id, organizationId));
@@ -213,6 +250,47 @@ describe("handleIncomingMessage", () => {
 
     expect(recorder.providerIdsRequested).toEqual([]);
     expect(transport.sentMessages).toEqual([]);
+  });
+
+  /**
+   * Discovery mode is a statement about *groups*. The guard used to sit above
+   * the organiser-DM branch and return unconditionally, so on a fresh
+   * deployment — no `chapter_groups` rows, no `WHATSAPP_GROUP_JID` — every
+   * message returned there, the DM included.
+   *
+   * That inverts the invariant the rest of the codebase is built on:
+   * `identity/access.ts` grants the organiser DM everything precisely "so the
+   * person setting things up is never locked out of the very system they're
+   * setting up", and `context.ts` handles a null organization for exactly
+   * this state. The operator would DM Anya to find out the group JID — the
+   * documented way to get one — and get silence, forever.
+   */
+  it("still answers the organiser DM while in discovery mode, so the operator can never be locked out", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    const { factory } = createFakeRockySession({
+      events: [
+        { type: "text_delta", text: "Anya's here." },
+        { type: "result", isError: false, subtype: "success" },
+      ],
+    });
+
+    handleIncomingMessage(
+      baseDeps(transport, factory, {
+        configuredGroups: new Map(),
+        configuredOrganiserDmJid: senderJid,
+      }),
+      groupMessage({
+        chatId: senderJid,
+        isGroup: false,
+        text: "/status",
+        isMentioned: false,
+        isCommand: true,
+      }),
+    );
+    await flush();
+
+    expect(transport.sentMessages).toHaveLength(1);
   });
 
   it("a [[sticker:mood]] marker in the reply is stripped from the text and sent as a real sticker", async () => {
@@ -381,9 +459,16 @@ describe("handleIncomingMessage", () => {
         .values({ jid: web3Jid })
         .onConflictDoNothing({ target: contacts.jid });
 
+      // Idempotent for the same reason the organization insert above is: a
+      // run that dies partway leaves this row behind, and a bare insert then
+      // fails every subsequent run on the unique (organization_id, slug).
       const [web3Domain] = await handle.db
         .insert(domains)
         .values({ organizationId, slug: "web3", name: "Web3" })
+        .onConflictDoUpdate({
+          target: [domains.organizationId, domains.slug],
+          set: { name: "Web3" },
+        })
         .returning();
       if (!web3Domain) throw new Error("expected an inserted domain");
 

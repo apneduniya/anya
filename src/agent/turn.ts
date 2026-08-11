@@ -134,6 +134,7 @@ export async function runTurn(
       deps.confirmationClassifier,
       { log: deps.log },
       input.senderJid,
+      input.chatId,
       input.text,
     );
   }
@@ -148,6 +149,7 @@ export async function runTurn(
     deps.db,
     deps.organizationId,
     input.senderJid,
+    input.senderName,
     input.chatId,
     input.providerMessageId,
     input.group,
@@ -159,6 +161,7 @@ export async function runTurn(
     db: deps.db,
     clock: deps.clock,
     senderJid: input.senderJid,
+    chatId: input.chatId,
     allowedTools: new Set(allowedTools),
     dryRun: deps.dryRun,
   });

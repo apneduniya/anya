@@ -35,26 +35,32 @@ export const CONFIRMATION_WINDOW_MS = 10 * 60_000;
 export interface PendingConfirmation {
   readonly id: string;
   readonly contactJid: Jid;
+  /** The chat this confirmation was raised in — see `pending_confirmations`'
+   * own column doc. Every lookup is scoped to it, so an approval can only be
+   * given in the conversation where the question was asked. */
+  readonly chatId: Jid;
   readonly toolName: string;
   readonly description: string;
   readonly expiresAt: Date;
 }
 
 /**
- * The row still awaiting a reply for this contact, if any and if unexpired —
- * what `turn.ts` classifies the human's new message against. An
- * expired-but-not-yet-marked row is resolved as `"expired"` here and treated
- * as "none," so it never lingers looking open just because nothing polled it
- * sooner.
+ * The row still awaiting a reply for this contact *in this chat*, if any and
+ * if unexpired — what `turn.ts` classifies the human's new message against.
+ * An expired-but-not-yet-marked row is resolved as `"expired"` here and
+ * treated as "none," so it never lingers looking open just because nothing
+ * polled it sooner.
  */
 export async function loadOpenConfirmation(
   db: Db,
   clock: Clock,
   contactJid: Jid,
+  chatId: Jid,
 ): Promise<PendingConfirmation | null> {
   const row = await db.query.pendingConfirmations.findFirst({
     where: and(
       eq(pendingConfirmations.contactJid, contactJid),
+      eq(pendingConfirmations.chatId, chatId),
       isNull(pendingConfirmations.resolvedAt),
     ),
     orderBy: [desc(pendingConfirmations.createdAt)],
@@ -68,21 +74,24 @@ export async function loadOpenConfirmation(
 }
 
 /**
- * An `"approved"`-and-not-yet-consumed row for this contact and this exact
- * tool, if any and if unexpired — what `permissions.ts` checks before
- * letting a write tool call through. Filtering by `toolName` here (not just
- * "any approved row") means an approval for one action can never be spent
- * unlocking a different one.
+ * An `"approved"`-and-not-yet-consumed row for this contact, this chat, and
+ * this exact tool, if any and if unexpired — what `permissions.ts` checks
+ * before letting a write tool call through. Filtering by `toolName` here (not
+ * just "any approved row") means an approval for one action can never be
+ * spent unlocking a different one; filtering by `chatId` means it can never
+ * be spent in a different conversation from the one it was given in.
  */
 export async function loadApprovedConfirmation(
   db: Db,
   clock: Clock,
   contactJid: Jid,
+  chatId: Jid,
   toolName: string,
 ): Promise<PendingConfirmation | null> {
   const row = await db.query.pendingConfirmations.findFirst({
     where: and(
       eq(pendingConfirmations.contactJid, contactJid),
+      eq(pendingConfirmations.chatId, chatId),
       eq(pendingConfirmations.toolName, toolName),
       eq(pendingConfirmations.resolvedAs, "approved"),
     ),
@@ -99,6 +108,7 @@ export async function loadApprovedConfirmation(
 function toPendingConfirmation(row: {
   id: string;
   contactJid: string;
+  chatId: string;
   toolName: string;
   description: string;
   expiresAt: Date;
@@ -106,6 +116,7 @@ function toPendingConfirmation(row: {
   return {
     id: row.id,
     contactJid: row.contactJid as Jid,
+    chatId: row.chatId as Jid,
     toolName: row.toolName,
     description: row.description,
     expiresAt: row.expiresAt,
@@ -113,16 +124,19 @@ function toPendingConfirmation(row: {
 }
 
 /**
- * Supersedes any still-open (unresolved) row for this contact (marked
- * `"expired"`, not deleted — ADR 0011 §5.3: one pending confirmation per
- * contact at a time, auditable rather than silently dropped) and inserts a
- * new one, awaiting a reply.
+ * Supersedes any still-open (unresolved) row for this contact *in this chat*
+ * (marked `"expired"`, not deleted — ADR 0011 §5.3: one pending confirmation
+ * per contact at a time, auditable rather than silently dropped) and inserts
+ * a new one, awaiting a reply. Scoped per chat rather than per contact so a
+ * write attempt in a group can't silently cancel one the same person is
+ * midway through answering in their DM.
  */
 export async function createPendingConfirmation(
   db: Db,
   clock: Clock,
   args: {
     contactJid: Jid;
+    chatId: Jid;
     toolName: string;
     description: string;
     inputSnapshot: unknown;
@@ -136,11 +150,13 @@ export async function createPendingConfirmation(
       .where(
         and(
           eq(pendingConfirmations.contactJid, args.contactJid),
+          eq(pendingConfirmations.chatId, args.chatId),
           isNull(pendingConfirmations.resolvedAt),
         ),
       );
     await tx.insert(pendingConfirmations).values({
       contactJid: args.contactJid,
+      chatId: args.chatId,
       toolName: args.toolName,
       description: args.description,
       inputSnapshot: args.inputSnapshot,
@@ -149,16 +165,41 @@ export async function createPendingConfirmation(
   });
 }
 
+/**
+ * Moves one row to a terminal state, and reports whether *this* call is the
+ * one that did it.
+ *
+ * The predicate is not decoration. Every caller here reads a row, awaits
+ * something (a classifier round trip, a `PermissionRequest`), then writes —
+ * and `handle-message.ts` dispatches each inbound message as its own detached
+ * async body, so two messages from the same person can be in flight at once.
+ * With an unguarded `WHERE id = $1`, two handlers could both resolve the same
+ * open row (a late "declined" silently overwriting a real "approved"), and —
+ * worse — two permission handlers could both consume the same approval, so
+ * one human "yes" performed two real writes. Guarding on the state the caller
+ * *believed* the row was in turns both races into "second writer loses", which
+ * is the behaviour `permissions.ts`'s own contract already claims to have.
+ */
 export async function resolveConfirmation(
   db: Db,
   clock: Clock,
   id: string,
   resolvedAs: "approved" | "declined" | "expired" | "consumed",
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  // "consumed" is the only transition that starts from an already-resolved
+  // row ("approved"); every other one starts from a still-open row.
+  const expectedPriorState =
+    resolvedAs === "consumed"
+      ? eq(pendingConfirmations.resolvedAs, "approved")
+      : isNull(pendingConfirmations.resolvedAt);
+
+  const updated = await db
     .update(pendingConfirmations)
     .set({ resolvedAt: clock(), resolvedAs })
-    .where(eq(pendingConfirmations.id, id));
+    .where(and(eq(pendingConfirmations.id, id), expectedPriorState))
+    .returning({ id: pendingConfirmations.id });
+
+  return updated.length > 0;
 }
 
 // ── Classifier ───────────────────────────────────────────────────────────────
@@ -247,10 +288,30 @@ export async function checkPendingConfirmation(
   classifierConfig: ConfirmationClassifierConfig,
   deps: { log: Logger },
   contactJid: Jid,
+  chatId: Jid,
   messageText: string,
 ): Promise<ConfirmationClassification | null> {
-  const open = await loadOpenConfirmation(db, clock, contactJid);
+  const open = await loadOpenConfirmation(db, clock, contactJid, chatId);
   if (!open) return null;
+
+  // Without a key the classifier can only ever answer "unclear" (an empty
+  // `x-api-key` 401s, and `classifyReply` fails safe), so a human's "yes"
+  // would be silently discarded and `permissions.ts` would open yet another
+  // confirmation — forever, with nothing in the logs naming the cause. Say
+  // so once, loudly, at the moment it actually matters, rather than burning
+  // a doomed API call per reply. `claude auth login` with no
+  // ANTHROPIC_API_KEY is a supported deployment (see rocky/index.ts), so
+  // this state is reachable on a perfectly healthy install.
+  if (classifierConfig.apiKey.length === 0) {
+    deps.log.error(
+      { contactJid, chatId, toolName: open.toolName },
+      "agent: a write confirmation is awaiting a reply but ANTHROPIC_API_KEY is not set — " +
+        "the confirmation classifier calls the Anthropic SDK directly (unlike the main session, " +
+        "it has no claude-CLI fallback), so no reply can ever be classified and this write can " +
+        "never be approved. Set ANTHROPIC_API_KEY and restart.",
+    );
+    return "unclear";
+  }
 
   const classification = await classifyReply(
     classifierConfig,

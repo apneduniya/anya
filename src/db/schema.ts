@@ -659,6 +659,17 @@ export const pendingConfirmations = pgTable(
     contactJid: text("contact_jid")
       .notNull()
       .references(() => contacts.jid),
+    /**
+     * The chat the confirmation was raised in. A confirmation is only ever
+     * answerable *in the conversation where it was asked* — without this
+     * column, a row opened in the organiser DM could be approved by an
+     * unrelated message the same person sent in a group, since every lookup
+     * was keyed on `contactJid` alone. That mattered little while the only
+     * trigger was an explicit @mention; ADR 0013's name-keyword rule widened
+     * the set of messages that reach the classifier, making it reachable
+     * without anyone deliberately addressing Anya.
+     */
+    chatId: text("chat_id").notNull(),
     toolName: text("tool_name").notNull(),
     /** Human-readable summary the model was instructed to have already
      * stated in chat before this row was created — what the classifier
@@ -673,6 +684,7 @@ export const pendingConfirmations = pgTable(
   (t) => [
     index("pending_confirmations_contact_open_idx").on(
       t.contactJid,
+      t.chatId,
       t.resolvedAt,
     ),
   ],
