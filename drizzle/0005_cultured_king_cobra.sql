@@ -1,0 +1,1 @@
+ALTER TABLE "organizations" ADD COLUMN "creator_contacts" jsonb DEFAULT '[]'::jsonb NOT NULL;

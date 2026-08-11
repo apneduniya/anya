@@ -13,6 +13,7 @@ export interface Organization {
   readonly slug: string;
   readonly name: string;
   readonly timezone: string;
+  readonly creatorContacts: readonly string[];
 }
 
 /**

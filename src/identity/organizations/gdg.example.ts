@@ -15,6 +15,11 @@ const profile: OrganizationProfile = {
   name: "GDG Example Chapter",
   timezone: "Asia/Kolkata",
 
+  // Optional — contact JIDs of whoever set Anya up for this chapter. She may
+  // address them as "Creator" in chat (agents/product/persona.md). Leave
+  // empty/omitted if nobody should get the honorific:
+  // creatorContacts: ["919800000000@s.whatsapp.net"],
+
   domains: [
     { slug: "web-dev", name: "Web Development", category: "tech" },
     { slug: "web3", name: "Web3", category: "tech" },

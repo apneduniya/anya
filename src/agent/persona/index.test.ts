@@ -89,4 +89,63 @@ describe("buildSystemPrompt", () => {
     expect(report).not.toContain("under 60 words");
     expect(report).toContain("numbers first");
   });
+
+  it("includes topics in the voice layer", () => {
+    const prompt = buildSystemPrompt(VALID, "chat");
+    expect(prompt).toContain("tasks");
+  });
+
+  it("gives 'report' no few-shot at all, so chat-shaped dialogue turns can't leak in", () => {
+    const report = buildSystemPrompt(VALID, "report");
+    expect(report).not.toContain("Anya says hi");
+    expect(report).not.toContain("User:");
+  });
+});
+
+describe("real character file — flavor leakage and required content", () => {
+  // The exact chat-flavor markers added for the "chat" surface — none of
+  // these should ever be reachable from "post" (persona.md's brand-voice
+  // surface) or "report" (numbers-first, persona confined to one opening and
+  // one closing line). Deliberately excludes "heh": `style.post` legitimately
+  // *names* it ("No \"heh\"...") as the very rule that forbids it — a literal
+  // substring check on that word would flag the guard rule itself as a leak.
+  const CHAT_ONLY_MARKERS = ["waku waku", "~nya", "creator", "👁️👁️"];
+
+  it("does not leak chat-only flavor into the post surface", async () => {
+    const persona = await loadPersona();
+    const post = buildSystemPrompt(persona, "post").toLowerCase();
+    for (const marker of CHAT_ONLY_MARKERS) {
+      expect(post).not.toContain(marker.toLowerCase());
+    }
+    // ...and the guard rule that forbids "heh" is still the one shipping.
+    expect(persona.style.post.join(" ")).toContain('"heh"');
+  });
+
+  it("does not leak chat-only flavor into the report surface", async () => {
+    const persona = await loadPersona();
+    const report = buildSystemPrompt(persona, "report").toLowerCase();
+    for (const marker of CHAT_ONLY_MARKERS) {
+      expect(report).not.toContain(marker.toLowerCase());
+    }
+  });
+
+  it("states the no-real-mind-reading rule in style.all, so it's cross-surface", async () => {
+    const persona = await loadPersona();
+    expect(persona.style.all.join(" ").toLowerCase()).toContain("mind-reading");
+  });
+
+  it("includes every topic in the assembled chat prompt", async () => {
+    const persona = await loadPersona();
+    const chat = buildSystemPrompt(persona, "chat");
+    for (const topic of persona.topics) {
+      expect(chat).toContain(topic);
+    }
+  });
+
+  it("has no em dash in any chat messageExample response — casual, not bot-formal", async () => {
+    const persona = await loadPersona();
+    for (const example of persona.messageExamples) {
+      expect(example.response).not.toContain("—");
+    }
+  });
 });

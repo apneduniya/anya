@@ -14,7 +14,7 @@
  */
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/index.js";
-import { directoryProfiles } from "../db/schema.js";
+import { directoryProfiles, organizations } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
 
 export interface TurnContext {
@@ -22,6 +22,12 @@ export interface TurnContext {
    * member the sheet never listed, or an org that hasn't synced one yet.
    * Not an error case (directory-sync.md case 12). */
   readonly directoryProfileBlock: string | null;
+  /** Non-null only when the sender's JID is in this organization's
+   * `creatorContacts` — presentation-only, same delimited-data-block
+   * treatment as `directoryProfileBlock`. Never grants anything; it only
+   * ever tells the model it may use the "Creator" honorific for this
+   * person (agents/product/persona.md). */
+  readonly creatorNoteBlock: string | null;
 }
 
 /**
@@ -37,37 +43,53 @@ export async function assembleContext(
   organizationId: string | null,
   senderJid: Jid,
 ): Promise<TurnContext> {
-  if (organizationId === null) return { directoryProfileBlock: null };
+  if (organizationId === null) {
+    return { directoryProfileBlock: null, creatorNoteBlock: null };
+  }
 
-  const profile = await db.query.directoryProfiles.findFirst({
-    where: and(
-      eq(directoryProfiles.organizationId, organizationId),
-      eq(directoryProfiles.contactJid, senderJid),
-    ),
-  });
+  const [profile, org] = await Promise.all([
+    db.query.directoryProfiles.findFirst({
+      where: and(
+        eq(directoryProfiles.organizationId, organizationId),
+        eq(directoryProfiles.contactJid, senderJid),
+      ),
+    }),
+    db.query.organizations.findFirst({
+      where: eq(organizations.id, organizationId),
+    }),
+  ]);
 
-  if (!profile) return { directoryProfileBlock: null };
+  const directoryProfileBlock = profile
+    ? `[About the person you're talking to, from the directory — use it, never contradict it, never invent beyond it]\n${[
+        `Name: ${profile.displayName ?? "(unknown)"}`,
+        profile.bio ? `Bio: ${profile.bio}` : null,
+        profile.domainRaw ? `Domain: ${profile.domainRaw}` : null,
+        profile.roleRaw ? `Role: ${profile.roleRaw}` : null,
+      ]
+        .filter((line): line is string => line !== null)
+        .join("\n")}`
+    : null;
 
-  const lines = [
-    `Name: ${profile.displayName ?? "(unknown)"}`,
-    profile.bio ? `Bio: ${profile.bio}` : null,
-    profile.domainRaw ? `Domain: ${profile.domainRaw}` : null,
-    profile.roleRaw ? `Role: ${profile.roleRaw}` : null,
-  ].filter((line): line is string => line !== null);
+  const isCreator = org?.creatorContacts.includes(senderJid) ?? false;
+  const creatorNoteBlock = isCreator
+    ? `[This person is one of Anya's creators — you may address them as "Creator" if it fits naturally, never mechanically]`
+    : null;
 
-  return {
-    directoryProfileBlock: `[About the person you're talking to, from the directory — use it, never contradict it, never invent beyond it]\n${lines.join("\n")}`,
-  };
+  return { directoryProfileBlock, creatorNoteBlock };
 }
 
-/** The final prompt text sent to the model: context block (if any) ahead of
- * the human's actual message, never merged into one opaque string the model
- * can't distinguish provenance within. */
+/** The final prompt text sent to the model: context block(s), if any, ahead
+ * of the human's actual message, never merged into one opaque string the
+ * model can't distinguish provenance within. */
 export function buildTurnPrompt(
   context: TurnContext,
   messageText: string,
 ): string {
-  return context.directoryProfileBlock
-    ? `${context.directoryProfileBlock}\n\n${messageText}`
+  const blocks = [
+    context.directoryProfileBlock,
+    context.creatorNoteBlock,
+  ].filter((block): block is string => block !== null);
+  return blocks.length > 0
+    ? `${blocks.join("\n\n")}\n\n${messageText}`
     : messageText;
 }

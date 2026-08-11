@@ -4,12 +4,30 @@ import { toJid } from "../transport/jid.js";
 import type { Db } from "../db/index.js";
 
 const jid = toJid("919876500099@s.whatsapp.net");
+const orgId = "11111111-1111-1111-1111-111111111111";
+
+function dbWith(
+  org: { creatorContacts: string[] } | undefined,
+  profile: unknown = undefined,
+): Db {
+  return {
+    query: {
+      directoryProfiles: { findFirst: async () => profile },
+      organizations: { findFirst: async () => org },
+    },
+  } as unknown as Db;
+}
 
 describe("assembleContext", () => {
-  it("returns no directory block without touching the DB when organizationId is null (organiser-DM bypass, pre-seed)", async () => {
+  it("returns no blocks without touching the DB when organizationId is null (organiser-DM bypass, pre-seed)", async () => {
     const dbThatMustNotBeQueried = {
       query: {
         directoryProfiles: {
+          findFirst: () => {
+            throw new Error("must not be called when organizationId is null");
+          },
+        },
+        organizations: {
           findFirst: () => {
             throw new Error("must not be called when organizationId is null");
           },
@@ -19,23 +37,66 @@ describe("assembleContext", () => {
 
     const context = await assembleContext(dbThatMustNotBeQueried, null, jid);
     expect(context.directoryProfileBlock).toBeNull();
+    expect(context.creatorNoteBlock).toBeNull();
+  });
+
+  it("returns no creator note when the sender's JID isn't in creatorContacts", async () => {
+    const context = await assembleContext(
+      dbWith({ creatorContacts: [] }),
+      orgId,
+      jid,
+    );
+    expect(context.creatorNoteBlock).toBeNull();
+  });
+
+  it("returns a creator note when the sender's JID is in creatorContacts", async () => {
+    const context = await assembleContext(
+      dbWith({ creatorContacts: [jid] }),
+      orgId,
+      jid,
+    );
+    expect(context.creatorNoteBlock).toContain("Creator");
+  });
+
+  it("returns no creator note when the organization row is missing (pre-seed edge case)", async () => {
+    const context = await assembleContext(dbWith(undefined), orgId, jid);
+    expect(context.creatorNoteBlock).toBeNull();
   });
 });
 
 describe("buildTurnPrompt", () => {
-  it("returns the bare message text when there is no directory block", () => {
-    expect(buildTurnPrompt({ directoryProfileBlock: null }, "hi anya")).toBe(
-      "hi anya",
-    );
+  it("returns the bare message text when there are no context blocks", () => {
+    expect(
+      buildTurnPrompt(
+        { directoryProfileBlock: null, creatorNoteBlock: null },
+        "hi anya",
+      ),
+    ).toBe("hi anya");
   });
 
   it("prepends the directory block ahead of the message text", () => {
     const prompt = buildTurnPrompt(
-      { directoryProfileBlock: "[About the person...]\nName: Priya" },
+      {
+        directoryProfileBlock: "[About the person...]\nName: Priya",
+        creatorNoteBlock: null,
+      },
       "what's my role?",
     );
     expect(prompt).toBe(
       "[About the person...]\nName: Priya\n\nwhat's my role?",
+    );
+  });
+
+  it("includes both blocks, directory first, when both are present", () => {
+    const prompt = buildTurnPrompt(
+      {
+        directoryProfileBlock: "[About the person...]\nName: Priya",
+        creatorNoteBlock: "[Creator note]",
+      },
+      "hi",
+    );
+    expect(prompt).toBe(
+      "[About the person...]\nName: Priya\n\n[Creator note]\n\nhi",
     );
   });
 });

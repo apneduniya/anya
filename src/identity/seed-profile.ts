@@ -18,16 +18,18 @@ export async function seedOrganizationProfile(
   db: Db,
   profile: OrganizationProfile,
 ): Promise<Organization> {
+  const creatorContacts = [...(profile.creatorContacts ?? [])];
   const [org] = await db
     .insert(organizations)
     .values({
       slug: profile.slug,
       name: profile.name,
       timezone: profile.timezone,
+      creatorContacts,
     })
     .onConflictDoUpdate({
       target: organizations.slug,
-      set: { name: profile.name, timezone: profile.timezone },
+      set: { name: profile.name, timezone: profile.timezone, creatorContacts },
     })
     .returning();
   if (!org) throw new Error("organization upsert returned no row");

@@ -35,4 +35,12 @@ export interface OrganizationProfile {
   readonly timezone: string;
   readonly domains: readonly DomainProfile[];
   readonly roleTiers: readonly RoleTierProfile[];
+  /**
+   * Contact JIDs of the person/people who set Anya up for this organization —
+   * presentation-only (agents/product/persona.md's "Creator" concept). Omit
+   * or leave empty if nobody should get the honorific. Never a capability:
+   * it only ever changes how `agent/context.ts` describes the sender to the
+   * model, nothing about what they're permitted to do.
+   */
+  readonly creatorContacts?: readonly string[];
 }

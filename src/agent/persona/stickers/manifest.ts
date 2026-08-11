@@ -27,10 +27,20 @@
  * still worth naming explicitly here rather than treating it as a
  * non-issue.
  *
- * A mood NOT in this manifest is simply not offered to the model — the
- * `send_sticker` tool's schema is built from `STICKER_MOODS` (an enum of
- * exactly these keys), so there is no way to request a mood this file
- * doesn't define (`agent/tools/self-actions.ts`).
+ * A mood NOT in this manifest is simply not offered to the model — not via a
+ * tool call, but via the `[[sticker:mood]]` text-marker convention (ADR
+ * 0012, `agent/sticker-marker.ts`): `STICKER_MOODS` (an enum of exactly
+ * these keys) is what `isStickerMood` validates a marker's mood against, so
+ * there is no way for a marker to name a mood this file doesn't define.
+ *
+ * **Coverage gap, by design, not an oversight**: several emotional
+ * registers `agents/product/persona.md`'s "Modes" section names (e.g.
+ * worried, proud, disappointed, serious) have no exact match here. Don't
+ * add a new sticker asset to fill a gap — every entry above was visually
+ * reviewed before naming, and an unreviewed asset is exactly the risk this
+ * discipline exists to avoid. Those registers are expressed through wording
+ * alone; sticker use stays optional (`buildStickerInstruction`: "not every
+ * reply needs one").
  */
 import { fileURLToPath } from "node:url";
 

@@ -162,6 +162,14 @@ export const contacts = pgTable("contacts", {
  * `timezone` is a declarative record matching the profile config, not the
  * runtime source of truth — `config.chapterTimezone` (env, read at boot) is,
  * so the process can start before any DB read.
+ *
+ * `creatorContacts` is presentation-only data, same discipline as
+ * `directory_profiles`: a list of contact JIDs Anya may address with the
+ * "Creator" honorific in her chat voice (persona.md's "Creator" concept,
+ * standing in for Papa/Mama — the person(s) who set her up for this
+ * organization). Injected into the per-turn context block by
+ * `agent/context.ts`, never a capability grant — addressing someone as
+ * "Creator" changes wording only, never what she's permitted to do.
  */
 export const organizations = pgTable(
   "organizations",
@@ -170,6 +178,10 @@ export const organizations = pgTable(
     slug: text("slug").notNull(),
     name: text("name").notNull(),
     timezone: text("timezone").notNull().default("Asia/Kolkata"),
+    creatorContacts: jsonb("creator_contacts")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     createdAt: now(),
   },
   (t) => [uniqueIndex("organizations_slug_key").on(t.slug)],
