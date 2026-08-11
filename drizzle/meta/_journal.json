@@ -43,6 +43,13 @@
       "when": 1786416158904,
       "tag": "0005_cultured_king_cobra",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1786420905374,
+      "tag": "0006_strange_matthew_murdock",
+      "breakpoints": true
     }
   ]
 }

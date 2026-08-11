@@ -7,9 +7,15 @@
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
 import { createRockyProxy } from "./agent/rocky/index.js";
+import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig } from "./config/index.js";
 import { connect } from "./db/index.js";
-import { getOrganization, syncGroupParticipants } from "./identity/index.js";
+import type { ChapterGroup } from "./identity/groups.js";
+import {
+  getChapterGroups,
+  getOrganization,
+  syncGroupParticipants,
+} from "./identity/index.js";
 import {
   ConfigError,
   createLogger,
@@ -115,6 +121,27 @@ async function main(): Promise<void> {
     log.info({ organization: organization.slug }, "anya: organization loaded");
   }
 
+  // ADR 0013: `chapter_groups` (seeded via an org profile's `groups` list)
+  // replaces a single `WHATSAPP_GROUP_JID` — but the env var still works as
+  // a fallback single group, additive with whatever the profile seeded,
+  // specifically so a fresh deployment can still do initial group-JID
+  // discovery before `pnpm seed:org` has ever run (organization === null,
+  // so there's nothing in `chapter_groups` to read yet).
+  const configuredGroups = new Map<string, ChapterGroup>(
+    organization ? await getChapterGroups(db, organization.id) : [],
+  );
+  if (
+    configuredGroupJid !== null &&
+    !configuredGroups.has(configuredGroupJid)
+  ) {
+    configuredGroups.set(configuredGroupJid, {
+      jid: configuredGroupJid,
+      label: "Main Group (WHATSAPP_GROUP_JID)",
+      domainId: null,
+      audienceTiers: [],
+    });
+  }
+
   // ADR 0007: file-based session storage. The `AuthStoreConfig` union exists
   // so switching to the Postgres-backed variant later is a one-line change
   // here plus one function in transport/zaileys/client.ts — never a rewrite.
@@ -130,6 +157,11 @@ async function main(): Promise<void> {
     { log },
   );
 
+  const { rules: groupTriggerRules, volumeTracker } = buildGroupTriggerSetup(
+    config,
+    { clock: systemClock, log },
+  );
+
   const messageHandlerDeps = {
     db,
     clock: systemClock,
@@ -138,7 +170,7 @@ async function main(): Promise<void> {
     transport,
     sourceVendor: TRANSPORT_VENDOR,
     organization,
-    configuredGroupJid,
+    configuredGroups,
     configuredOrganiserDmJid,
     notion: { token: config.notion.token },
     mainModel: config.model.main,
@@ -146,6 +178,8 @@ async function main(): Promise<void> {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
     },
+    groupTriggerRules,
+    volumeTracker,
     dryRun: config.safety.dryRun,
   };
 
@@ -155,16 +189,28 @@ async function main(): Promise<void> {
 
   await transport.start(); // after the listener is attached — no message dropped between construction and first `connected`
 
-  if (configuredGroupJid !== null) {
+  if (configuredGroups.size > 0) {
+    // Every configured group, not just one — each group's own admin flags
+    // matter (ADR 0013 multi-group support). `toJid` re-validates each JID
+    // read back from `chapter_groups`: DB data is external input too.
     const runGroupSync = (): void => {
-      void syncGroupParticipants(
-        transport,
-        db,
-        systemClock,
-        configuredGroupJid,
-      ).catch((err: unknown) => {
-        log.error({ err }, "group participant sync failed");
-      });
+      for (const jid of configuredGroups.keys()) {
+        try {
+          void syncGroupParticipants(
+            transport,
+            db,
+            systemClock,
+            toJid(jid),
+          ).catch((err: unknown) => {
+            log.error({ err, groupJid: jid }, "group participant sync failed");
+          });
+        } catch (err: unknown) {
+          log.error(
+            { err, groupJid: jid },
+            "group JID from chapter_groups failed validation",
+          );
+        }
+      }
     };
     runGroupSync();
     const syncTimer = setInterval(runGroupSync, GROUP_SYNC_INTERVAL_MS);

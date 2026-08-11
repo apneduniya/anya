@@ -12,6 +12,7 @@
  * owned them, this is not a second copy of any of them.
  */
 import { readFile } from "node:fs/promises";
+import type { ChapterGroup } from "../identity/groups.js";
 import type { Organization } from "../identity/organization.js";
 import { isTriggered, resolveAccess } from "../identity/index.js";
 import type { Db } from "../db/index.js";
@@ -23,7 +24,9 @@ import {
   type Jid,
   type WhatsAppTransport,
 } from "../transport/index.js";
+import type { MessageVolumeTracker } from "./message-volume.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
+import { evaluateTriggers, type TriggerRule } from "./triggers.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
 import type { NotionMcpConfig } from "../tools/notion/index.js";
 
@@ -43,11 +46,25 @@ export interface MessageHandlerDeps {
    * testing environment (`scripts/mock-whatsapp.ts`). */
   readonly sourceVendor: string;
   readonly organization: Organization | null;
-  readonly configuredGroupJid: Jid | null;
+  /** Every group Anya listens in for this organization, keyed by JID —
+   * loaded once at boot (`identity/groups.ts`). An empty map means no
+   * `chapter_groups` rows exist yet, same "discovery mode" meaning
+   * `configuredGroupJid: null` used to carry. */
+  readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
   readonly notion: NotionMcpConfig;
   readonly mainModel: string;
   readonly confirmationClassifier: RunTurnDeps["confirmationClassifier"];
+  /**
+   * ADR 0013's trigger-rule pipeline (`agent/triggers.ts`) — only ever
+   * consulted for a *group* message (`identity/trigger.ts`'s bare
+   * `isTriggered` remains the only rule for the organiser DM, unchanged).
+   * `[mentionOrCommandRule]` reproduces exactly today's behaviour; a
+   * deployment opts into more (name-keyword, the relevance classifier) by
+   * composing a longer list at the composition root, never here.
+   */
+  readonly groupTriggerRules: readonly TriggerRule[];
+  readonly volumeTracker: MessageVolumeTracker;
   readonly dryRun: boolean;
 }
 
@@ -72,37 +89,73 @@ export function handleIncomingMessage(
     );
   });
 
-  if (deps.configuredGroupJid === null) {
+  if (deps.configuredGroups.size === 0) {
     deps.log.warn(
       { chatId: message.chatId, isGroup: message.isGroup },
-      "discovery mode: no WHATSAPP_GROUP_JID set — set this env var to the chatId above, then restart",
+      "discovery mode: no chapter_groups seeded — seed a profile with at least one group (see identity/organization-profile.ts), then restart",
     );
     return;
   }
 
   // docs/architecture.md §5 steps 2-3: the trigger gate, then access
-  // resolution. Anya only ever reacts within the configured group or the
+  // resolution. Anya only ever reacts within a configured group or the
   // pre-configured organiser DM — anything else gets silence, matching an
   // unrecognised sender's empty capability set (identity/access.ts),
   // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
-  const isFromConfiguredGroup =
-    message.isGroup && message.chatId === deps.configuredGroupJid;
+  const group = message.isGroup
+    ? (deps.configuredGroups.get(message.chatId) ?? null)
+    : null;
+  const isFromConfiguredGroup = group !== null;
   const isFromOrganiserDm =
     !message.isGroup &&
     deps.configuredOrganiserDmJid !== null &&
     message.chatId === deps.configuredOrganiserDmJid;
 
   if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
-  if (!isTriggered(message)) return;
 
   void (async () => {
-    // No domainId here: nothing yet tags a message to a domain, so only
-    // org-wide grants (and the organiser-DM bypass) can ever apply at this
-    // phase — see identity/capabilities.ts's doc comment on domain scoping.
+    // The organiser DM has no "tag her explicitly" convention to begin with
+    // — it keeps the original bare trigger, never the rule pipeline. A
+    // group message runs the full pipeline (ADR 0013), whose first rule
+    // (`mentionOrCommandRule`) always wins outright at zero cost, same as
+    // today, before any later, more expensive rule gets a turn.
+    let triggered: boolean;
+    if (isFromConfiguredGroup) {
+      const recentMessageCount = deps.volumeTracker.recordAndCount(
+        deps.clock,
+        message.chatId,
+      );
+      const verdict = await evaluateTriggers(deps.groupTriggerRules, {
+        message,
+        recentMessageCount,
+      });
+      if (verdict.triggered) {
+        deps.log.debug(
+          {
+            chatId: message.chatId,
+            rule: verdict.rule,
+            detail: verdict.detail,
+          },
+          "agent: triggered",
+        );
+      }
+      triggered = verdict.triggered;
+    } else {
+      triggered = isTriggered(message);
+    }
+    if (!triggered) return;
+
+    // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
+    // org-wide group; a domain-tagged group (e.g. "Web3") scopes this one
+    // action to that domain in addition to org-wide grants — never instead
+    // of them (identity/capabilities.ts's resolveCapabilities). Spread, not
+    // `domainId: group?.domainId ?? undefined` — exactOptionalPropertyTypes
+    // treats an explicit `undefined` differently from an absent key.
     const capabilities = await resolveAccess(deps.db, {
       isFromOrganiserDm,
       organization: deps.organization,
       contactJid: message.senderJid,
+      ...(group?.domainId ? { domainId: group.domainId } : {}),
     });
 
     // Nothing for the model to respond to — checking text alone here would
@@ -128,6 +181,7 @@ export function handleIncomingMessage(
         text: message.text,
         image: message.image,
         capabilities,
+        group,
       },
     );
 

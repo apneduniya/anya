@@ -210,6 +210,52 @@ export const domains = pgTable(
 );
 
 /**
+ * One row per WhatsApp group Anya is present in — replaces a single
+ * `WHATSAPP_GROUP_JID` env var with organization data (same reasoning as
+ * `domains`/`roleTiers`: a different chapter has a completely different
+ * group list, added by seeding a profile, never a code change).
+ *
+ * `domainId` null means org-wide (the main/leadership group, the general
+ * "GDG members" group); non-null scopes it to one domain (a "Web3" group).
+ * Threaded into `identity/access.ts`'s `resolveAccess` the same way a
+ * domain-scoped action already is — a message from a domain-tagged group
+ * resolves that domain's grants *in addition to* org-wide ones, never
+ * instead of them, matching `resolveCapabilities`'s existing rule that an
+ * org-wide grant (a top lead) is never narrowed by which group they're
+ * posting from.
+ *
+ * `audienceTiers` is presentation-only, same discipline as
+ * `organizations.creatorContacts`: which tiers a group's members are
+ * *expected* to hold (e.g. `["top_lead","domain_lead","core"]` for a
+ * leadership group), injected into context so Anya can calibrate tone —
+ * never an access check. WhatsApp group membership is the real access
+ * control; a person's actual capabilities always come from their own
+ * `role_grants`, regardless of what this column says.
+ */
+export const chapterGroups = pgTable(
+  "chapter_groups",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    jid: text("jid").notNull(),
+    label: text("label").notNull(),
+    domainId: uuid("domain_id").references(() => domains.id, {
+      onDelete: "set null",
+    }),
+    audienceTiers: jsonb("audience_tiers")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    createdAt: now(),
+  },
+  (t) => [
+    uniqueIndex("chapter_groups_org_jid_key").on(t.organizationId, t.jid),
+  ],
+);
+
+/**
  * Fully custom per organization (ADR 0008 — the user's explicit choice over a
  * fixed shared hierarchy). `capabilities` is keyed by the fixed catalog in
  * `src/identity/capabilities.ts`'s `CapabilityKey` — the *keys* Anya can

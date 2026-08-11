@@ -58,6 +58,38 @@ const schema = z.object({
     maxProactivePerDay: z.coerce.number().int().positive().default(3),
   }),
 
+  /**
+   * ADR 0013's extensible trigger-rule pipeline (`agent/triggers.ts`): what,
+   * besides an explicit @mention or command, makes Anya respond in a group.
+   * The classifier-backed rule is off by default — this changes standing
+   * behaviour (every un-mentioned group message now costs a classifier
+   * call) and existing deployments should opt in deliberately, not inherit
+   * it silently on upgrade.
+   */
+  relevance: z.object({
+    /** The cheap-model relevance-classifier rule. */
+    enabled: bool.default(false),
+    /** 0-100. Lower means more messages soft-trigger a turn. */
+    threshold: z.coerce.number().int().min(0).max(100).default(70),
+    /** Minutes a chat stays on cooldown after the classifier rule fires,
+     * before it can fire again — the anti-spam backstop for a fast-moving
+     * chat where several messages in a row might each score above
+     * threshold alone. */
+    cooldownMinutes: z.coerce.number().positive().default(5),
+    /** Above this many messages in `volumeWindowMinutes` for one chat, the
+     * classifier rule is skipped entirely, not just cooled down — the cost
+     * control the user asked for directly: a genuinely busy conversation
+     * should not run a paid classifier call on every single message just
+     * because each one might individually clear the relevance threshold. */
+    volumeThreshold: z.coerce.number().int().positive().default(30),
+    volumeWindowMinutes: z.coerce.number().positive().default(60),
+    /** The free, deterministic name-keyword rule (does the text say "anya"
+     * at all, no @mention entity required) — no classifier call, so it's
+     * not subject to the volume cap above. On by default: negligible cost,
+     * closely matches "explicitly tag her" in spirit. */
+    nameKeywordEnabled: bool.default(true),
+  }),
+
   whatsapp: z
     .object({
       sessionDir: z.string().default(".wa-session"),
@@ -174,6 +206,14 @@ function read(env: NodeJS.ProcessEnv) {
       dryRun: env.ANYA_DRY_RUN,
       shadowMode: env.ANYA_SHADOW_MODE,
       maxProactivePerDay: env.ANYA_MAX_PROACTIVE_PER_DAY,
+    },
+    relevance: {
+      enabled: env.ANYA_RELEVANCE_ENABLED,
+      threshold: env.ANYA_RELEVANCE_THRESHOLD,
+      cooldownMinutes: env.ANYA_RELEVANCE_COOLDOWN_MINUTES,
+      volumeThreshold: env.ANYA_RELEVANCE_VOLUME_THRESHOLD,
+      volumeWindowMinutes: env.ANYA_RELEVANCE_VOLUME_WINDOW_MINUTES,
+      nameKeywordEnabled: env.ANYA_NAME_KEYWORD_TRIGGER_ENABLED,
     },
     whatsapp: {
       sessionDir: env.WHATSAPP_SESSION_DIR,

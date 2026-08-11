@@ -57,6 +57,7 @@ function turnInput(
     text: "hello anya",
     image: null,
     capabilities: new Set(),
+    group: null,
   };
 }
 

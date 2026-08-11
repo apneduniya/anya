@@ -62,13 +62,53 @@ describe("assembleContext", () => {
     const context = await assembleContext(dbWith(undefined), orgId, jid);
     expect(context.creatorNoteBlock).toBeNull();
   });
+
+  it("returns no group context block when no group is given", async () => {
+    const context = await assembleContext(
+      dbWith({ creatorContacts: [] }),
+      orgId,
+      jid,
+    );
+    expect(context.groupContextBlock).toBeNull();
+  });
+
+  it("returns a group context block naming the group's label and audience, tone-only", async () => {
+    const context = await assembleContext(
+      dbWith({ creatorContacts: [] }),
+      orgId,
+      jid,
+      {
+        jid: "120363000000000000@g.us",
+        label: "Web3",
+        domainId: "some-domain-id",
+        audienceTiers: ["domain_lead", "core"],
+      },
+    );
+    expect(context.groupContextBlock).toContain("Web3");
+    expect(context.groupContextBlock).toContain("domain_lead, core");
+    expect(context.groupContextBlock).toContain("tone context only");
+  });
+
+  it("still returns a group context block when organizationId is null (organiser-DM bypass)", async () => {
+    const context = await assembleContext(
+      { query: {} } as unknown as Db,
+      null,
+      jid,
+      { jid: "x@g.us", label: "Main", domainId: null, audienceTiers: [] },
+    );
+    expect(context.groupContextBlock).toContain("Main");
+  });
 });
 
 describe("buildTurnPrompt", () => {
   it("returns the bare message text when there are no context blocks", () => {
     expect(
       buildTurnPrompt(
-        { directoryProfileBlock: null, creatorNoteBlock: null },
+        {
+          directoryProfileBlock: null,
+          creatorNoteBlock: null,
+          groupContextBlock: null,
+        },
         "hi anya",
       ),
     ).toBe("hi anya");
@@ -79,6 +119,7 @@ describe("buildTurnPrompt", () => {
       {
         directoryProfileBlock: "[About the person...]\nName: Priya",
         creatorNoteBlock: null,
+        groupContextBlock: null,
       },
       "what's my role?",
     );
@@ -87,16 +128,17 @@ describe("buildTurnPrompt", () => {
     );
   });
 
-  it("includes both blocks, directory first, when both are present", () => {
+  it("includes every present block, in order: directory, creator, group", () => {
     const prompt = buildTurnPrompt(
       {
         directoryProfileBlock: "[About the person...]\nName: Priya",
         creatorNoteBlock: "[Creator note]",
+        groupContextBlock: "[Group note]",
       },
       "hi",
     );
     expect(prompt).toBe(
-      "[About the person...]\nName: Priya\n\n[Creator note]\n\nhi",
+      "[About the person...]\nName: Priya\n\n[Creator note]\n\n[Group note]\n\nhi",
     );
   });
 });

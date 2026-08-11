@@ -29,6 +29,22 @@ export interface RoleTierProfile {
   readonly capabilities: Partial<Record<CapabilityKey, boolean>>;
 }
 
+export interface GroupProfile {
+  readonly jid: string;
+  readonly label: string;
+  /** One of `domains[].slug` above, or omitted for an org-wide group (a
+   * leadership group spanning every domain, or the general members group). */
+  readonly domainSlug?: string;
+  /**
+   * Which tiers this group's members are *expected* to hold — presentation
+   * only (tone calibration in `agent/context.ts`), never an access check.
+   * e.g. `["top_lead", "domain_lead", "core"]` for a leadership group,
+   * `["member"]` for the general chapter-wide group. Omit if there's no
+   * particular audience to name.
+   */
+  readonly audienceTiers?: readonly string[];
+}
+
 export interface OrganizationProfile {
   readonly slug: string;
   readonly name: string;
@@ -43,4 +59,10 @@ export interface OrganizationProfile {
    * model, nothing about what they're permitted to do.
    */
   readonly creatorContacts?: readonly string[];
+  /**
+   * Every WhatsApp group Anya listens in for this organization — replaces a
+   * single `WHATSAPP_GROUP_JID` env var. A message from a group not listed
+   * here is not addressed to Anya at all, same as today's single-group gate.
+   */
+  readonly groups?: readonly GroupProfile[];
 }

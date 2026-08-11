@@ -39,6 +39,10 @@ import type { MockContact, MockGroup } from "./index.js";
  * silently drift apart. */
 const PRIYA_JID = toJid("919999000010@s.whatsapp.net");
 
+/** Declared once, ahead of `MOCK_ORGANIZATION_PROFILE`, so `groups` below and
+ * `mockGroup()` further down can never silently drift apart either. */
+const MOCK_GROUP_JID = toJid("999900000001@g.us");
+
 export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
   slug: "anya-mock",
   name: "Anya Mock Testing Environment",
@@ -46,6 +50,11 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
   // Priya (top_lead) doubles as the "Creator" fixture — see the table above
   // and agents/product/persona.md's "Creator" concept.
   creatorContacts: [PRIYA_JID],
+  // Org-wide (no domainSlug) — exercises ADR 0013's multi-group config path
+  // end to end via `pnpm mock:whatsapp` even with just the one group; the
+  // domain-scoped-group case is covered directly in
+  // `handle-message.live.test.ts`'s "multi-group domain threading" test.
+  groups: [{ jid: MOCK_GROUP_JID, label: "GDG Example Chapter (mock)" }],
   domains: [
     { slug: "web3", name: "Web3", category: "tech" },
     { slug: "design", name: "Design", category: "non-tech" },
@@ -109,8 +118,6 @@ interface MockPerson {
     readonly domainSlug: string | null;
   } | null;
 }
-
-const MOCK_GROUP_JID = toJid("999900000001@g.us");
 
 const MOCK_PEOPLE: readonly MockPerson[] = [
   {

@@ -82,5 +82,9 @@ describe("seedMockEnvironment", () => {
     const group = mockGroup();
     expect(group.participants).toHaveLength(6);
     expect(group.participants.filter((p) => p.isAdmin)).toHaveLength(1);
-  });
+    // Two full seedMockEnvironment passes, each dozens of sequential DB
+    // round trips (org/domains/tiers/group/6 people × contact+profile+grant)
+    // — the default 5000ms is too tight against a network-hop DB (Neon),
+    // same reasoning as handle-message.live.test.ts's flush() delay.
+  }, 20_000);
 });

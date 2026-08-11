@@ -9,8 +9,14 @@
  * workflow, not a one-shot script (matches `scripts/seed-organization.ts`'s
  * own documented behaviour, unchanged by this extraction).
  */
+import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/index.js";
-import { domains, organizations, roleTiers } from "../db/schema.js";
+import {
+  chapterGroups,
+  domains,
+  organizations,
+  roleTiers,
+} from "../db/schema.js";
 import type { OrganizationProfile } from "./organization-profile.js";
 import type { Organization } from "./organization.js";
 
@@ -61,6 +67,39 @@ export async function seedOrganizationProfile(
       .onConflictDoUpdate({
         target: [roleTiers.organizationId, roleTiers.slug],
         set: { name: tier.name, capabilities: tier.capabilities },
+      });
+  }
+
+  for (const group of profile.groups ?? []) {
+    let domainId: string | null = null;
+    if (group.domainSlug) {
+      const domainRow = await db.query.domains.findFirst({
+        where: and(
+          eq(domains.organizationId, org.id),
+          eq(domains.slug, group.domainSlug),
+        ),
+      });
+      if (!domainRow) {
+        throw new Error(
+          `group "${group.label}" references unknown domain slug "${group.domainSlug}" — add it to profile.domains first`,
+        );
+      }
+      domainId = domainRow.id;
+    }
+
+    const audienceTiers = [...(group.audienceTiers ?? [])];
+    await db
+      .insert(chapterGroups)
+      .values({
+        organizationId: org.id,
+        jid: group.jid,
+        label: group.label,
+        domainId,
+        audienceTiers,
+      })
+      .onConflictDoUpdate({
+        target: [chapterGroups.organizationId, chapterGroups.jid],
+        set: { label: group.label, domainId, audienceTiers },
       });
   }
 

@@ -10,7 +10,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RockyEvent } from "@rocky-proxy/sdk";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import { contacts, organizations } from "../db/schema.js";
+import {
+  contacts,
+  domains,
+  organizations,
+  roleGrants,
+  roleTiers,
+} from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { createFakeTransport } from "../transport/fake/index.js";
 import { toJid } from "../transport/jid.js";
@@ -20,6 +26,8 @@ import {
   handleIncomingMessage,
   type MessageHandlerDeps,
 } from "./handle-message.js";
+import { createMessageVolumeTracker } from "./message-volume.js";
+import { mentionOrCommandRule } from "./triggers.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -29,6 +37,13 @@ const groupJid = toJid("120363000000000000@g.us");
 const outsideGroupJid = toJid("120363999999999999@g.us");
 const senderJid = toJid("919876500051@s.whatsapp.net");
 const log = createLogger({ level: "silent", pretty: false });
+
+const testGroup = {
+  jid: groupJid,
+  label: "Test Group",
+  domainId: null,
+  audienceTiers: [],
+};
 
 function baseDeps(
   transport: ReturnType<typeof createFakeTransport>,
@@ -49,7 +64,7 @@ function baseDeps(
       timezone: "UTC",
       creatorContacts: [],
     },
-    configuredGroupJid: groupJid,
+    configuredGroups: new Map([[groupJid, testGroup]]),
     configuredOrganiserDmJid: null,
     notion: { token: "" },
     mainModel: "claude-sonnet-5",
@@ -57,6 +72,12 @@ function baseDeps(
       apiKey: "unused",
       model: "claude-haiku-4-5-20251001",
     },
+    // Reproduces exactly today's behaviour — no extra rule beyond the hard
+    // trigger, so the "untriggered message is ignored" test doesn't
+    // depend on a real Anthropic call. A fresh tracker per call is fine:
+    // nothing here asserts on volume across multiple `baseDeps()` calls.
+    groupTriggerRules: [mentionOrCommandRule],
+    volumeTracker: createMessageVolumeTracker(60 * 60_000),
     dryRun: false,
     ...overrides,
   };
@@ -82,8 +103,12 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
 
 async function flush(): Promise<void> {
   // handleIncomingMessage is fire-and-forget (void async IIFE) — give its
-  // microtasks a turn before asserting.
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // async chain (several sequential/parallel DB round trips: record, resolve
+  // access, check confirmation, assemble context) time to finish before
+  // asserting. 20ms was fine against a fast local Postgres but proved too
+  // short against a real network-hop DB (Neon) — measured flaky here,
+  // not a hypothetical margin (2026-08-11).
+  await new Promise((resolve) => setTimeout(resolve, 2500));
 }
 
 beforeAll(async () => {
@@ -174,13 +199,13 @@ describe("handleIncomingMessage", () => {
     expect(transport.sentMessages).toEqual([]);
   });
 
-  it("discovery mode (no configured group JID) never reaches the session factory", async () => {
+  it("discovery mode (no chapter_groups configured) never reaches the session factory", async () => {
     const transport = createFakeTransport();
     await transport.start();
     const { factory, recorder } = createFakeRockySession({ events: [] });
 
     handleIncomingMessage(
-      baseDeps(transport, factory, { configuredGroupJid: null }),
+      baseDeps(transport, factory, { configuredGroups: new Map() }),
       groupMessage(),
     );
     await flush();
@@ -269,5 +294,175 @@ describe("handleIncomingMessage", () => {
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya sees a picture!");
+  });
+
+  describe("trigger-rule pipeline (ADR 0013)", () => {
+    it("runs a turn for an untagged group message when an extra rule triggers", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const events: RockyEvent[] = [
+        { type: "text_delta", text: "Anya jumps in uninvited." },
+        { type: "result", subtype: "success", isError: false },
+      ];
+      const { factory } = createFakeRockySession({ events });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          groupTriggerRules: [
+            mentionOrCommandRule,
+            async () => ({ triggered: true, rule: "stub" }),
+          ],
+        }),
+        groupMessage({ isMentioned: false, isCommand: false }),
+      );
+      await flush();
+
+      expect(transport.sentMessages).toHaveLength(1);
+      expect(transport.sentMessages[0]?.text).toBe("Anya jumps in uninvited.");
+    });
+
+    it("stays silent when no rule in the pipeline triggers", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory } = createFakeRockySession({ events: [] });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          groupTriggerRules: [mentionOrCommandRule, async () => null],
+        }),
+        groupMessage({ isMentioned: false, isCommand: false }),
+      );
+      await flush();
+
+      expect(transport.sentMessages).toEqual([]);
+    });
+
+    it("never runs the group rule pipeline for the organiser DM", async () => {
+      const dmJid = toJid("919876500099@s.whatsapp.net");
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory } = createFakeRockySession({ events: [] });
+      let ruleCalled = false;
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          configuredOrganiserDmJid: dmJid,
+          groupTriggerRules: [
+            mentionOrCommandRule,
+            async () => {
+              ruleCalled = true;
+              return { triggered: true, rule: "stub" };
+            },
+          ],
+        }),
+        groupMessage({
+          chatId: dmJid,
+          isGroup: false,
+          isMentioned: false,
+          isCommand: false,
+        }),
+      );
+      await flush();
+
+      expect(ruleCalled).toBe(false);
+      expect(transport.sentMessages).toEqual([]);
+    });
+  });
+
+  describe("multi-group domain threading", () => {
+    it("honours a domain-scoped grant from a group tagged with that domain, and denies it from an org-wide group", async () => {
+      // Several sequential inserts plus two full handleIncomingMessage
+      // cycles against a real DB — the default 5000ms proved too tight
+      // against a network-hop DB (Neon), same reasoning as flush()'s delay.
+      const web3Jid = toJid("919876500061@s.whatsapp.net");
+      await handle.db
+        .insert(contacts)
+        .values({ jid: web3Jid })
+        .onConflictDoNothing({ target: contacts.jid });
+
+      const [web3Domain] = await handle.db
+        .insert(domains)
+        .values({ organizationId, slug: "web3", name: "Web3" })
+        .returning();
+      if (!web3Domain) throw new Error("expected an inserted domain");
+
+      const [domainLeadTier] = await handle.db
+        .insert(roleTiers)
+        .values({
+          organizationId,
+          slug: "domain_lead",
+          name: "Domain Lead",
+          capabilities: { notion_write: true },
+        })
+        .returning();
+      if (!domainLeadTier) throw new Error("expected an inserted role tier");
+
+      await handle.db.insert(roleGrants).values({
+        organizationId,
+        contactJid: web3Jid,
+        domainId: web3Domain.id,
+        roleTierId: domainLeadTier.id,
+        source: "manual",
+      });
+
+      const web3Group = {
+        jid: toJid("120363111111111111@g.us"),
+        label: "Web3",
+        domainId: web3Domain.id,
+        audienceTiers: ["domain_lead"],
+      };
+      const permissionRequest = [
+        {
+          id: "req-1" as const,
+          kind: "tool" as const,
+          toolName: "mcp__notion__API-retrieve-a-page",
+          input: {},
+        },
+      ];
+
+      // From the Web3 group: the domain-scoped grant applies — allowed.
+      {
+        const transport = createFakeTransport();
+        await transport.start();
+        const { factory, recorder } = createFakeRockySession(
+          { events: [{ type: "result", subtype: "success", isError: false }] },
+          permissionRequest,
+        );
+        handleIncomingMessage(
+          baseDeps(transport, factory, {
+            configuredGroups: new Map([[web3Group.jid, web3Group]]),
+            // A non-empty token so resolveSessionTools actually includes the
+            // Notion server — baseDeps' default `{ token: "" }` means "no
+            // Notion server at all" (tools/notion/index.ts), which would
+            // make every scenario deny regardless of capabilities.
+            notion: { token: "fake-token-for-test" },
+          }),
+          groupMessage({ chatId: web3Group.jid, senderJid: web3Jid }),
+        );
+        await flush();
+        expect(recorder.permissionExchanges[0]?.decision.behavior).toBe(
+          "allow",
+        );
+      }
+
+      // From the plain (org-wide) test group: the Web3-scoped grant does
+      // not apply — denied, same as having no grant at all.
+      {
+        const transport = createFakeTransport();
+        await transport.start();
+        const { factory, recorder } = createFakeRockySession(
+          { events: [{ type: "result", subtype: "success", isError: false }] },
+          permissionRequest,
+        );
+        handleIncomingMessage(
+          baseDeps(transport, factory, {
+            notion: { token: "fake-token-for-test" },
+          }),
+          groupMessage({ senderJid: web3Jid }),
+        );
+        await flush();
+        expect(recorder.permissionExchanges[0]?.decision.behavior).toBe("deny");
+      }
+    }, 20_000);
   });
 });

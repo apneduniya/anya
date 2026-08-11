@@ -15,6 +15,7 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { directoryProfiles, organizations } from "../db/schema.js";
+import type { ChapterGroup } from "../identity/groups.js";
 import type { Jid } from "../transport/types.js";
 
 export interface TurnContext {
@@ -28,6 +29,12 @@ export interface TurnContext {
    * ever tells the model it may use the "Creator" honorific for this
    * person (agents/product/persona.md). */
   readonly creatorNoteBlock: string | null;
+  /** Non-null only when this turn came from a configured group
+   * (`identity/groups.ts`) — presentation-only tone context (which domain,
+   * which tiers this group's audience is expected to hold), never an access
+   * check; capabilities are still resolved from the sender's own
+   * `role_grants` regardless of what this says. */
+  readonly groupContextBlock: string | null;
 }
 
 /**
@@ -42,9 +49,14 @@ export async function assembleContext(
   db: Db,
   organizationId: string | null,
   senderJid: Jid,
+  group: ChapterGroup | null = null,
 ): Promise<TurnContext> {
   if (organizationId === null) {
-    return { directoryProfileBlock: null, creatorNoteBlock: null };
+    return {
+      directoryProfileBlock: null,
+      creatorNoteBlock: null,
+      groupContextBlock: buildGroupContextBlock(group),
+    };
   }
 
   const [profile, org] = await Promise.all([
@@ -75,7 +87,21 @@ export async function assembleContext(
     ? `[This person is one of Anya's creators — you may address them as "Creator" if it fits naturally, never mechanically]`
     : null;
 
-  return { directoryProfileBlock, creatorNoteBlock };
+  return {
+    directoryProfileBlock,
+    creatorNoteBlock,
+    groupContextBlock: buildGroupContextBlock(group),
+  };
+}
+
+/** Tone-only context, never an access check — see `TurnContext.groupContextBlock`. */
+function buildGroupContextBlock(group: ChapterGroup | null): string | null {
+  if (!group) return null;
+  const audience =
+    group.audienceTiers.length > 0
+      ? ` Expected audience here: ${group.audienceTiers.join(", ")}.`
+      : "";
+  return `[You're replying in the "${group.label}" group.${audience} This is tone context only — never restrict or expand what you'll actually do based on it; that's decided by the sender's own permissions.]`;
 }
 
 /** The final prompt text sent to the model: context block(s), if any, ahead
@@ -88,6 +114,7 @@ export function buildTurnPrompt(
   const blocks = [
     context.directoryProfileBlock,
     context.creatorNoteBlock,
+    context.groupContextBlock,
   ].filter((block): block is string => block !== null);
   return blocks.length > 0
     ? `${blocks.join("\n\n")}\n\n${messageText}`

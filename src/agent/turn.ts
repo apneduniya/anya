@@ -144,6 +144,7 @@ export async function runTurn(
     deps.db,
     deps.organizationId,
     input.senderJid,
+    input.group,
   );
   const prompt = buildTurnPrompt(context, input.text ?? "");
   const sendInput = await buildSendInput(prompt, input.image);

@@ -43,9 +43,10 @@ import {
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
 import { createRockyProxy } from "../src/agent/rocky/index.js";
+import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
-import { getOrganization } from "../src/identity/index.js";
+import { getChapterGroups, getOrganization } from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import {
@@ -101,6 +102,12 @@ async function main(): Promise<void> {
   const organiserDm = people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one mock person");
 
+  const configuredGroups = await getChapterGroups(db, organization.id);
+  const { rules: groupTriggerRules, volumeTracker } = buildGroupTriggerSetup(
+    config,
+    { clock: systemClock, log },
+  );
+
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
     clock: systemClock,
@@ -109,7 +116,7 @@ async function main(): Promise<void> {
     transport,
     sourceVendor: SOURCE_VENDOR,
     organization,
-    configuredGroupJid: group.jid,
+    configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
     notion: { token: config.notion.token },
     mainModel: config.model.main,
@@ -117,6 +124,8 @@ async function main(): Promise<void> {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
     },
+    groupTriggerRules,
+    volumeTracker,
     dryRun: config.safety.dryRun,
   };
   transport.onMessage((message) => {
@@ -145,6 +154,21 @@ async function main(): Promise<void> {
         "or not it was confirmed — see docs/decisions/0011-agent-runtime-and-notion-mcp.md §5.5.\n",
     );
   }
+  process.stdout.write(
+    `NOTE: trigger rules in this session — ${groupTriggerRules.length} rule(s): ` +
+      "mention/command (always), " +
+      `${
+        config.relevance.nameKeywordEnabled
+          ? "name-keyword (on), "
+          : "name-keyword (off), "
+      }` +
+      `relevance classifier (${
+        config.relevance.enabled
+          ? "on"
+          : "off — set ANYA_RELEVANCE_ENABLED=true to try it, needs a real ANTHROPIC_API_KEY"
+      }). ` +
+      "See ADR 0013.\n",
+  );
 
   printCast(people, group, organiserDm.pushName);
 
