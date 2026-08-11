@@ -51,7 +51,13 @@ export async function seedOrganizationProfile(
       })
       .onConflictDoUpdate({
         target: [domains.organizationId, domains.slug],
-        set: { name: domain.name, category: domain.category },
+        // `?? null`, not the bare optional. Drizzle's `mapUpdateSet` strips
+        // `undefined` keys from the SET clause, so an omitted `category`
+        // wasn't "clear it" — it was "leave whatever is already there". A
+        // declarative profile is supposed to converge: deleting `category`
+        // from the file and re-seeding silently left the old value in the
+        // database forever, with no way to clear it short of hand-editing.
+        set: { name: domain.name, category: domain.category ?? null },
       });
   }
 

@@ -4,6 +4,7 @@
  * makes finding it without being told a slug work in the common case.
  */
 import { eq } from "drizzle-orm";
+import { z } from "zod";
 import type { Db } from "../db/index.js";
 import { organizations } from "../db/schema.js";
 import { ConfigError } from "../lib/errors.js";
@@ -14,6 +15,44 @@ export interface Organization {
   readonly name: string;
   readonly timezone: string;
   readonly creatorContacts: readonly string[];
+}
+
+/**
+ * `jsonb().$type<string[]>()` is a compile-time assertion only — drizzle
+ * hands back whatever the column actually holds. This function is where that
+ * assertion got laundered into the app-level `Organization` interface, so a
+ * malformed `creator_contacts` (hand-edited, restored from an older shape,
+ * written by a future migration) surfaced far away and unhelpfully: the one
+ * consumer does `creatorContacts.includes(senderJid)`, which throws a
+ * TypeError mid-turn on an object, and — worse — silently *substring*-matches
+ * on a bare string, which could hand the "Creator" honorific to the wrong
+ * person. Parsing here keeps the failure at the boundary and readable, the
+ * same discipline this repo applies to every other external input; a database
+ * row is external input too.
+ */
+const creatorContactsSchema = z.array(z.string());
+
+function toOrganization(row: {
+  id: string;
+  slug: string;
+  name: string;
+  timezone: string;
+  creatorContacts: unknown;
+}): Organization {
+  const parsed = creatorContactsSchema.safeParse(row.creatorContacts);
+  if (!parsed.success) {
+    throw new ConfigError(
+      `organization "${row.slug}" has a malformed creator_contacts column — expected an array of contact JIDs`,
+      { organizationSlug: row.slug },
+    );
+  }
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    timezone: row.timezone,
+    creatorContacts: parsed.data,
+  };
 }
 
 /**
@@ -38,7 +77,7 @@ export async function getOrganization(
         },
       );
     }
-    return org;
+    return toOrganization(org);
   }
 
   const all = await db.query.organizations.findMany();
@@ -49,5 +88,6 @@ export async function getOrganization(
       { count: all.length },
     );
   }
-  return all[0] ?? null;
+  const only = all[0];
+  return only ? toOrganization(only) : null;
 }

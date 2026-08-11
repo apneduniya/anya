@@ -92,3 +92,112 @@ describe("loadConfig", () => {
     ).toBeUndefined();
   });
 });
+
+/**
+ * `KEY=` in a `.env` file loads as `""`, not `undefined`, and `prune()` only
+ * strips `undefined` — so a blanked line sailed past zod's `.default()` and
+ * became the empty string, or `0` for a coerced number.
+ *
+ * The worst instance was `ANYA_RELEVANCE_THRESHOLD=`, which yielded `0` while
+ * the gate that reads it asks `score >= threshold` — always true. Blanking
+ * the line, the ordinary way to unset a variable, silently turned the
+ * relevance filter into "reply to everything". `.env.example` ships every one
+ * of these keys with a value, so blanking is the natural way to back one out.
+ */
+describe("a blanked variable means 'use the default', never a degenerate value", () => {
+  it.each([
+    [
+      "ANYA_RELEVANCE_THRESHOLD",
+      (c: ReturnType<typeof loadConfig>) => c.relevance.threshold,
+      70,
+    ],
+    [
+      "ANYA_RELEVANCE_COOLDOWN_MINUTES",
+      (c: ReturnType<typeof loadConfig>) => c.relevance.cooldownMinutes,
+      5,
+    ],
+    [
+      "ANYA_RELEVANCE_VOLUME_THRESHOLD",
+      (c: ReturnType<typeof loadConfig>) => c.relevance.volumeThreshold,
+      30,
+    ],
+    [
+      "ANYA_RELEVANCE_VOLUME_WINDOW_MINUTES",
+      (c: ReturnType<typeof loadConfig>) => c.relevance.volumeWindowMinutes,
+      60,
+    ],
+    [
+      "ANYA_MAX_PROACTIVE_PER_DAY",
+      (c: ReturnType<typeof loadConfig>) => c.safety.maxProactivePerDay,
+      3,
+    ],
+  ])("%s", (key, read, expected) => {
+    expect(read(loadConfig({ ...minimal, [key]: "" }))).toBe(expected);
+  });
+
+  it.each([
+    [
+      "CHAPTER_TIMEZONE",
+      (c: ReturnType<typeof loadConfig>) => c.chapterTimezone,
+      "Asia/Kolkata",
+    ],
+    [
+      "ANYA_MODEL_MAIN",
+      (c: ReturnType<typeof loadConfig>) => c.model.main,
+      "claude-sonnet-5",
+    ],
+    [
+      "ANYA_MODEL_CHEAP",
+      (c: ReturnType<typeof loadConfig>) => c.model.cheap,
+      "claude-haiku-4-5-20251001",
+    ],
+    [
+      "WHATSAPP_SESSION_DIR",
+      (c: ReturnType<typeof loadConfig>) => c.whatsapp.sessionDir,
+      ".wa-session",
+    ],
+    [
+      "DIRECTORY_SHEET_NAME",
+      (c: ReturnType<typeof loadConfig>) => c.directorySync.sheetName,
+      "Sheet1",
+    ],
+    [
+      "DIRECTORY_COLUMN_ROLE",
+      (c: ReturnType<typeof loadConfig>) => c.directorySync.columns.role,
+      "Role",
+    ],
+    [
+      "DIRECTORY_COLUMN_NAME",
+      (c: ReturnType<typeof loadConfig>) => c.directorySync.columns.name,
+      "Name",
+    ],
+    [
+      "DIRECTORY_COLUMN_LINKEDIN",
+      (c: ReturnType<typeof loadConfig>) =>
+        c.directorySync.socialColumns.linkedin,
+      "LinkedIn",
+    ],
+    [
+      "DIRECTORY_DEFAULT_COUNTRY",
+      (c: ReturnType<typeof loadConfig>) => c.directorySync.defaultCountry,
+      "IN",
+    ],
+  ])("%s", (key, read, expected) => {
+    expect(read(loadConfig({ ...minimal, [key]: "" }))).toBe(expected);
+  });
+
+  // 0 does not mean "very permissive", it means the gate is off — and it was
+  // reachable by accident. Turning the rule off is what ANYA_RELEVANCE_ENABLED
+  // is for.
+  it("rejects a relevance threshold of 0, which would disable the gate entirely", () => {
+    expect(() =>
+      loadConfig({ ...minimal, ANYA_RELEVANCE_THRESHOLD: "0" }),
+    ).toThrow(/threshold/);
+  });
+
+  it("still rejects a non-numeric value rather than defaulting it away", () => {
+    expect(() =>
+      loadConfig({ ...minimal, ANYA_RELEVANCE_THRESHOLD: "banana" }),
+    ).toThrow();
+  });
+});
