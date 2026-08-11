@@ -84,15 +84,21 @@ Application layout — **built** vs *planned*:
   `agents/workflows/google-sheets-setup.md`.
 - **`src/agent/`** - `turn.ts` (`runTurn` — one fresh rocky-proxy session per turn, never resumed,
   ADR 0011 §1); `rocky/` constructs `RockyProxy` with `[ClaudeCliProvider, ClaudeProvider]`, never
-  `CodexProvider` (ADR 0010); `capabilities.ts` maps the resolved `CapabilityKey` set onto
+  `CodexProvider` (ADR 0010), and resolves which one a turn actually uses once at boot
+  (`resolveDefaultProvider` — `claude-cli` if this device has a usable session, checked via a real
+  `auth.status()` call, else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
+  `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
+  ADR 0010 addendum); `capabilities.ts` maps the resolved `CapabilityKey` set onto
   `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
   ADR 0011 §3); `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through; `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5); `context.ts` injects the
-  sender's `directory_profiles` row, the "Creator" honorific flag, and (ADR 0013) a
-  presentation-only group-context line when the turn came from a configured group (full memory
-  recall is a scoped-out gap, see its doc comment); `triggers.ts` is the ADR 0013 trigger-rule
+  sender's `directory_profiles` row, the "Creator" honorific flag, (ADR 0013) a presentation-only
+  group-context line when the turn came from a configured group, and recent same-chat message
+  history (`history.ts` — raw, mechanical recall from `messages`, quoted as data never
+  instruction; a *different, simpler* thing than full provenance-tracked memory recall, which is
+  still a scoped-out gap, see both files' doc comments); `triggers.ts` is the ADR 0013 trigger-rule
   pipeline (`mentionOrCommandRule`, `createNameKeywordRule`, `createRelevanceClassifierRule`,
   composed by `buildGroupTriggerSetup`); `relevance.ts` is the cheap-model (Haiku) relevance
   classifier + per-chat cooldown behind the pipeline's paid rule; `message-volume.ts` is the

@@ -40,6 +40,7 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     organizationId,
     notion: { token: "" }, // no Notion capability exercised in these scenarios
     mainModel: "claude-sonnet-5",
+    provider: "claude-cli",
     confirmationClassifier: {
       apiKey: "unused-in-these-scenarios",
       model: "claude-haiku-4-5-20251001",
@@ -58,6 +59,7 @@ function turnInput(
     image: null,
     capabilities: new Set(),
     group: null,
+    providerMessageId: null,
   };
 }
 

@@ -8,13 +8,13 @@
  * connection, so `fake/index.ts` fully substitutes for a real `claude` CLI
  * process in tests.
  */
-import type { MessageInput, RockyEvent } from "@rocky-proxy/sdk";
+import type { MessageInput, ProviderId, RockyEvent } from "@rocky-proxy/sdk";
 import { resolveSessionTools } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
 import { assembleContext, buildTurnPrompt } from "./context.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
-import { DEFAULT_PROVIDER, type SessionFactory } from "./rocky/index.js";
+import type { SessionFactory } from "./rocky/index.js";
 import {
   extractStickerMarker,
   buildStickerInstruction,
@@ -35,6 +35,10 @@ export interface RunTurnDeps {
   readonly organizationId: string | null;
   readonly notion: NotionMcpConfig;
   readonly mainModel: string;
+  /** Resolved once at boot (`rocky/index.ts`'s `resolveDefaultProvider`) —
+   * `claude-cli` if this device has a usable session, else `claude` if
+   * `ANTHROPIC_API_KEY` is set, never decided per turn. */
+  readonly provider: ProviderId;
   readonly confirmationClassifier: {
     readonly apiKey: string;
     readonly model: string;
@@ -144,6 +148,8 @@ export async function runTurn(
     deps.db,
     deps.organizationId,
     input.senderJid,
+    input.chatId,
+    input.providerMessageId,
     input.group,
   );
   const prompt = buildTurnPrompt(context, input.text ?? "");
@@ -158,7 +164,7 @@ export async function runTurn(
   });
 
   const session = await deps.sessionFactory.createSession(
-    DEFAULT_PROVIDER,
+    deps.provider,
     {
       model: deps.mainModel,
       systemPrompt,

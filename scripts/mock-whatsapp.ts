@@ -12,11 +12,13 @@
  *
  * Needs a real `DATABASE_URL` and, for Notion-capable people, a real
  * `NOTION_TOKEN`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
- * verified empirically (2026-08-11): a turn succeeds off the `claude`
- * CLI's own already-authenticated session on the machine running this
- * script, exactly the headless-auth path `vendor/rocky-proxy/claude-cli/src/auth.ts`
- * documents, confirmed end to end for the first time in this project via
- * this script. Also set `ANYA_DRY_RUN=false` in `.env` — its default
+ * `agent/rocky/index.ts`'s `resolveDefaultProvider` checks for a usable
+ * `claude` CLI session first (verified empirically, 2026-08-11: a turn
+ * succeeds off the CLI's own already-authenticated session, the headless-auth
+ * path `vendor/rocky-proxy/claude-cli/src/auth.ts` documents) and only falls
+ * back to `ANTHROPIC_API_KEY` if the CLI isn't usable — this script fails
+ * fast at startup, not on the first message, if neither is available. Also
+ * set `ANYA_DRY_RUN=false` in `.env` — its default
  * (`true`) still runs a real turn but only logs the reply instead of
  * printing it. `WHATSAPP_*` env vars are irrelevant here (this script
  * never touches `zaileys`) but `config/index.ts`'s schema still validates
@@ -42,7 +44,10 @@ import {
   handleIncomingMessage,
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
-import { createRockyProxy } from "../src/agent/rocky/index.js";
+import {
+  createRockyProxy,
+  resolveDefaultProvider,
+} from "../src/agent/rocky/index.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
@@ -85,6 +90,10 @@ async function main(): Promise<void> {
 
   const { db, close } = connect(config.databaseUrl);
   const sessionFactory = createRockyProxy();
+  const provider = await resolveDefaultProvider(
+    config.model.anthropicApiKey,
+    log,
+  );
 
   process.stdout.write("Seeding mock environment (org, contacts, roles)...\n");
   await seedMockEnvironment(db);
@@ -120,6 +129,7 @@ async function main(): Promise<void> {
     configuredOrganiserDmJid: organiserDm.jid,
     notion: { token: config.notion.token },
     mainModel: config.model.main,
+    provider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
@@ -132,14 +142,11 @@ async function main(): Promise<void> {
     handleIncomingMessage(messageHandlerDeps, message);
   });
 
-  if (!config.model.anthropicApiKey) {
-    process.stdout.write(
-      "\nNOTE: ANTHROPIC_API_KEY is not set in .env — turns will still work if the\n" +
-        "`claude` CLI itself already has an authenticated session on this machine\n" +
-        "(verified: this is a real, working fallback, not just a theoretical one),\n" +
-        "otherwise a turn will fail and log an error rather than crash this REPL.\n",
-    );
-  }
+  process.stdout.write(
+    `\nNOTE: main model provider resolved to "${provider}" — see the log line just above ` +
+      "for why (rocky/index.ts's resolveDefaultProvider: claude CLI if usable, else " +
+      "ANTHROPIC_API_KEY directly).\n",
+  );
   if (!config.notion.token) {
     process.stdout.write(
       "NOTE: NOTION_TOKEN is not set — Notion-capable people will have no Notion tools this session.\n",

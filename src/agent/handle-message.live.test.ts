@@ -68,6 +68,7 @@ function baseDeps(
     configuredOrganiserDmJid: null,
     notion: { token: "" },
     mainModel: "claude-sonnet-5",
+    provider: "claude-cli",
     confirmationClassifier: {
       apiKey: "unused",
       model: "claude-haiku-4-5-20251001",

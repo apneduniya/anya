@@ -54,6 +54,7 @@ export interface MessageHandlerDeps {
   readonly configuredOrganiserDmJid: Jid | null;
   readonly notion: NotionMcpConfig;
   readonly mainModel: string;
+  readonly provider: RunTurnDeps["provider"];
   readonly confirmationClassifier: RunTurnDeps["confirmationClassifier"];
   /**
    * ADR 0013's trigger-rule pipeline (`agent/triggers.ts`) — only ever
@@ -72,48 +73,58 @@ export interface MessageHandlerDeps {
  * Fire-and-forget by design, matching how `transport.onMessage`'s handler is
  * called today — errors are logged, never thrown back at the transport's
  * event emitter.
+ *
+ * Recording is `await`ed as the *first* step inside the one async body
+ * below, not fired off separately alongside it — `agent/history.ts`'s
+ * recent-history read (inside `runTurn` → `context.ts`) needs the current
+ * message to already be in `messages` by the time it queries, and a
+ * detached, unawaited insert racing that query was a real gap, not a
+ * hypothetical one (a message could be read back as "history" before it was
+ * even written, or missing entirely). A recording failure is still isolated
+ * — caught and logged inline — so it can never block the trigger gate or a
+ * reply the way an unguarded `await` would.
  */
 export function handleIncomingMessage(
   deps: MessageHandlerDeps,
   message: InboundMessage,
 ): void {
-  void recordInboundMessage(
-    deps.db,
-    deps.clock,
-    message,
-    deps.sourceVendor,
-  ).catch((err: unknown) => {
-    deps.log.error(
-      { err, chatId: message.chatId },
-      "failed to record inbound message",
-    );
-  });
-
-  if (deps.configuredGroups.size === 0) {
-    deps.log.warn(
-      { chatId: message.chatId, isGroup: message.isGroup },
-      "discovery mode: no chapter_groups seeded — seed a profile with at least one group (see identity/organization-profile.ts), then restart",
-    );
-    return;
-  }
-
-  // docs/architecture.md §5 steps 2-3: the trigger gate, then access
-  // resolution. Anya only ever reacts within a configured group or the
-  // pre-configured organiser DM — anything else gets silence, matching an
-  // unrecognised sender's empty capability set (identity/access.ts),
-  // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
-  const group = message.isGroup
-    ? (deps.configuredGroups.get(message.chatId) ?? null)
-    : null;
-  const isFromConfiguredGroup = group !== null;
-  const isFromOrganiserDm =
-    !message.isGroup &&
-    deps.configuredOrganiserDmJid !== null &&
-    message.chatId === deps.configuredOrganiserDmJid;
-
-  if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
-
   void (async () => {
+    await recordInboundMessage(
+      deps.db,
+      deps.clock,
+      message,
+      deps.sourceVendor,
+    ).catch((err: unknown) => {
+      deps.log.error(
+        { err, chatId: message.chatId },
+        "failed to record inbound message",
+      );
+    });
+
+    if (deps.configuredGroups.size === 0) {
+      deps.log.warn(
+        { chatId: message.chatId, isGroup: message.isGroup },
+        "discovery mode: no chapter_groups seeded — seed a profile with at least one group (see identity/organization-profile.ts), then restart",
+      );
+      return;
+    }
+
+    // docs/architecture.md §5 steps 2-3: the trigger gate, then access
+    // resolution. Anya only ever reacts within a configured group or the
+    // pre-configured organiser DM — anything else gets silence, matching an
+    // unrecognised sender's empty capability set (identity/access.ts),
+    // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
+    const group = message.isGroup
+      ? (deps.configuredGroups.get(message.chatId) ?? null)
+      : null;
+    const isFromConfiguredGroup = group !== null;
+    const isFromOrganiserDm =
+      !message.isGroup &&
+      deps.configuredOrganiserDmJid !== null &&
+      message.chatId === deps.configuredOrganiserDmJid;
+
+    if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
+
     // The organiser DM has no "tag her explicitly" convention to begin with
     // — it keeps the original bare trigger, never the rule pipeline. A
     // group message runs the full pipeline (ADR 0013), whose first rule
@@ -172,6 +183,7 @@ export function handleIncomingMessage(
         organizationId: deps.organization?.id ?? null,
         notion: deps.notion,
         mainModel: deps.mainModel,
+        provider: deps.provider,
         confirmationClassifier: deps.confirmationClassifier,
         dryRun: deps.dryRun,
       },
@@ -182,6 +194,7 @@ export function handleIncomingMessage(
         image: message.image,
         capabilities,
         group,
+        providerMessageId: message.id,
       },
     );
 

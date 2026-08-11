@@ -6,7 +6,10 @@
  * directory plus one line here.
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
-import { createRockyProxy } from "./agent/rocky/index.js";
+import {
+  createRockyProxy,
+  resolveDefaultProvider,
+} from "./agent/rocky/index.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig } from "./config/index.js";
 import { connect } from "./db/index.js";
@@ -55,6 +58,14 @@ async function main(): Promise<void> {
   // here (the composition root), passed down as a dependency like db/clock,
   // never imported as a module-level singleton (agents/conventions/typescript.md).
   const sessionFactory = createRockyProxy();
+  // Resolved once, not hardcoded and not decided per turn: claude-cli if
+  // this device has a usable session, else ANTHROPIC_API_KEY directly, else
+  // a loud failure right here at boot rather than a confusing one on the
+  // first real message (rocky/index.ts).
+  const provider = await resolveDefaultProvider(
+    config.model.anthropicApiKey,
+    log,
+  );
 
   if (!(await acquireLeadership())) {
     log.error("another instance holds leadership; exiting");
@@ -174,6 +185,7 @@ async function main(): Promise<void> {
     configuredOrganiserDmJid,
     notion: { token: config.notion.token },
     mainModel: config.model.main,
+    provider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,

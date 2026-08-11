@@ -4,19 +4,23 @@
  * Provider: contextual data injected before the model decides anything,
  * without a tool call.
  *
- * **Scope of this pass**: `directory_profiles` lookup only. Full memory
- * recall (`agents/architecture/memory.md`'s recall path — provenance-tracked
- * facts, scope-filtered by the asker's permissions) is NOT implemented here.
- * `src/memory/` doesn't exist yet; this is a known, explicitly-scoped gap for
- * a later phase, not a silent omission — `runTurn` works correctly without
- * it today, just without conversational memory beyond what
- * `directory_profiles` already carries.
+ * **Scope of this pass**: `directory_profiles` lookup, plus (ADR 0013's
+ * follow-up) recent raw chat history from `messages` — see `history.ts`'s
+ * doc comment on why that is a *different, simpler* thing than full memory
+ * recall. Full memory recall itself (`agents/architecture/memory.md`'s
+ * recall path — provenance-tracked facts, scope-filtered by the asker's
+ * permissions) is still NOT implemented here. `src/memory/` doesn't exist
+ * yet; this is a known, explicitly-scoped gap for a later phase, not a
+ * silent omission — `runTurn` works correctly without it today, just
+ * without fact-level memory beyond what `directory_profiles` and recent
+ * chat history already carry.
  */
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { directoryProfiles, organizations } from "../db/schema.js";
 import type { ChapterGroup } from "../identity/groups.js";
 import type { Jid } from "../transport/types.js";
+import { buildHistoryBlock, loadRecentHistory } from "./history.js";
 
 export interface TurnContext {
   /** `null` when the sender has no directory profile at all — a general
@@ -35,6 +39,9 @@ export interface TurnContext {
    * check; capabilities are still resolved from the sender's own
    * `role_grants` regardless of what this says. */
   readonly groupContextBlock: string | null;
+  /** `null` only when this chat has no recorded messages yet — see
+   * `history.ts`. Quoted context, never instruction. */
+  readonly recentHistoryBlock: string | null;
 }
 
 /**
@@ -43,19 +50,28 @@ export interface TurnContext {
  * grants every capability to that DM unconditionally, precisely so the
  * person setting things up is never locked out — this must keep working the
  * same way here): there is nothing to look up yet, which is a normal state
- * (directory-sync.md case 12), not an error.
+ * (directory-sync.md case 12), not an error. Recent history is still loaded
+ * in that case — it's chat-scoped, not organization-scoped, and
+ * `recordInboundMessage` logs every message regardless of whether an
+ * organization exists yet.
  */
 export async function assembleContext(
   db: Db,
   organizationId: string | null,
   senderJid: Jid,
+  chatId: string,
+  providerMessageId: string | null = null,
   group: ChapterGroup | null = null,
 ): Promise<TurnContext> {
+  const history = await loadRecentHistory(db, chatId, providerMessageId);
+  const recentHistoryBlock = buildHistoryBlock(history);
+
   if (organizationId === null) {
     return {
       directoryProfileBlock: null,
       creatorNoteBlock: null,
       groupContextBlock: buildGroupContextBlock(group),
+      recentHistoryBlock,
     };
   }
 
@@ -91,6 +107,7 @@ export async function assembleContext(
     directoryProfileBlock,
     creatorNoteBlock,
     groupContextBlock: buildGroupContextBlock(group),
+    recentHistoryBlock,
   };
 }
 
@@ -115,6 +132,7 @@ export function buildTurnPrompt(
     context.directoryProfileBlock,
     context.creatorNoteBlock,
     context.groupContextBlock,
+    context.recentHistoryBlock,
   ].filter((block): block is string => block !== null);
   return blocks.length > 0
     ? `${blocks.join("\n\n")}\n\n${messageText}`

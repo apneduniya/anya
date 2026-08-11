@@ -75,6 +75,15 @@ future Anya session. If Codex ever needs supporting, that requires rocky-proxy i
 per-session tool-scoping mechanism for it first — not an Anya-side workaround, since there is no
 safe way to approximate capability-gating with a provider that has no protocol field for it.
 
+**Addendum (2026-08-11):** which of `claude`/`claude-cli` actually gets *used* was originally a
+hardcoded `DEFAULT_PROVIDER = "claude-cli"` constant — meaning a device with no `claude` CLI
+installed at all, but a perfectly valid `ANTHROPIC_API_KEY`, would still try to spawn a
+nonexistent binary and fail, never falling back to the `claude` provider registered right next to
+it "for parity." Fixed in `rocky/index.ts`'s `resolveDefaultProvider`, resolved once at boot (a
+real `ClaudeCliProvider.auth.status()` check, not a guess): `claude-cli` if this device has a
+usable session, else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud boot-time
+`NoUsableClaudeProviderError` rather than a confusing failure on the first real message.
+
 ## Alternatives considered
 
 **Publish `@rocky-proxy/*` to npm or a private registry.** Rejected for now: rocky-proxy is

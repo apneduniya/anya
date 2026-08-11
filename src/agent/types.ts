@@ -24,6 +24,10 @@ export interface AgentTurnInput {
    * multi-group support isn't configured for this org yet — `context.ts`
    * only injects a group-context line when this is non-null. */
   readonly group: ChapterGroup | null;
+  /** The vendor's own message id (`InboundMessage.id`), `null` when the
+   * vendor gave none — `context.ts`'s recent-history block excludes the
+   * triggering message itself by this when available (`history.ts`). */
+  readonly providerMessageId: string | null;
 }
 
 export interface AgentTurnResult {
