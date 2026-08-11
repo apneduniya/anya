@@ -11,8 +11,9 @@
  *
  * **Provider selection, resolved once at boot, not hardcoded**: `claude-cli`
  * (rocky-proxy's own production path) if this device actually has a working
- * `claude` CLI session — checked via `ClaudeCliProvider.auth.status()`, not
- * assumed from "the binary exists" — else the direct-API `claude` provider
+ * `claude` CLI session — checked via both `ClaudeCliProvider.isAvailable()`
+ * (is the binary there at all) and `.auth.status()` (is it logged in), since
+ * neither alone is sufficient — else the direct-API `claude` provider
  * if `ANTHROPIC_API_KEY` is configured, else a loud boot-time failure. A
  * *previous* version of this file hardcoded `DEFAULT_PROVIDER = "claude-cli"`
  * unconditionally — meaning a machine with no `claude` CLI installed at all
@@ -68,22 +69,48 @@ export class NoUsableClaudeProviderError extends Error {
 }
 
 /**
- * The device-capability check itself: does `ClaudeCliProvider`'s own auth
- * controller report an authenticated session? That covers *both* a real
- * subscription login *and* the CLI picking up `ANTHROPIC_API_KEY` itself
- * (`vendor/rocky-proxy/claude-cli/src/auth.ts`'s `ClaudeCliAuthController`
- * already checks its own env var first) — status() returning
- * `authenticated: false` genuinely means "this path won't work," not just
- * "no subscription," so a `false` here is the right signal to fall back on.
- * Any thrown error (binary missing entirely, etc.) is treated the same as
- * `authenticated: false` — a device without the CLI at all must fall back
- * to the API-key path exactly like one with the CLI present but logged out.
+ * The device-capability check: is there a `claude` binary on PATH, *and* does
+ * it have an authenticated session? Both halves are required, and the second
+ * cannot stand in for the first.
+ *
+ * An earlier version asked only `auth.status()`, reasoning that it covers a
+ * subscription login and an `ANTHROPIC_API_KEY` pickup alike. It does — but
+ * `ClaudeCliAuthController.status()` answers the API-key case from
+ * `process.env` *before it ever touches the binary*
+ * (`vendor/rocky-proxy/claude-cli/src/auth.ts`: `if (this.apiKey) return
+ * { authenticated: true }`). Everything in this repo runs with
+ * `--env-file=.env`, so on any machine with a key configured that probe
+ * returned `true` unconditionally — which meant a machine with a valid key
+ * and no `claude` CLI installed still resolved to `claude-cli` and failed to
+ * spawn on every turn, i.e. exactly the bug this function was written to fix,
+ * and the `claude` fallback below became unreachable code.
+ *
+ * `isAvailable()` (`vendor/rocky-proxy/claude-cli/src/provider.ts`) is the
+ * honest binary check — it runs `claude --version`. A `false` from either
+ * half means "this path won't work", which is the right signal to fall back
+ * on; an unusable CLI and a missing one are the same answer here.
  */
-async function isClaudeCliUsable(): Promise<boolean> {
+async function isClaudeCliUsable(log: Logger): Promise<boolean> {
+  const provider = new ClaudeCliProvider();
   try {
-    const status = await new ClaudeCliProvider().auth.status();
+    if (!(await provider.isAvailable())) {
+      log.debug("agent: no `claude` binary on PATH");
+      return false;
+    }
+    const status = await provider.auth.status();
+    if (!status.authenticated) {
+      log.debug(
+        { detail: status.detail },
+        "agent: `claude` binary present but not authenticated",
+      );
+    }
     return status.authenticated;
-  } catch {
+  } catch (err: unknown) {
+    // Logged rather than swallowed: a bare `catch {}` here (the only one in
+    // src/, and banned by agents/conventions/typescript.md) hid the actual
+    // reason the CLI path was rejected, leaving "why did it pick the API
+    // provider" undiagnosable.
+    log.debug({ err }, "agent: claude CLI probe failed — treating as unusable");
     return false;
   }
 }
@@ -99,8 +126,13 @@ async function isClaudeCliUsable(): Promise<boolean> {
 export async function resolveDefaultProvider(
   anthropicApiKey: string,
   log: Logger,
+  /** Overridable for tests only — the real probe shells out to the `claude`
+   * binary, which a unit test can neither install nor log out of. Same
+   * reasoning as `relevance.ts`'s `classify` seam: the decision logic here is
+   * pure and worth testing without a real device. */
+  probeClaudeCli: (log: Logger) => Promise<boolean> = isClaudeCliUsable,
 ): Promise<ProviderId> {
-  if (await isClaudeCliUsable()) {
+  if (await probeClaudeCli(log)) {
     log.info({ provider: "claude-cli" }, "agent: using the claude CLI session");
     return "claude-cli";
   }
