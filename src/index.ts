@@ -6,6 +6,7 @@
  * directory plus one line here.
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
+import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import {
   createRockyProxy,
   resolveDefaultProvider,
@@ -141,6 +142,26 @@ async function start({
       "NOTION_TOKEN is not set — Anya will have no Notion tools; anyone asking her to read or write the task board will be told the tool isn't available",
     );
 
+  // Same absent-means-disabled posture as Notion above — an unconfigured
+  // deployment logs once, at boot, and simply never captures attachments,
+  // rather than every single inbound message silently failing to capture
+  // with no explanation anywhere.
+  const r2Config = {
+    accountId: config.attachments.r2AccountId,
+    accessKeyId: config.attachments.r2AccessKeyId,
+    secretAccessKey: config.attachments.r2SecretAccessKey,
+    bucketName: config.attachments.r2BucketName,
+    endpoint: config.attachments.r2Endpoint,
+  };
+  const attachmentStore = isR2Configured(r2Config)
+    ? createR2AttachmentStore(r2Config)
+    : null;
+  if (attachmentStore === null) {
+    log.warn(
+      "R2 attachment storage is not fully configured — inbound images/documents/etc. will not be captured for the chat archive",
+    );
+  }
+
   // Resolved once at boot, not per message: a malformed WHATSAPP_GROUP_JID is a
   // config mistake worth failing fast on, not a per-message exception (an
   // *empty* value is different — that's discovery mode, handled inside the
@@ -243,6 +264,7 @@ async function start({
     groupTriggerRules,
     volumeTracker,
     dryRun: config.safety.dryRun,
+    attachmentStore,
   };
 
   transport.onMessage((message) => {

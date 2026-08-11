@@ -9,9 +9,15 @@
  * process in tests.
  */
 import type { MessageInput, ProviderId, RockyEvent } from "@rocky-proxy/sdk";
-import { resolveSessionTools } from "./capabilities.js";
+import {
+  qualifyMcpTool,
+  resolveSessionTools,
+  ARCHIVE_TOOL_NAMES,
+  MEMORY_TOOL_NAMES,
+} from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
 import { assembleContext, buildTurnPrompt } from "./context.js";
+import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
 import type { SessionFactory } from "./rocky/index.js";
@@ -20,10 +26,22 @@ import {
   buildStickerInstruction,
 } from "./sticker-marker.js";
 import type { AgentTurnInput, AgentTurnResult } from "./types.js";
+import type { AttachmentStore } from "../attachments/types.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
+import {
+  ARCHIVE_MCP_SERVER_NAME,
+  startArchiveToolServer,
+  type ArchiveToolServerHandle,
+} from "../tools/archive/server.js";
+import {
+  MEMORY_MCP_SERVER_NAME,
+  startMemoryToolServer,
+  type MemoryToolServerHandle,
+} from "../tools/memory/server.js";
 import type { NotionMcpConfig } from "../tools/notion/index.js";
+import type { WhatsAppTransport } from "../transport/types.js";
 
 export interface RunTurnDeps {
   readonly db: Db;
@@ -44,6 +62,12 @@ export interface RunTurnDeps {
     readonly model: string;
   };
   readonly dryRun: boolean;
+  /** What `tools/archive/server.ts`'s `send_attachment` tool actually
+   * sends through — narrowed the same way `agent/handle-message.ts`'s own
+   * transport field is. `null` disables that one tool for this turn
+   * (`search_chat_history` still works) rather than failing the turn. */
+  readonly whatsapp: Pick<WhatsAppTransport, "sendAttachment" | "capabilities"> | null;
+  readonly attachmentStore: AttachmentStore | null;
 }
 
 /**
@@ -143,6 +167,83 @@ export async function runTurn(
     input.capabilities,
     deps.notion,
   );
+
+  // Started fresh for this turn, closed over `input.senderJid` specifically
+  // — see `tools/memory/server.ts`'s doc comment on why this can never be a
+  // shared, long-lived server. `ask_own_memory` is granted org-wide by
+  // default (every tier in `gdg.example.ts` has it), so this runs on most
+  // turns — cheap by design (an in-process HTTP listener, not a subprocess).
+  //
+  // Wrapped in try/catch, not left to propagate — a real gap this session
+  // hit directly: with no guard here, a transient failure to bind the
+  // ephemeral port (or connect the MCP transport) threw out of `runTurn`
+  // entirely, before the `try`/`finally` below that protects the actual
+  // reply — silently dropping the whole turn (no reply, no sticker, no
+  // permission exchange logged) instead of degrading to "this turn just
+  // doesn't have memory tools," which is what should happen instead. Every
+  // other optional step in this file (extraction, server close) already
+  // follows this same log-and-continue posture; this one didn't, and it
+  // should have from the start.
+  let memoryServer: MemoryToolServerHandle | null = null;
+  if (input.capabilities.has("ask_own_memory")) {
+    try {
+      memoryServer = await startMemoryToolServer(deps.db, input.senderJid);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn memory tool server — continuing without it",
+      );
+    }
+  }
+
+  // Same fresh-per-turn reasoning as the memory server, for the same
+  // safety-critical reason: `archive/repository.ts`'s DM visibility
+  // depends on the real asker's identity, closed over here rather than
+  // ever accepted as a tool input. `isOrganiser` reuses the exact rule
+  // `context.ts` already uses for memory recall (`event_admin`, org-wide)
+  // — memory.md, "Who counts as the organiser role, concretely" — rather
+  // than inventing a second notion of "organiser" for this new server.
+  // Same try/catch posture as the memory server above, for the same reason.
+  let archiveServer: ArchiveToolServerHandle | null = null;
+  if (input.capabilities.has("ask_chat_history")) {
+    try {
+      archiveServer = await startArchiveToolServer({
+        db: deps.db,
+        asker: {
+          askerJid: input.senderJid,
+          isOrganiser: input.capabilities.has("event_admin"),
+        },
+        currentChatId: input.chatId,
+        whatsapp: deps.whatsapp,
+        attachmentStore: deps.attachmentStore,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn archive tool server — continuing without it",
+      );
+    }
+  }
+
+  const fullMcpServers = {
+    ...mcpServers,
+    ...(memoryServer
+      ? { [MEMORY_MCP_SERVER_NAME]: { type: "http" as const, url: memoryServer.url } }
+      : {}),
+    ...(archiveServer
+      ? { [ARCHIVE_MCP_SERVER_NAME]: { type: "http" as const, url: archiveServer.url } }
+      : {}),
+  };
+  const fullAllowedTools = [
+    ...allowedTools,
+    ...(memoryServer
+      ? MEMORY_TOOL_NAMES.map((name) => qualifyMcpTool(MEMORY_MCP_SERVER_NAME, name))
+      : []),
+    ...(archiveServer
+      ? ARCHIVE_TOOL_NAMES.map((name) => qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name))
+      : []),
+  ];
+
   const persona = await loadPersona();
   const systemPrompt = `${buildSystemPrompt(persona, "chat")}\n\n${buildStickerInstruction()}`;
   const context = await assembleContext(
@@ -153,6 +254,8 @@ export async function runTurn(
     input.chatId,
     input.providerMessageId,
     input.group,
+    input.capabilities,
+    input.text ?? "",
   );
   const prompt = buildTurnPrompt(context, input.text ?? "");
   const sendInput = await buildSendInput(prompt, input.image);
@@ -162,7 +265,7 @@ export async function runTurn(
     clock: deps.clock,
     senderJid: input.senderJid,
     chatId: input.chatId,
-    allowedTools: new Set(allowedTools),
+    allowedTools: new Set(fullAllowedTools),
     dryRun: deps.dryRun,
   });
 
@@ -171,8 +274,8 @@ export async function runTurn(
     {
       model: deps.mainModel,
       systemPrompt,
-      allowedTools: [...allowedTools],
-      mcpServers,
+      allowedTools: [...fullAllowedTools],
+      mcpServers: fullMcpServers,
       permissionMode: "default",
     },
     { onPermission },
@@ -202,9 +305,54 @@ export async function runTurn(
     state.isError = true;
   } finally {
     await session.close();
+    // Torn down with the session, not left running past this one turn —
+    // matches the fresh-per-turn lifecycle `tools/memory/server.ts`'s doc
+    // comment describes. A close failure is logged, never rethrown: the
+    // reply has already been assembled by this point, and a leaked
+    // listener on an ephemeral port is a resource leak worth knowing about,
+    // not a reason to fail a turn that otherwise succeeded.
+    await memoryServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn memory tool server",
+      );
+    });
+    await archiveServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn archive tool server",
+      );
+    });
   }
 
   const { text, sticker } = extractStickerMarker(state.text);
+
+  // Fired after the reply is already assembled, never before and never
+  // gating it — memory.md's write path is explicitly "not latency-
+  // sensitive." `input.text` may be non-null while `sourceMessageId` is
+  // null (recording failed, or this was a redelivered duplicate — see
+  // `recordInboundMessage`'s doc comment); either way there is nothing to
+  // extract against, so this is skipped rather than attempted with a
+  // placeholder id.
+  if (input.text !== null && input.sourceMessageId !== null) {
+    await extractMemoriesFromTurn(
+      deps.db,
+      deps.confirmationClassifier,
+      { log: deps.log },
+      {
+        senderJid: input.senderJid,
+        isGroup: input.isGroup,
+        sourceMessageId: input.sourceMessageId,
+        messageText: input.text,
+        observedAt: input.sentAt,
+      },
+    ).catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "memory: extraction failed for this turn — the reply is unaffected",
+      );
+    });
+  }
 
   return {
     replyText: text.length > 0 ? text : null,

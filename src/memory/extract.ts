@@ -1,0 +1,197 @@
+/**
+ * The write path (agents/architecture/memory.md, "Write path"): a cheap-
+ * model classifier proposes candidate memories from a message; each is
+ * validated and inserted through `repository.ts`, never composed directly by
+ * the main session (rule 9: authorisation, and here also *schema*, happens
+ * before the tool exists — there is no tool for this at all; it's a
+ * deterministic call `turn.ts` makes, not something the model can invoke).
+ *
+ * **Scope of this pass, stated plainly rather than left implicit**:
+ * `subjectJid` is *always* the sender. This module only ever extracts
+ * self-reported statements — "I'll handle the venue," "I prefer written
+ * updates" — never a third-party claim like "Priya owns the venue" said by
+ * someone else. Correctly attributing a third-party statement requires
+ * resolving a name in free text to a real contact, which risks misattributing
+ * a fact to the wrong person if it gets it wrong — exactly the failure mode
+ * `memory.md`'s `authored_by_jid`-vs-`subject_jid` split exists to prevent.
+ * Self-reported-only sidesteps that risk entirely rather than attempting
+ * name resolution without a safe way to verify it. Third-party attribution
+ * (via an explicit @-mention, once verified against the roster) is a real,
+ * named follow-up, not a silent gap.
+ *
+ * Mirrors `agent/confirmation.ts`'s classifier pattern exactly: same SDK
+ * call shape, same fail-safe-on-any-doubt posture (an extraction failure
+ * or ambiguous read produces *no* candidates, never a guess — losing one
+ * fact just means it isn't remembered; inventing one is worse).
+ */
+import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { z } from "zod";
+import type { Db } from "../db/index.js";
+import { toVendorError } from "../lib/anthropic-errors.js";
+import type { Logger } from "../lib/logger.js";
+import type { Jid } from "../transport/types.js";
+import { getOwnRecord, insertMemory, idsOf } from "./repository.js";
+import type { MemoryKind, MemoryScope } from "./types.js";
+
+const MEMORY_KINDS = [
+  "preference",
+  "skill",
+  "commitment",
+  "fact",
+  "correction",
+  "rapport",
+] as const satisfies readonly MemoryKind[];
+
+/** At most this many candidates per message — a single message stating five
+ * distinct durable facts about its own sender would be unusual; a runaway
+ * classifier output is a bug, not a feature, so it's bounded rather than
+ * trusted. */
+const MAX_CANDIDATES_PER_MESSAGE = 3;
+
+const candidateSchema = z.object({
+  candidates: z
+    .array(
+      z.object({
+        kind: z.enum(MEMORY_KINDS),
+        /** One atomic, third-person statement about the sender — "Prefers
+         * async written updates over calls," not a copy of their message. */
+        content: z.string().min(1).max(400),
+        /** An id from the "currently believed" list this call was shown,
+         * or `null`. Anything else is discarded by the caller — see
+         * `repository.ts`'s `insertMemory` doc comment. */
+        supersedesId: z.string().nullable(),
+      }),
+    )
+    .max(MAX_CANDIDATES_PER_MESSAGE),
+});
+
+const SYSTEM_PROMPT = `You read one WhatsApp message and decide whether it states a durable, \
+self-reported fact worth remembering about the person who SENT it — and only about that person, \
+never about anyone else the message mentions.
+
+Extract a candidate ONLY when the sender is describing something about THEMSELVES: a preference \
+("I prefer written updates"), a skill, a commitment they are making ("I'll handle the venue"), a \
+plain fact about themselves, or a correction to something believed about themselves.
+
+Do NOT extract anything the message states about a third party, even if it sounds useful — e.g. if \
+the message is "Priya owns the venue now", extract nothing, because the message is about Priya, not \
+about whoever sent it. This system has no reliable way yet to confirm which real contact "Priya" \
+refers to, and a wrongly-attributed fact is worse than a missed one.
+
+Do NOT extract routine chat, greetings, questions, or anything not meant to be a durable statement.
+
+You are also given the list of things currently believed about this same sender (id, kind, content). \
+If the new message updates or contradicts one of them, set supersedesId to that exact id. If it's a \
+new, unrelated fact, set supersedesId to null. Never invent an id that wasn't shown to you.
+
+When genuinely unsure whether something is self-reported, durable, or worth remembering, extract \
+nothing for it — under-extracting loses a fact that can be stated again; over-extracting or \
+misattributing invents a false record about a real person.`;
+
+export interface ExtractionClassifierConfig {
+  readonly apiKey: string;
+  readonly model: string;
+}
+
+export interface ExtractTurnInput {
+  readonly senderJid: Jid;
+  readonly isGroup: boolean;
+  readonly sourceMessageId: string;
+  readonly messageText: string;
+  readonly observedAt: Date;
+}
+
+/** `group` for a message said in the chapter group, `private` for a DM —
+ * memory.md's own default: "something said in the group starts at group,
+ * something said in a DM starts at private." Deterministic, never the
+ * model's call. */
+function defaultScope(isGroup: boolean): MemoryScope {
+  return isGroup ? "group" : "private";
+}
+
+/**
+ * Fire this after a turn, never before or in place of replying — extraction
+ * is explicitly "not latency-sensitive" (memory.md) and must never delay or
+ * risk the actual reply. Callers should treat every failure mode here as
+ * already handled (logged, swallowed) rather than something to catch again.
+ */
+export async function extractMemoriesFromTurn(
+  db: Db,
+  config: ExtractionClassifierConfig,
+  deps: { log: Logger },
+  input: ExtractTurnInput,
+): Promise<void> {
+  if (config.apiKey.length === 0) return;
+  if (input.messageText.trim().length === 0) return;
+
+  const existing = await getOwnRecord(db, input.senderJid);
+  const existingIds = idsOf(existing);
+
+  const client = new Anthropic({ apiKey: config.apiKey });
+
+  let message;
+  try {
+    message = await client.messages.parse({
+      model: config.model,
+      max_tokens: 1024,
+      system: SYSTEM_PROMPT,
+      messages: [
+        {
+          role: "user",
+          content: JSON.stringify({
+            message: input.messageText,
+            currentlyBelieved: existing.map((row) => ({
+              id: row.id,
+              kind: row.kind,
+              content: row.content,
+            })),
+          }),
+        },
+      ],
+      output_config: { format: zodOutputFormat(candidateSchema) },
+    });
+  } catch (cause) {
+    deps.log.error(
+      { err: toVendorError(cause, { event: "extractMemoriesFromTurn" }) },
+      "memory: extraction classifier call failed — extracting nothing this turn",
+    );
+    return;
+  }
+
+  if (message.stop_reason === "max_tokens" || message.parsed_output === null) {
+    deps.log.warn(
+      { stopReason: message.stop_reason },
+      "memory: extraction classifier returned an unusable response — extracting nothing this turn",
+    );
+    return;
+  }
+
+  for (const candidate of message.parsed_output.candidates) {
+    const supersede =
+      candidate.supersedesId !== null && existingIds.has(candidate.supersedesId)
+        ? { id: candidate.supersedesId, allowedSupersedeIds: existingIds }
+        : undefined;
+
+    try {
+      await insertMemory(
+        db,
+        {
+          subjectJid: input.senderJid,
+          scope: defaultScope(input.isGroup),
+          kind: candidate.kind,
+          content: candidate.content,
+          sourceMessageId: input.sourceMessageId,
+          authoredByJid: input.senderJid,
+          observedAt: input.observedAt,
+        },
+        supersede,
+      );
+    } catch (cause) {
+      deps.log.error(
+        { err: cause, senderJid: input.senderJid, kind: candidate.kind },
+        "memory: failed to insert an extracted candidate — skipping it",
+      );
+    }
+  }
+}

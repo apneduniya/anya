@@ -12,13 +12,17 @@
  * which a `PermissionRequest` has no access to.
  */
 import type { PermissionDecision, PermissionRequest } from "@rocky-proxy/sdk";
-import { unqualifyMcpTool } from "./capabilities.js";
+import { mcpServerNameOf, unqualifyMcpTool } from "./capabilities.js";
 import {
   createPendingConfirmation,
   loadApprovedConfirmation,
   resolveConfirmation,
 } from "./confirmation.js";
 import { quoted } from "./untrusted.js";
+import { ARCHIVE_MCP_SERVER_NAME } from "../tools/archive/server.js";
+import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
+import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
+import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { classifyTool } from "../tools/notion/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
@@ -81,7 +85,20 @@ export function buildPermissionHandler(
     }
 
     const bareToolName = unqualifyMcpTool(request.toolName);
-    if (classifyTool(bareToolName) === "read") {
+    // Which classifier applies depends on which server the tool came from
+    // — falling through to Notion's classifier for an unrecognised memory
+    // or archive tool name would default it to "write" (ADR 0011 §4's own
+    // safe default for an *unreviewed* name), silently gating a harmless
+    // read like `whatdoyouknow` or `search_chat_history` behind a
+    // confirmation prompt it never needed.
+    const serverName = mcpServerNameOf(request.toolName);
+    const classification =
+      serverName === MEMORY_MCP_SERVER_NAME
+        ? classifyMemoryTool(bareToolName)
+        : serverName === ARCHIVE_MCP_SERVER_NAME
+          ? classifyArchiveTool(bareToolName)
+          : classifyTool(bareToolName);
+    if (classification === "read") {
       return { behavior: "allow" };
     }
 

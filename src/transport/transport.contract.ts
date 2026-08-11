@@ -103,6 +103,36 @@ export function runWhatsAppTransportContract(
       ).rejects.toBeInstanceOf(Error);
     });
 
+    it("sendAttachment() resolves with a providerMessageId once connected", async () => {
+      const transport = makeAdapter();
+      await transport.start();
+      const result = await transport.sendAttachment(
+        targetChatJid,
+        "document",
+        Buffer.from("contract test document bytes"),
+        "application/pdf",
+        { fileName: "contract-test.pdf" },
+      );
+      expect(result).toHaveProperty("providerMessageId");
+      expect(
+        result.providerMessageId === null ||
+          typeof result.providerMessageId === "string",
+      ).toBe(true);
+      await transport.stop();
+    });
+
+    it("sendAttachment() rejects rather than hanging when the transport is not connected", async () => {
+      const transport = makeAdapter();
+      await expect(
+        transport.sendAttachment(
+          targetChatJid,
+          "document",
+          Buffer.from("x"),
+          "application/pdf",
+        ),
+      ).rejects.toBeInstanceOf(Error);
+    });
+
     it("stop() is idempotent — calling it twice never throws", async () => {
       const transport = makeAdapter();
       await transport.start();

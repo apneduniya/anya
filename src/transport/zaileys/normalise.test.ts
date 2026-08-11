@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  toInboundAttachment,
   toInboundImage,
   toInboundMessage,
   toMessageKind,
@@ -212,5 +213,127 @@ describe("toInboundImage", () => {
       },
     });
     await expect(image?.download()).resolves.toBe(bytes);
+  });
+});
+
+describe("toInboundAttachment", () => {
+  const download = async () => Buffer.from("fake-bytes");
+
+  it("maps every attachment kind, not just image", () => {
+    for (const kind of ["image", "video", "audio", "document", "sticker"] as const) {
+      const attachment = toInboundAttachment({
+        media: { type: kind, mimetype: "application/octet-stream", buffer: download },
+      });
+      expect(attachment?.kind, kind).toBe(kind);
+    }
+  });
+
+  it("accepts any non-blank mimetype, not a fixed allowlist (unlike toInboundImage)", () => {
+    const attachment = toInboundAttachment({
+      media: { type: "document", mimetype: "application/pdf", buffer: download },
+    });
+    expect(attachment?.mimeType).toBe("application/pdf");
+  });
+
+  it("carries fileName and fileSize through when the vendor provides them", () => {
+    const attachment = toInboundAttachment({
+      media: {
+        type: "document",
+        mimetype: "application/pdf",
+        fileName: "poster.pdf",
+        fileSize: 12345,
+        buffer: download,
+      },
+    });
+    expect(attachment?.fileName).toBe("poster.pdf");
+    expect(attachment?.fileSize).toBe(12345);
+  });
+
+  it("defaults fileName and fileSize to null when the vendor omits them", () => {
+    const attachment = toInboundAttachment({
+      media: { type: "sticker", mimetype: "image/webp", buffer: download },
+    });
+    expect(attachment?.fileName).toBeNull();
+    expect(attachment?.fileSize).toBeNull();
+  });
+
+  it("returns null for a media kind this codebase doesn't model (e.g. a poll)", () => {
+    expect(
+      toInboundAttachment({
+        media: { type: "poll", name: "x", options: [], selectableCount: 1 },
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null for a null or blank mimetype", () => {
+    expect(
+      toInboundAttachment({
+        media: { type: "video", mimetype: null, buffer: download },
+      }),
+    ).toBeNull();
+    expect(
+      toInboundAttachment({
+        media: { type: "video", mimetype: "", buffer: download },
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null when raw has no media field, or isn't an object, rather than throwing", () => {
+    expect(toInboundAttachment({})).toBeNull();
+    expect(toInboundAttachment(null)).toBeNull();
+    expect(toInboundAttachment("not an object")).toBeNull();
+    expect(toInboundAttachment(undefined)).toBeNull();
+  });
+
+  it("returns null when media has no buffer() function", () => {
+    expect(
+      toInboundAttachment({
+        media: { type: "image", mimetype: "image/jpeg" },
+      }),
+    ).toBeNull();
+  });
+
+  it("is independent of image's supported-mimetype allowlist — an unsupported-for-vision image mimetype still produces a generalized attachment", () => {
+    const attachment = toInboundAttachment({
+      media: { type: "image", mimetype: "image/bmp", buffer: download },
+    });
+    expect(attachment?.mimeType).toBe("image/bmp");
+    // Meanwhile toInboundImage (the vision-specific path) drops it, by design:
+    expect(
+      toInboundImage("image", {
+        media: { type: "image", mimetype: "image/bmp", buffer: download },
+      }),
+    ).toBeNull();
+  });
+
+  it("the returned download() calls through to the vendor's buffer(), independently of any InboundImage on the same raw payload", async () => {
+    const bytes = Buffer.from("attachment bytes");
+    const raw = {
+      media: { type: "image" as const, mimetype: "image/jpeg", buffer: async () => bytes },
+    };
+    const attachment = toInboundAttachment(raw);
+    const image = toInboundImage("image", raw);
+    await expect(attachment?.download()).resolves.toBe(bytes);
+    await expect(image?.download()).resolves.toBe(bytes);
+  });
+});
+
+describe("toInboundMessage — attachment field", () => {
+  it("carries a well-formed inbound document attachment through", () => {
+    const message = toInboundMessage(fixture({ chatType: "document" }), {
+      media: {
+        type: "document",
+        mimetype: "application/pdf",
+        fileName: "poster.pdf",
+        buffer: async () => Buffer.from("pdf bytes"),
+      },
+    });
+    expect(message?.attachment?.kind).toBe("document");
+    expect(message?.attachment?.mimeType).toBe("application/pdf");
+  });
+
+  it("is null for a text message with no media", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.attachment).toBeNull();
   });
 });

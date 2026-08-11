@@ -81,6 +81,9 @@ function baseDeps(
     groupTriggerRules: [mentionOrCommandRule],
     volumeTracker: createMessageVolumeTracker(60 * 60_000),
     dryRun: false,
+    // Not under test here — every fixture message is `kind: "text"`,
+    // `attachment: null`, so `captureAttachment` no-ops regardless.
+    attachmentStore: null,
     ...overrides,
   };
 }
@@ -95,6 +98,7 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     kind: "text",
     text: "@anya hello",
     image: null,
+    attachment: null,
     isMentioned: true,
     isCommand: false,
     sentAt: new Date(),

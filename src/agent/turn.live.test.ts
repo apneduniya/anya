@@ -46,6 +46,10 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
       model: "claude-haiku-4-5-20251001",
     },
     dryRun: false,
+    // Not under test here — no scenario in this file grants
+    // ask_chat_history with a real send in mind.
+    whatsapp: null,
+    attachmentStore: null,
   };
 }
 
@@ -61,6 +65,13 @@ function turnInput(
     capabilities: new Set(),
     group: null,
     providerMessageId: null,
+    // `null` deliberately — no `messages` row exists for these fixtures, so
+    // the memory extraction write path (gated on this being non-null) stays
+    // a no-op here rather than failing a foreign-key insert against a row
+    // that was never created.
+    sourceMessageId: null,
+    sentAt: new Date(),
+    isGroup: false,
   };
 }
 

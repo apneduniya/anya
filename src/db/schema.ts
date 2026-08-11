@@ -70,6 +70,31 @@ export const outboxStatusEnum = pgEnum("outbox_status", [
   "abandoned",
 ]);
 
+/** `evicted` is set by the scheduled age-based cleanup job (chat archive
+ * plan Phase 4), never a row delete — the `messages` row and its history
+ * context survive; only the R2 object and this row's "you can retrieve
+ * this" promise go away. `failed` covers a download that started (the
+ * message/kind was recognised) but never completed. */
+export const attachmentStatusEnum = pgEnum("attachment_status", [
+  "stored",
+  "evicted",
+  "failed",
+]);
+
+/** Mirrors `transport/types.ts`'s `AttachmentKind` — which WhatsApp media
+ * builder method (`.image()`/`.video()`/`.audio()`/`.document()`/
+ * `.sticker()`) sending this attachment back requires. Stored explicitly
+ * rather than inferred from `mimeType` at send time: a sticker and a plain
+ * image are frequently the exact same `image/webp` mimetype, so mimetype
+ * alone cannot reliably tell them apart. */
+export const attachmentKindEnum = pgEnum("attachment_kind", [
+  "image",
+  "video",
+  "audio",
+  "document",
+  "sticker",
+]);
+
 /** Memory visibility. Recall filters by the *asker's* role, not the subject's. */
 export const memoryScopeEnum = pgEnum("memory_scope", [
   "private",
@@ -80,8 +105,10 @@ export const memoryScopeEnum = pgEnum("memory_scope", [
 
 /**
  * Closed on purpose (agents/architecture/memory.md): there is deliberately no
- * `personality` or `sentiment_about` kind. Store what people said, not
- * conclusions drawn about them.
+ * `personality` or `sentiment_about` kind, with exactly one narrow, decided
+ * exception — `rapport` ("how to approach this person"), gated on recall by
+ * the `ask_rapport_memory` capability rather than open to every kind's
+ * default visibility rules. Every other kind stays fact-only.
  */
 export const memoryKindEnum = pgEnum("memory_kind", [
   "preference",
@@ -89,6 +116,7 @@ export const memoryKindEnum = pgEnum("memory_kind", [
   "commitment",
   "fact",
   "correction",
+  "rapport",
 ]);
 
 export const sentimentEnum = pgEnum("sentiment", [
@@ -637,6 +665,44 @@ export const memories = pgTable(
   (t) => [
     index("memories_subject_valid_idx").on(t.subjectJid, t.validTo),
     index("memories_scope_idx").on(t.scope),
+  ],
+);
+
+// ── Attachments ──────────────────────────────────────────────────────────────
+
+/**
+ * One row per captured attachment, keyed to the `messages` row it arrived
+ * in — never a hard delete when evicted (chat archive plan): the row and
+ * `messages.body`/history survive, only the R2 object goes away, so a
+ * later "I don't have that one anymore" is still an honest, sourced answer
+ * rather than the message simply vanishing from history.
+ */
+export const attachments = pgTable(
+  "attachments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => messages.id),
+    /** The object key inside the R2 bucket — never the vendor's own media
+     * id, so a storage adapter swap only changes `attachments/r2.ts`. */
+    r2Key: text("r2_key").notNull(),
+    kind: attachmentKindEnum("kind").notNull(),
+    mimeType: text("mime_type").notNull(),
+    /** Bytes, if known — some sources report it, some don't. */
+    fileSize: integer("file_size"),
+    fileName: text("file_name"),
+    status: attachmentStatusEnum("status").notNull().default("stored"),
+    capturedAt: ts("captured_at").notNull().defaultNow(),
+    /** Set by the eviction job (chat archive plan Phase 4) — never by a
+     * failed download, which is `status: "failed"` at capture time and
+     * never had an object to evict in the first place. */
+    evictedAt: ts("evicted_at"),
+  },
+  (t) => [
+    uniqueIndex("attachments_r2_key_key").on(t.r2Key),
+    index("attachments_message_idx").on(t.messageId),
+    index("attachments_status_captured_idx").on(t.status, t.capturedAt),
   ],
 );
 

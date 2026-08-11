@@ -37,6 +37,19 @@ export const CAPABILITY_KEYS = [
   "event_admin",
   /** Widen a memory's scope (e.g. private -> group). */
   "memory_promote",
+  /** Query a `rapport`-kind memory ABOUT SOMEONE ELSE. Never gates a
+   * person's own record — self-inspection (`/whatdoyouknow`) always shows a
+   * subject their own rapport rows regardless of this capability
+   * (agents/architecture/memory.md, "the rapport exception"). */
+  "ask_rapport_memory",
+  /** Search the raw chat/attachment archive (`archive/repository.ts`) —
+   * gates whether the tool exists at all, universally granted by default.
+   * The real protection is inside the query itself, not this key: a group
+   * message is visible to any asker; a DM message is visible only to its
+   * own participant or an asker holding `event_admin` (the same "counts as
+   * organiser" rule memory.md's recall path uses) — enforced regardless of
+   * whether this capability is held. */
+  "ask_chat_history",
 ] as const;
 
 export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];

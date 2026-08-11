@@ -9,6 +9,14 @@
 import type { McpServerConfig } from "@rocky-proxy/sdk";
 import type { CapabilityKey } from "../identity/capabilities.js";
 import {
+  ARCHIVE_MCP_SERVER_NAME,
+  ARCHIVE_TOOL_NAMES,
+} from "../tools/archive/server.js";
+import {
+  MEMORY_MCP_SERVER_NAME,
+  MEMORY_TOOL_NAMES,
+} from "../tools/memory/server.js";
+import {
   buildNotionMcpServerConfig,
   NOTION_MCP_SERVER_NAME,
   type NotionMcpConfig,
@@ -17,6 +25,18 @@ import {
   readToolNames,
   writeToolNames,
 } from "../tools/notion/tool-classification.js";
+
+/** Every MCP server name this codebase can construct a session with — the
+ * fixed list `mcpServerNameOf`/`unqualifyMcpTool` check a qualified tool
+ * name against. New servers register themselves here, not by teaching this
+ * module their name some other way. */
+const KNOWN_MCP_SERVER_NAMES = [
+  NOTION_MCP_SERVER_NAME,
+  MEMORY_MCP_SERVER_NAME,
+  ARCHIVE_MCP_SERVER_NAME,
+] as const;
+
+export { MEMORY_TOOL_NAMES, ARCHIVE_TOOL_NAMES };
 
 export interface SessionToolConfig {
   readonly mcpServers: Record<string, McpServerConfig>;
@@ -28,8 +48,9 @@ export interface SessionToolConfig {
  * docs, not assumed: `mcp__<server-name>__<tool-name>`. Distinct from the
  * `ServerName:tool_name` format the direct Messages API/Agent Skills use —
  * this one applies because `claude-cli` shells out to the `claude` CLI
- * binary, not the raw API. */
-function qualifyMcpTool(serverName: string, toolName: string): string {
+ * binary, not the raw API. Exported so `turn.ts` can qualify the memory
+ * server's tool names the same way, after it's actually started one. */
+export function qualifyMcpTool(serverName: string, toolName: string): string {
   return `mcp__${serverName}__${toolName}`;
 }
 
@@ -74,11 +95,24 @@ export function resolveSessionTools(
   };
 }
 
+/** Which known server a qualified tool name belongs to, or `null` if it
+ * doesn't match any of `KNOWN_MCP_SERVER_NAMES` — `permissions.ts` uses
+ * this to pick the right classifier (Notion's vendor-verified one, or
+ * `tools/memory/tool-classification.ts`'s self-authored one) instead of
+ * assuming every tool is Notion's. */
+export function mcpServerNameOf(qualifiedName: string): string | null {
+  for (const serverName of KNOWN_MCP_SERVER_NAMES) {
+    if (qualifiedName.startsWith(`mcp__${serverName}__`)) return serverName;
+  }
+  return null;
+}
+
 /** The bare tool name a `PermissionRequest.toolName` arrives as, stripped of
- * the `mcp__<server>__` qualifier — what `tool-classification.ts` expects. */
+ * whichever known server's `mcp__<server>__` qualifier it actually carries —
+ * generalized beyond Notion once a second self-authored server
+ * (`tools/memory/`) existed to also qualify its tool names this same way. */
 export function unqualifyMcpTool(qualifiedName: string): string {
-  const prefix = `mcp__${NOTION_MCP_SERVER_NAME}__`;
-  return qualifiedName.startsWith(prefix)
-    ? qualifiedName.slice(prefix.length)
-    : qualifiedName;
+  const serverName = mcpServerNameOf(qualifiedName);
+  if (serverName === null) return qualifiedName;
+  return qualifiedName.slice(`mcp__${serverName}__`.length);
 }

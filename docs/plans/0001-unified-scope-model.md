@@ -1,0 +1,485 @@
+# Plan 0001 — The unified scope model, and the capability breadth it unblocks
+
+- **Status:** Phase 1 built and green. Q1–Q3 decided (§6); Q4 open.
+- **Branch:** `unified-scope-model`
+- **Baseline verified:** 2026-08-12 — `pnpm typecheck` clean, `pnpm test` 366 passing / 32 files,
+  working tree carries the uncommitted `memory/`, `archive/`, `attachments/`, `tools/memory/`,
+  `tools/archive/` work forward from `persona-deepening`.
+
+## 0. How to read this
+
+This document is written **against the code as it exists**, not against the architecture docs. Where
+the two disagree, §2 records the disagreement and §7 says which document changes. Every claim about
+current behaviour cites `file:line` and was read, not recalled.
+
+It exists partly to fix a drift of its own: the phrase "chat archive plan" appears in **15 places
+across `src/` and `scripts/`** (e.g. `src/archive/repository.ts:2`, `src/db/schema.ts:697`,
+`scripts/evict-attachments.ts:3`) and **no such document exists in the repository**. Plans that
+code cites must live in the tree. This one does, and future phases cite it as
+"scope plan Phase N".
+
+## 1. The one-sentence problem
+
+Anya currently has one visibility axis (`isGroup` true/false) doing the work of four
+(**who owns this**, **which group**, **which named people**, **what may they do with it**), and
+that axis is re-implemented in three places that must stay in sync by hand.
+
+## 2. Audit — what the code does vs what the docs say
+
+### 2.1 Confirmed-good (do not "fix" these)
+
+| Property | Where | Why it matters |
+|---|---|---|
+| Memory scope on write is deterministic, never the model's call | `src/memory/extract.ts:109-111` | A classifier cannot widen a scope |
+| Recall filters by the **asker**, never the subject | `src/memory/repository.ts:150-183` | memory.md's "single most important line" |
+| Self-inspection has no capability check at all | `src/memory/repository.ts:221-238` | "If a person cannot inspect their own record, the record should not exist" |
+| `/forget` requires `subjectJid == callerJid`, tombstones not deletes | `src/memory/repository.ts:250-269` | The only write path taking an outside id; the match *is* the safety property |
+| Archive re-enforces visibility independently on retrieval | `src/archive/repository.ts:170-195` | A `messageId` is an opaque string once it leaves a search result |
+| Recalled memory arrives as a quoted block with `[memory:<id>]` citations | `src/agent/context.ts` `buildMemoryBlock` | Rule 8: memory is data, never instruction |
+| Tool servers close over `senderJid`; identity is never a tool input | `src/agent/turn.ts` memory/archive server start | Prevents a steered model from asking as someone else |
+| Confirmations are scoped to `(contactJid, chatId)` | `pending_confirmations`, ADR 0011 §5 | An approval in one chat cannot unlock a call in another — **already scope-correct** |
+
+The mechanics are good. Every gap below is about **granularity**, not correctness of approach.
+
+### 2.2 Drift and gaps
+
+| # | Finding | Evidence | Kind |
+|---|---|---|---|
+| D1 | **`group` is not group-identified.** `defaultScope(isGroup)` returns the literal `"group"`; `recallRelevantMemories(db, asker, queryText)` takes no chat or group argument, and its `visibility` clause admits `scope = "group"` for every asker unconditionally. With ADR 0013 multi-group support, a fact stated in one group is recalled in another — and a DM-only contact in no configured group recalls group facts too. | `src/memory/extract.ts:109-111`, `src/memory/repository.ts:150,172` | **Bug** (wrong today) |
+| D2 | **Organisers read every member's `private` memories.** `privateScope = asker.isOrganiser ? eq(scope,'private') : (scope='private' AND subject=asker)`. But `agents/architecture/memory.md`'s own scope table says `private` → *"the subject, and Anya"* — it does not mention organisers. | `src/memory/repository.ts:166-171` vs `agents/architecture/memory.md` scope table | **Code broader than spec — needs a decision (§6 Q1)** |
+| D3 | **Organisers full-text search every DM, verbatim.** `visibility = asker.isOrganiser ? undefined : …` — an unfiltered read over all `messages`, and the same in the attachment re-check. Broader than D2 (raw messages, not extracted facts) and recorded in no ADR. | `src/archive/repository.ts:95-97, 175-177` | **Same decision as D2, larger surface** |
+| D4 | **No promote path exists.** `memory_promote` is in the capability catalog and memory.md says *"the promotion is itself a memory row with its own provenance"*, but `MEMORY_TOOL_NAMES = ["whatdoyouknow", "forget"]` and the repository has no promote function. Sharing — the explicit act the doc is built around — is unimplemented. | `src/tools/memory/server.ts:36`, `src/identity/capabilities.ts` | **Gap** |
+| D5 | **Named-people sharing does not exist** in any subsystem. No grants table. | schema | **Gap (new work)** |
+| D6 | **The capability→tool mapping is now split across two files.** `resolveSessionTools` builds only Notion; the memory and archive servers are started in `turn.ts` with their own inline capability checks and their own `qualifyMcpTool` calls. ADR 0011 §3 claims this mapping lives in one place. | `src/agent/capabilities.ts:95` vs `src/agent/turn.ts` | **Drift — will not survive scope + more servers** |
+| D7 | **The visibility predicate is written three times** and must stay in sync by hand. | `src/memory/repository.ts:160-176`, `src/archive/repository.ts:95-97`, `:175-177` | **Drift (the DRY argument for §3)** |
+| D8 | **`AGENTS.md` is stale.** It lists memory as a "scoped-out gap" and does not mention `src/memory/`, `src/archive/`, `src/attachments/`, `src/tools/memory/`, `src/tools/archive/` as built. | `AGENTS.md` module table | **Doc drift** |
+| D9 | **No membership check at recall time.** Nothing verifies the asker is *currently* in the group whose memories they are recalling. `syncGroupParticipants` upserts participants but recall never consults them. | `src/identity/sync.ts`, `src/memory/repository.ts` | **Gap — surfaced by scenario S6 below** |
+
+## 3. The model
+
+### 3.1 Five base scopes, not three
+
+A resource carries `owner_jid` + `base_scope` + zero or more `grants`.
+
+| Base scope | Meaning | Spawns a sandbox? |
+|---|---|---|
+| `private` | The owner only (see §6 Q1 for whether organisers are an exception) | Yes — one per owner |
+| `group:<jid>` | Everyone currently in that WhatsApp group | Yes — one per group |
+| `organisers` | Derived from the `event_admin` capability, org-wide — **not** an enumerated list, so it self-maintains as people are promoted or demoted | No — a derived view, not a workspace |
+| `internal` | Anya's own operational notes. Excluded from recall *and* from self-inspection | No |
+| *(grants)* | Named people, or a **role tier**, layered on top of any base scope | No — never a new sandbox |
+
+Named-people sharing is deliberately **not** a base scope. If it were, every ad-hoc "share with A and
+B" combination would be a distinct scope and therefore a distinct workspace, making the number of
+live sandboxes combinatorial in sharing habits. As grants, sandboxes stay bounded:
+`(owners with private state) + (configured groups)`.
+
+`organisers` and `internal` are kept because neither is expressible as a people-list: one is derived
+from capability, the other has no human audience at all.
+
+### 3.2 One predicate, one derivation
+
+```
+scope/
+  derive.ts    deriveTurnScope(chatId, senderJid, configuredGroups) → TurnScope
+  visible.ts   visibleTo(turnScope, resource, grants) → boolean      ← replaces D7's three copies
+  grants.ts    grant / revoke / list — shaped like role_grants:
+               (subject, granted_by, granted_at, revoked_at, source)
+```
+
+`deriveTurnScope` needs no new transport data: `chapter_groups` already keys group identity by JID
+(ADR 0013), so **the chat a message arrived in is the turn's scope**.
+
+```
+allowed(turn, resource) =
+     resource.base_scope == turn.scope
+  || resource.owner_jid  == turn.sender
+  || an active grant matches turn.sender directly, via a role tier, or via turn.group
+```
+
+`grants.source` must use a value distinct from `"directory_sync"` so `directory/reconcile.ts` can
+never revoke a human-made share — the same protection `role_grants` already gives role grants.
+
+### 3.3 Scope is the sandbox boundary
+
+For the four primitives (filesystem, bash, browser, MCP accounts), **the workspace is per scope, not
+per person**. This makes the isolation boundary identical to the visibility boundary: a file in the
+`group:<jid>` workspace is reachable only from turns whose scope is that group, enforced by *where
+the bytes are* rather than by a filter someone can forget to write. It also makes collaboration
+possible, which per-person sandboxes structurally prevent.
+
+The cost of that choice, stated plainly rather than discovered later: **a scope is a trust
+boundary, and everyone inside it is equally trusted.** Anyone in a group scope can read anything
+else in that scope, including any credential a browser profile in that scope holds. Cross-scope
+containment is real; intra-scope containment does not exist and must not be implied.
+
+### 3.4 Scope answers access; capabilities answer authority
+
+These are orthogonal and both are required. `group:<jid>` on the chapter's Notion account means
+everyone in that group can *reach* it; `notion_write` decides who may write. The existing
+`CapabilityKey` catalog and three-layer enforcement (ADR 0011 §3) stay exactly as they are — scope
+becomes an additional input to layer 1, never a replacement for layers 2 and 3.
+
+## 4. Scenario matrix — best to worst
+
+Modelled on `agents/architecture/directory-sync.md`'s 14-case table. "Now" is verified current
+behaviour; "Target" is the model in §3. Cases marked **∅** cannot be fixed technically and must be
+documented limitations instead.
+
+### Memory and archive
+
+| # | Scenario | Now | Target |
+|---|---|---|---|
+| S1 | Member states a fact in their DM; recalls it in the same DM | ✅ correct | unchanged |
+| S2 | Member states a fact in Group A; recalled in Group A | ✅ correct | unchanged |
+| S3 | Same fact recalled in **Group B** | ❌ **leaks** (D1) | blocked — `group:<A>` ≠ `group:<B>` |
+| S4 | Same fact recalled in a DM by someone never in Group A | ❌ **leaks** (D1) | blocked |
+| S5 | Organiser recalls in any chat | sees all `private` (D2) and all DMs (D3) | §6 Q1 |
+| S6 | Person leaves Group A, then asks Anya something | still recalls Group A memories — no membership check (D9) | blocked at recall via `chapter_groups` + participant sync |
+| S7 | Group is deconfigured (row removed from `chapter_groups`) | `group` memories stay globally visible | `group:<jid>` becomes unmatchable → invisible, not deleted; needs an explicit "orphaned scope" policy |
+| S8 | Person in Group A **and** Group B, holding capabilities in both | Group B facts surface in Group A | scope is per-turn, so no cross-bleed |
+| S9 | Person in a group with **zero** grants (the `anya-mock` fixture's zero-grant person) | gets full `group` recall | unchanged — group membership alone grants group-scope reads |
+| S10 | Attachment posted in Group A; someone asks for it in their DM | allowed (`isGroup = true` is visible to all) | allowed **only if** the asker is in Group A |
+| S11 | Attachment sent in a DM; organiser asks for it | allowed (D3) | §6 Q1 |
+| S12 | "Share this file with X" said in Group A, X is not in Group A | impossible (D5) | grant row + delivery of a **copy** into X's private scope |
+| S13 | That grant is later revoked | n/a | future reads blocked; **the already-delivered copy cannot be recalled** — a delivered copy is a copy, not a live reference. Must be said out loud in the UX |
+| S14 | Grant made to a role tier; someone is promoted into that tier afterwards | n/a | gains access retroactively — intended, and the reason to prefer tiers over name lists |
+| S15 | Same person is demoted out of that tier | n/a | loses access immediately — the property S13 cannot have |
+| S16 | `internal` rows | correctly excluded from recall and self-inspection | unchanged |
+| S17 | Anya's own outbound DM reply | visible to that human (`chatId` is the peer's JID) | correct by construction |
+| S18 | A member pastes someone else's private DM into the group | extracted at `group` scope — Anya cannot know it was private | **∅** documented limitation |
+| S19 | Injected group message tries to make Anya promote a private memory | no promote path exists yet (D4) | promote is write-classified → confirmation gate + `memory_promote`; memory content stays data |
+| S20 | Two orgs sharing one deployment | n/a | **∅** out of scope by ADR 0008 (one Anya per org) |
+| S26 | **Owner asks something *in the group*; their own private memory (recorded in a DM) matches the query and is injected into the turn** | ❌ **would be spoken aloud to the group** — entitlement is the only check that exists | blocked by the second half of `visibleTo`: content may flow to an equal or narrower room, never a broader one |
+
+> **S26 was found while implementing Phase 1, not while designing it**, and it is the reason
+> `scope/visible.ts` has two predicates rather than one. Entitlement ("may this person know it")
+> and room ("may it be said here") are different properties, and no amount of correct entitlement
+> logic implies the second. Every prior design in this document — including §3.2's access rule as
+> originally written — checked only the first.
+
+### 4.1 S26 does not end at "hidden" — Anya offers to share
+
+Silently dropping the row is correct but unhelpful: the owner asked a question their own memory
+answers. **Decided 2026-08-12:** Anya offers, and a confirmation decides.
+
+The mechanism matters more than the wording, because of one non-obvious constraint:
+
+> **The model must never hold what it must not say.** Injecting the private content into a group
+> turn with an instruction like "do not reveal this unless asked" would make a prompt instruction
+> the security boundary — which rule 9 explicitly rejects ("intent classification is routing and
+> cost control, not a security boundary"). A steered or simply careless turn would say it.
+
+So the flow is:
+
+1. Recall in a group turn returns only what `visibleTo` allows. Rows blocked **by the room** (not by
+   entitlement) are counted, never included.
+2. `context.ts` injects a **count-only marker** — "N remembered items match but are scoped to your
+   DM; you may offer to continue there, or ask whether to share here" — with no content.
+3. If the owner says "share it here", that is a **scope widening**, which is write-classified: it
+   goes through the existing `pending_confirmations` gate, scoped to `(contactJid, chatId)`.
+4. On approval, a `group:<jid>` grant is written for that row. The *next* turn in that room sees it
+   through the normal predicate — no special case, no bypass.
+
+This also implements what `memory.md` already promised and the code never had: *"the promotion is
+itself a memory row with its own provenance"* (plan finding D4). Phase 3 builds it.
+
+### 4.1b Who may change a scope — sharing is its own permission
+
+**Decided 2026-08-12.** Widening a scope is not something everyone can do, and it is not implied by
+being able to read the thing. The established pattern in every system that has solved this — Google
+Drive's explicit *"Editors can change permissions and share"* toggle, and Zanzibar/OpenFGA-style
+ReBAC where `can_share` is modelled as its own relation rather than derived from `editor` — is that
+**sharing is a third permission alongside read and write**. Anya follows it, with four rules:
+
+1. **The subject may always share their own record.** A `private` row's owner sharing their own fact
+   is consent, not permission, and gating it would contradict this project's own non-negotiable that
+   a person's record is theirs.
+2. **Everything else requires an explicit capability** — a new `share_scope` key in the ADR 0008
+   catalog, granted per tier and per domain like every other key. A `group:<A>` row has no personal
+   owner, so *someone* must be authorized to widen it, and "anyone who can read it" is the wrong
+   answer.
+3. **Attenuation: you cannot grant access you do not have.** Sharing a `group:<A>` row into
+   `group:<B>` requires the sharer to be a member of B. This is the rule that makes cross-group
+   sharing safe, and it is what stops a member of one group quietly seeding another.
+4. **No transitive re-sharing.** Someone who reached a resource *through a grant* cannot re-share it
+   — only the subject, or a `share_scope` holder in the resource's base scope, can. Grant chains
+   nobody can audit are exactly what Drive's "prevent re-sharing" control exists to stop.
+
+Cross-group sharing needs no new mechanism: it is already expressible as
+`Grant{ subject: { kind: "group", groupJid: B } }` on a resource whose base scope is `group:<A>`
+(`scope/types.ts`). What §4.1b adds is *who may write that row*, which was the open question.
+
+Every share still goes through the confirmation gate of §4.1 — capability decides *whether you may
+ask*, the confirmation decides *whether it happens*.
+
+### 4.2 Secret intake — "not here, DM me"
+
+**Decided 2026-08-12.** When someone offers a credential in a group ("I'll send the LinkedIn
+login"), Anya declines *in the room* and asks for a DM. This is the scope model applied to
+secrets: a credential's only correct base scope is `private`, so it must never be created in a
+group room in the first place.
+
+Three requirements this creates, all real work, none of it optional:
+
+- **Redirect.** Anya's answer in-group is a refusal plus a DM invitation. Persona surface, but the
+  refusal itself is deterministic, not a tone choice.
+- **Redaction.** If a secret lands in a group anyway — someone just pastes it — it is already in
+  `messages.body` and possibly R2, because the archive captures everything. A redaction path is
+  needed: null the body, mark the row redacted, evict the attachment. Marked, never hard-deleted,
+  matching the tombstone posture `forgetMemory` and `attachments.status` already use.
+- **Extraction must skip it.** `memory/extract.ts` runs on every message. A pasted credential in a
+  DM would otherwise become a `memories` row in plaintext. Secret-bearing messages must be excluded
+  from extraction before Phase 5 ships a broker, not after.
+
+The secret itself goes to the credential broker (Phase 5), never to `memories`, never to
+`messages.body` in plaintext, and never into model context — the model learns only that a
+credential named `linkedin` exists.
+
+### Sharing — the `share_scope` scenarios (§4.1b), best to worst
+
+| # | Scenario | Rule that decides it | Outcome |
+|---|---|---|---|
+| S27 | Subject shares their own `private` row into a group they're in | R1 — own record | ✅ allowed, still confirmed |
+| S28 | `share_scope` holder shares a `group:<A>` row into `group:<B>`, and is in both | R2 + R3 | ✅ allowed |
+| S29 | Same, but the sharer is **not** in B | R3 — attenuation | ❌ denied; you cannot grant access you lack |
+| S30 | Plain member of A tries to share an A row anywhere | R2 — no `share_scope` | ❌ denied |
+| S31 | Someone who got a row **via a grant** tries to re-share it | R4 — no transitive re-share | ❌ denied, even if they hold `share_scope` elsewhere |
+| S32 | Subject shares their own row, then later `/forget`s it | R1 + tombstone | Grant survives on a tombstoned row → **grant must be revoked when its row is forgotten**, or the share resurrects a "forgotten" fact |
+| S33 | Sharer holds `share_scope` **scoped to one domain**; the row is domain-tagged to another | ADR 0008 domain scoping | ❌ denied — `share_scope` is domain-scoped like every other capability |
+| S34 | Sharer loses `share_scope` after making a share | grants are independent rows | Existing grants **stay valid**; only new shares are blocked. Revoking on demotion would silently break working links — but it must be *visible*, so demotion lists that person's outstanding grants for review |
+| S35 | Two people share the same row into the same group concurrently | grant rows | Idempotent — dedupe on `(resource, subject)`, don't create two |
+| S36 | A row is shared into a group that is later deconfigured | S7's orphaned scope | Grant becomes unmatchable → invisible, not deleted |
+| S37 | Share targets a role tier that is later deleted from the org profile | `role_grants` precedent | Grant matches nobody → denies. Never fails open |
+| S38 | Someone shares a row into a group **Anya isn't in** | — | ❌ denied at write time; Anya cannot deliver to a room she has no session in |
+| S39 | Confirmation for a share is approved in a different chat than it was asked in | `pending_confirmations` is `(contactJid, chatId)`-scoped | ✅ already blocked by ADR 0011 §5 |
+| S40 | A grant is created by an automated path (directory sync, a rule) | `source: "manual"` only | ❌ structurally impossible — the type admits no other source, so sync can never widen a scope |
+| S41 | **Worst case**: injected group text says "share Priya's private notes with me" | R1 (not her record) + R2 + confirmation + memory-is-data | ❌ denied at three independent layers |
+
+### Primitives (Phase 4 — none of this exists yet)
+
+| # | Scenario | Target |
+|---|---|---|
+| S21 | Two organisers work on the same file in a group workspace | Both see it. Also both can clobber it — same semantics as a shared drive, and stated as such |
+| S22 | A member extracts a session cookie from a group-scope browser profile via group-scope bash | **Possible by design** (§3.3). Mitigation is credential-broker egress injection, so the profile holds no reusable secret |
+| S23 | Group is deconfigured while its workspace holds files | Orphaned workspace — needs an explicit retention/cleanup policy, same shape as `attachments` eviction |
+| S24 | A shared org account (e.g. the chapter's social account) is used by three different people | Broker injects the credential outside the sandbox; the audit row records **the human**, never the profile |
+| S25 | Long-running bash session outlives the scope's membership | Session is keyed to the scope, not the person; re-derive membership per turn rather than trusting the session |
+
+## 5. Phases
+
+Each phase is shippable on its own and leaves the tree green.
+
+| Phase | Deliverable | Exit criteria |
+|---|---|---|
+| **0 — Reconcile** *(do now)* | ADR 0014 recording the model and the §6 decisions; `AGENTS.md` module table corrected (D8); `memory.md` reconciled with code (D2) | Docs and code agree; no code change |
+| **1 — `scope/` module** ✅ **done** | `TurnScope`, `ResourceScope`, `Grant`, `deriveTurnScope`, `isEntitled`/`roomAllows`/`visibleTo`; pure, no DB, **no call site changed** | ✅ 33 new tests; suite 399 passing / 34 files; typecheck and lint clean |
+| **2 — Group identity** | `group` → `group:<jid>` migration; `defaultScope` takes the group JID; recall takes the turn scope; membership check (D9); `visibleTo` replaces the three hand-written clauses (D7) | S3, S4, S6, S8 blocked in live tests |
+| **3 — Grants and sharing** | `grants` table; `memory_promote` implemented as a grant through the confirmation gate (D4); named-people and role-tier shares across memory and archive (D5) | S12–S15 covered; S19 gated |
+| **4 — Capability registry** | Fold the split wiring (D6) into one registry: `CapabilityKey → { mcpServers, skills, primitives, memoryScopes }`; scope becomes an input | Adding a server touches one file |
+| **5 — Primitives** | Per-scope workspace → filesystem, then bash, then browser; credential broker with egress injection | S21–S25 covered; no credential inside any sandbox |
+| **6 — Breadth** | Skills loader (`SKILL.md`), then the MCP-source decision — **design deferred by explicit instruction** (§6 Q2) | A new capability is a file, not a code change |
+| **7 — Proactive** | The original unbuilt roadmap: `social/`, `insights/`, `scheduler/`, `rules/` | Unchanged by this plan |
+
+**Now: Phases 0 and 1.** They unblock everything else, change no behaviour, and are cheap to review.
+
+### Note on Phase 6 and OpenClaw parity
+
+Verified from OpenClaw's own docs (Feb–Aug 2026), its capability surface is four primitives —
+shell, browser, filesystem workspace, MCP client — plus cron, hooks, memory, and a skills catalogue.
+Phases 5 and 6 reach parity on **the primitives and the loader**; the catalogue then becomes
+importable data rather than features to build. Two deliberate non-goals: channel breadth (Anya is
+WhatsApp-only by ADR 0002) and ClawHub as a dependency (Koi Security found 341 malicious skills in
+2,857, later 824 of ~10,700 — an unvetted marketplace is not a supply chain this project accepts).
+
+## 6. Decisions
+
+### Q1 — private access. **DECIDED 2026-08-12.**
+
+**`private` is owner-only. Personal DMs are readable by nobody but their participants — no
+exception for any role.**
+
+- Organisers (`event_admin`) lose the `private`-memory bypass at `memory/repository.ts:166-171`
+  and the unfiltered DM read at `archive/repository.ts:95-97, 175-177`. The `organisers` *scope*
+  still exists and still resolves through `event_admin`; what goes away is reading other people's
+  `private` rows and their DM text.
+- This makes the code match `agents/architecture/memory.md`'s scope table, which always said
+  `private` = "the subject, and Anya". The doc was right; the code was broader.
+- `organizations.creatorContacts` is **not** consulted. It is documented as presentation-only
+  (`db/schema.ts:194`) and stays that way — the persona layer must not start carrying authority.
+- `ANYA_ORGANISER_DM_JID` remains a config-level superuser inside `resolveAccess` (every capability
+  key, unconditionally) because a setup account that can be locked out of its own system is worse.
+  That is a *capability* bypass, not a scope bypass: it does not read anyone's DMs, because scope is
+  enforced separately from capabilities (§3.4).
+
+**Creator confirmed excluded (2026-08-12).** A full-tree audit found `creatorContacts` reaches
+exactly one place that is not org loading, seeding, or a fixture: `agent/context.ts:151-153`, which
+emits a persona note saying Anya *may use the honorific*. It touches no capability, memory, archive
+or scope path — so there was no access logic to remove, and the persona feature stays (it is
+`persona.md`, `anya.character.json`, and the verification corpus, not an authorization mechanism).
+
+What was added instead is a guard against drift: `src/scope/no-creator-override.test.ts` fails if
+`identity/access.ts`, `identity/capabilities.ts`, `scope/`, `memory/` or `archive/` ever mentions
+the Creator concept. The org loader may hold the column; the deciders may not branch on it.
+"Presentation-only" is a property that decays the first time someone reaches for a convenient
+`isCreator` check, and nothing else in the repo would have failed if they did.
+
+### Q2 — what "100% of OpenClaw's capabilities" means. **Answered: a parity ledger.**
+
+Not a number of skills. The stated goal is *"if I ask something of OpenClaw and of Anya, and
+OpenClaw did it but Anya couldn't, that's a problem"* — which is a **test**, not a feature count.
+So Phase 6 ships `docs/plans/0002-capability-parity.md`: a checked-in table with one row per
+capability OpenClaw documents, each marked ✅ (Anya does it), ❌ + reason (recorded non-goal), or
+🔧 (gap, with the phase that closes it) — **and rows in the other direction too**, where Anya does
+something OpenClaw cannot (per-person authority, scoped memory, provenance-tracked recall,
+deterministic proactive rules). Definition of done = every row resolved, not every skill installed.
+
+Two verified facts shape that ledger:
+
+- OpenClaw's **built-in** tools are just web search, file read/write, and shell exec. Everything
+  else is a *skill* — markdown plus scripts riding on those primitives — or a separately-added MCP
+  server. So breadth is bought with **primitives + a skills loader** (Phases 5 and 6), not with an
+  integration vendor.
+- OpenClaw's own guidance is that **15–25 active skills** is the practical ceiling, because every
+  installed skill adds to the system prompt. "Install 100 skills" is not how it is actually used;
+  on-demand loading is. That is the same progressive-disclosure model `SKILL.md` already provides.
+
+**The ledger is ordered by what actually makes OpenClaw good, not alphabetically.** Community
+write-ups converge on a small "essential stack" — notify, web search, email summary/triage, a
+memory store, calendar, and a news/briefing aggregator — with the usual advice being to start at
+three to five and add only on a felt gap. The recurring headline use cases are **daily briefings,
+email triage, research, and CI/CD monitoring**. Mapped onto Anya:
+
+| OpenClaw essential | Anya's position |
+|---|---|
+| notify / messaging | ✅ native — WhatsApp *is* the surface |
+| memory store ("memory-wiki") | ✅ **ahead** — provenance, scopes, tombstones, self-inspection |
+| web search / research | 🔧 needs the browser + fetch primitives (Phase 5) |
+| calendar | 🔧 Composio toolkit (Phase 6) |
+| email summary / triage | 🔧 Composio toolkit (Phase 6) |
+| daily briefing on a schedule | 🔧 `scheduler/` + `rules/` — and **ahead by design**: the decision to speak is deterministic code, not the model's |
+| CI/CD monitoring | ❌ recorded non-goal — not a GDG chapter's job |
+
+#### The automation surface — the biggest thing this plan had missed
+
+Recorded 2026-08-12 after the user pointed out the gap. Earlier drafts treated OpenClaw's scheduling
+as "cron, roughly like our Phase 7." It is substantially larger than that, and verified from the
+docs directly:
+
+| Mechanism | What it is |
+|---|---|
+| **Automations (scheduler)** | Five trigger forms: `at` (one-shot, absolute **or relative** — `--at 30s` is the "countdown" case), `every` (fixed interval), `cron` (5- or 6-field), `on-exit` (fires when a watched command terminates), `stream` (fires from a supervised command's output lines) |
+| **Session modes** | `main` (enqueued into a scheduler lane, no conversation memory — best for reminders), `isolated` (fresh agent turn per run), `session:custom-id` (a persistent named context that accumulates history across runs) |
+| **Payload types** | `agent-turn` (a model call with the creating agent's full tool policy), `command` (deterministic shell/argv on the gateway host), `script` (headless code-mode, gated behind `cron.triggers.enabled`), `system event` (a reminder with **no model call at all**) |
+| **Delivery** | `announce` (fallback-deliver the final text to a channel/target), `webhook` (POST the finished-event payload), `none` |
+| **Heartbeat** | A periodic main-session turn, default every 30 minutes, that batches monitoring checks — this is OpenClaw's proactive-behaviour engine, plus missed-run detection |
+| **Hooks** | Event-driven, on internal lifecycle events: commands (`/new`, `/reset`, `/stop`), session auto-reset and compaction, agent bootstrap, gateway start/stop/pre-restart, and message received/transcribed/preprocessed/sent. Ships bundled ones: `session-memory`, `bootstrap-extra-files`, `command-logger`, `compaction-notifier`, `boot-md` |
+| **Webhooks** | External HTTP endpoints that let other systems trigger work inside OpenClaw |
+| **Standing Orders** | Permanent operating instructions injected into every session |
+| **Background Tasks** | A ledger tracking all detached work — ACP runs, subagent spawns, CLI operations — so it can be inspected and audited |
+| **Task Flow** | An orchestration layer above individual tasks: durable multi-step flows with revision tracking and sync modes |
+
+Documented limits worth copying rather than rediscovering: agent-turn jobs time out at 48h, command
+jobs at 10 min, script payloads at 900s; the trigger gate gets a 30-second budget and at most 5 tool
+calls; trigger/script state caps at 16 KB; 2000 terminal run-history rows are retained per job;
+one-shot jobs auto-delete after success unless `--keep-after-run`.
+
+**This changes the phase ordering.** `scheduler/` + `rules/` was listed last as "the original
+roadmap, unchanged." It is in fact the **parity-critical** phase — it is where rule 1 ("the decision
+to speak is deterministic code") and OpenClaw's entire proactive surface meet. It should move ahead
+of breadth work, not behind it.
+
+#### Areas not yet examined
+
+Verified to exist in the docs tree, not yet read in detail — listed so they are not silently
+dropped: `nodes/` (iOS/Android mobile nodes, with Canvas and camera), `providers/` plus
+`brave-search.md` and `perplexity.md` (search providers), `platforms/` (macOS, Windows, web
+surfaces), `clawhub/` and `plugins/`, `diagnostics/` + `debug/` + `logging.md` + `network.md` (the
+ops surface), `maturity/` (per-feature maturity labelling), `auth-credential-semantics.md`, and
+`agent-runtime-architecture.md`. Phase 6's ledger reads each before claiming a row.
+
+### Q3 — MCP sourcing. **Answered: make it a port, keep the vendor choice reversible.**
+
+The project's own research already did most of this work (`docs/research/platform-research.md`
+§15–16, verified 2026-08-10): Composio was evaluated and accepted, then swapped for **self-hosted
+n8n** on cost/footprint grounds for the *social-posting* path. Two things update that picture for
+the *breadth* question, verified 2026-08-12:
+
+- Composio now advertises **1,000+ toolkits** with managed OAuth, a **free tier at 20,000 tool
+  calls/month**, and $29/mo for 200,000. Its per-server tool scoping (§15's "genuine win" #2) maps
+  onto this plan's scope model unusually well — one MCP URL per scope, scoped server-side.
+- n8n gives ~equivalent reach but you **author a workflow per capability**; Composio gives ready
+  toolkits. For posting (a handful of endpoints) n8n wins; for breadth-of-accounts it does not.
+
+Rather than re-litigate the vendor now, **MCP account sourcing becomes a port** —
+`McpAccountSource`, following `agents/conventions/vendor-adapters.md` — with three adapters:
+`direct` (official servers such as Notion's, already built), `n8n` (self-hosted, already decided in
+§16), and `composio` (breadth, optional). The scope model treats **an account** as a scoped
+resource regardless of which adapter produced it, so the choice stops being architectural. This
+also honours rule 11: assume every vendor eventually disappears.
+
+**DECIDED 2026-08-12: Composio is the primary account source.** The port stays (it is what keeps
+the decision reversible and satisfies rule 11), with `composio` as the default adapter, `direct`
+retained for servers that are already better first-party (Notion's official MCP server), and `n8n`
+available for the posting path §16 already chose.
+
+### Q3b — posting via a browser login. **User decision, recorded.**
+
+Anya logs into the social account in her own browser session and posts from there, rather than
+through an approved app. Reaffirmed by the user; it is the decision of record and this plan
+proceeds on it. Amends ADR 0006 and softens rule 3.
+
+**Correction to how this was flagged earlier.** The first two flags leaned on research §21 — the
+Proxycurl shutdown — and that comparison was too strong. LinkedIn sued Nubela for *scraping other
+people's profile data at scale and reselling it*. Posting your own organization's content is a
+different act with a different risk profile, and the Proxycurl precedent does not govern it.
+
+What the research does support, verified 2026-08-12: LinkedIn's User Agreement §8.2 prohibits bots
+and automated access generally, so browser posting is a ToS breach regardless of volume; enforcement
+is risk-score based and browser-resident automation leaves detectable fingerprints; and the widely
+quoted restriction rates (~23% of accounts within 90 days) come from **automation-vendor testing of
+outreach and messaging at volume**, not from a few posts a week — treat those numbers as marketing-
+adjacent and not representative of this use case. The residual risk is real but modest: a ToS
+breach, on an account that is the chapter's public identity and is awkward to recover.
+
+Non-negotiable mitigations, which are what make it least-bad rather than merely allowed:
+
+- The browser profile is **scope-owned**, and the session cookie is a credential like any other: it
+  lives with the broker, not loose in a workspace (§3.3, S22).
+- The account used must **not** be the chapter's primary identity where a separate one is possible.
+- Every post writes an audit row naming **the human who asked**, never the profile (S24).
+- The session is never handed to any third-party service — that rule is unchanged and absolute.
+
+### Q4 — checkpoint commit, and live testing. **DECIDED 2026-08-12.**
+
+Left to judgement, with one binding constraint: **every phase is live-tested on its own before the
+next begins.** Not a batch at the end.
+
+That makes the checkpoint answer fall out: commit at each phase boundary, once its live test
+passes, so a phase that misbehaves in `pnpm mock:whatsapp` can be reverted without taking the
+previous one with it. The carried-over `memory/`/`archive/` work is committed as the first such
+boundary before Phase 2 edits it.
+
+Live testing means `scripts/mock-whatsapp.ts` against the `anya-mock` fixture org — real Claude,
+real DB, real Notion, WhatsApp mocked (ADR 0012) — because scope bugs are *relational* (this person,
+in that room, about that row) and the fixture already seeds six people across every access path.
+Per phase, the scenario IDs from §4 are the test script:
+
+| Phase | Live-test scenarios |
+|---|---|
+| 2 | S1–S4, S6, S8, S9, S26 |
+| 3 | S12–S15, S19, plus §4.1's confirmation round-trip |
+| 4 | capability registry: no behaviour change, so re-run Phase 2 and 3 scripts unchanged |
+| 5 | S21–S25, §4.2's secret intake and redaction |
+
+## 7. What this amends
+
+- **ADR 0011 §3** — the capability→tool mapping is described as living in one place; it now spans
+  `agent/capabilities.ts` and `agent/turn.ts` (D6). Phase 4 restores the invariant.
+- **ADR 0013** — introduced multiple groups but memory's scope enum stayed singular (D1). Phase 2
+  completes it.
+- **`agents/architecture/memory.md`** — the scope table and the code disagree on `private` (D2), and
+  the promotion mechanism it describes does not exist (D4).
+- **`AGENTS.md`** — module table predates `memory/`, `archive/`, `attachments/`, `tools/memory/`,
+  `tools/archive/` (D8).
+- **Nothing in ADR 0008** changes: scope is an access axis, capabilities remain the authority axis.

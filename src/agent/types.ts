@@ -32,6 +32,17 @@ export interface AgentTurnInput {
    * vendor gave none — `context.ts`'s recent-history block excludes the
    * triggering message itself by this when available (`history.ts`). */
   readonly providerMessageId: string | null;
+  /** This message's own internal `messages.id` row, as returned by
+   * `recordInboundMessage` — `null` when recording failed or this was a
+   * redelivered duplicate (`onConflictDoNothing`). The memory ledger's
+   * write path (`memory/extract.ts`) requires this as `sourceMessageId`;
+   * `null` here means "nothing to extract from," not an error. */
+  readonly sourceMessageId: string | null;
+  /** When this message was actually sent, per the vendor — the extraction
+   * write path records this as `observedAt`, distinct from whenever the
+   * classifier call itself happens to run. */
+  readonly sentAt: Date;
+  readonly isGroup: boolean;
 }
 
 export interface AgentTurnResult {

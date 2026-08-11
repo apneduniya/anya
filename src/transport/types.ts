@@ -84,6 +84,38 @@ export interface InboundImage {
   download(): Promise<Buffer>;
 }
 
+/** Every media kind zaileys' real `MediaAttachment.type` union actually
+ * carries (verified against `node_modules/zaileys/dist/events/context.d.ts`
+ * while building the chat archive — `type: 'image' | 'video' | 'audio' |
+ * 'document' | 'sticker'`), not assumed from documentation. */
+export type AttachmentKind = "image" | "video" | "audio" | "document" | "sticker";
+
+/**
+ * The generalized inbound attachment — every media kind, for archival
+ * capture (the chat/attachment archive), distinct from `InboundImage`
+ * above (vision-specific, a closed mimetype union, only ever downloaded
+ * post-trigger). `mimeType` here is a plain string, not a closed union: this
+ * is for storing whatever was actually sent, not for feeding a vision API
+ * with a fixed accepted-type list — the two constraints are genuinely
+ * different, so they stay two different types rather than one type serving
+ * both masters.
+ *
+ * `download()` here may be called independently of, and in addition to,
+ * `InboundImage.download()` on the same message — confirmed safe by reading
+ * zaileys' actual implementation (not assumed): each call re-invokes
+ * Baileys' `downloadMediaMessage` fresh against the message's own
+ * encryption keys, not a single-use stream tied to one JS object, so
+ * calling it twice costs a second network fetch, never a "stream already
+ * consumed" error or an empty second result.
+ */
+export interface InboundAttachment {
+  readonly kind: AttachmentKind;
+  readonly mimeType: string;
+  readonly fileName: string | null;
+  readonly fileSize: number | null;
+  download(): Promise<Buffer>;
+}
+
 export interface InboundMessage {
   /**
    * Provider-supplied message id, if the vendor exposed one. Nullable — some
@@ -105,6 +137,13 @@ export interface InboundMessage {
    * `null` for an image whose mimetype didn't map (degrades safely, same
    * "unsupported" convention as `MessageKind`, never a thrown error). */
   readonly image: InboundImage | null;
+  /** Present for any of `AttachmentKind`, independent of `image` above — see
+   * `InboundAttachment`'s doc comment on why these are two separate fields
+   * rather than one serving both the vision and archival use cases. `null`
+   * for kinds with no media at all (text, poll, system, unsupported), and
+   * also `null` when the vendor's media object doesn't structurally match
+   * (same degrade-safely convention as everything else in this file). */
+  readonly attachment: InboundAttachment | null;
   /** Raw "was Anya tagged" signal. transport makes no decision from this — it is
    * the trigger-gate's input (phase 3), not transport's business. */
   readonly isMentioned: boolean;
@@ -158,6 +197,20 @@ export interface TransportCapabilities {
   readonly groupAdminFlags: boolean;
   /** Can `sendSticker` actually deliver one? */
   readonly stickers: boolean;
+  /** Can `sendAttachment` actually deliver one? */
+  readonly attachments: boolean;
+}
+
+/** Options for `sendAttachment` — a `caption` is meaningful for
+ * image/video/document; `fileName` is meaningful (indeed, mandatory
+ * downstream — WhatsApp's own document-message shape requires one) only
+ * for `kind: "document"`. Neither applies to `sticker`; the adapter simply
+ * ignores whichever doesn't apply to the given kind rather than rejecting
+ * the call — see `AttachmentKind`'s doc comment on why send and capture
+ * share this vocabulary. */
+export interface SendAttachmentOptions {
+  readonly caption?: string;
+  readonly fileName?: string;
 }
 
 /**
@@ -213,6 +266,22 @@ export interface WhatsAppTransport {
     chatId: Jid,
     source: Buffer,
     options?: { readonly animated?: boolean },
+  ): Promise<SendResult>;
+
+  /**
+   * Sends a real attachment — an image/video/audio/document/sticker Anya
+   * is handing back, e.g. something `tools/archive/`'s `send_attachment`
+   * tool retrieved from the chat archive. Backs `capabilities.attachments`;
+   * callers must check the flag rather than assume every adapter supports
+   * it (rule 4, same as `stickers`). Rejects fast, same posture as
+   * `send()`/`sendSticker()`, if not connected.
+   */
+  sendAttachment(
+    chatId: Jid,
+    kind: AttachmentKind,
+    body: Buffer,
+    mimeType: string,
+    options?: SendAttachmentOptions,
   ): Promise<SendResult>;
 
   /**

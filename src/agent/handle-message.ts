@@ -12,6 +12,8 @@
  * owned them, this is not a second copy of any of them.
  */
 import { readFile } from "node:fs/promises";
+import { recordAttachment } from "../attachments/repository.js";
+import type { AttachmentStore } from "../attachments/types.js";
 import type { ChapterGroup } from "../identity/groups.js";
 import type { Organization } from "../identity/organization.js";
 import { isTriggered, resolveAccess } from "../identity/index.js";
@@ -38,10 +40,15 @@ export interface MessageHandlerDeps {
   readonly sessionFactory: RunTurnDeps["sessionFactory"];
   /** Narrower than the full `WhatsAppTransport` port — this function's
    * dependency surface stays exactly what it uses. `capabilities` is
-   * needed to check `stickers` before ever attempting `sendSticker`. */
+   * needed to check `stickers`/`attachments` before ever attempting
+   * `sendSticker`/`sendAttachment`. `sendAttachment` itself is only ever
+   * called from inside `runTurn` (via `tools/archive/server.ts`'s
+   * `send_attachment` tool, threaded through as `RunTurnDeps.whatsapp`) —
+   * kept in this same Pick rather than a second one, since it's still the
+   * same "exactly what this module's dependency surface uses" posture. */
   readonly transport: Pick<
     WhatsAppTransport,
-    "send" | "sendSticker" | "capabilities"
+    "send" | "sendSticker" | "sendAttachment" | "capabilities"
   >;
   /** `messages.sourceVendor` — "zaileys" in production, "mock" for the local
    * testing environment (`scripts/mock-whatsapp.ts`). */
@@ -68,6 +75,54 @@ export interface MessageHandlerDeps {
   readonly groupTriggerRules: readonly TriggerRule[];
   readonly volumeTracker: MessageVolumeTracker;
   readonly dryRun: boolean;
+  /** `null` when R2 isn't configured (`attachments/r2.ts`'s `isR2Configured`)
+   * — the feature simply doesn't activate, same posture as `notion` above. */
+  readonly attachmentStore: AttachmentStore | null;
+}
+
+/**
+ * Unconditional — every chat the account is in, independent of the trigger
+ * gate and the configured-group check below, matching how
+ * `recordInboundMessage` already behaves and the chat archive plan's own
+ * "capture scope: every chat" decision. `sourceMessageId` being `null`
+ * (recording failed, or this was a redelivered duplicate) means there is no
+ * `messages` row to attach a captured object to, so this is skipped rather
+ * than attempted with no FK target.
+ *
+ * Calls `message.attachment.download()` independently of whatever
+ * `turn.ts` does with `message.image` later for the same message — see
+ * `InboundAttachment`'s doc comment (`transport/types.ts`) on why calling
+ * `download()` twice on the same message is a real but small bandwidth
+ * cost, not a correctness risk, confirmed by reading zaileys' actual
+ * implementation rather than assumed.
+ */
+export async function captureAttachment(
+  deps: Pick<MessageHandlerDeps, "db" | "log" | "attachmentStore">,
+  message: InboundMessage,
+  sourceMessageId: string | null,
+): Promise<void> {
+  if (deps.attachmentStore === null) return;
+  if (message.attachment === null) return;
+  if (sourceMessageId === null) return;
+
+  try {
+    const bytes = await message.attachment.download();
+    const key = `attachments/${sourceMessageId}`;
+    await deps.attachmentStore.put(key, bytes, message.attachment.mimeType);
+    await recordAttachment(deps.db, {
+      messageId: sourceMessageId,
+      r2Key: key,
+      kind: message.attachment.kind,
+      mimeType: message.attachment.mimeType,
+      fileSize: bytes.byteLength,
+      fileName: message.attachment.fileName,
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, chatId: message.chatId, kind: message.attachment.kind },
+      "failed to capture an inbound attachment",
+    );
+  }
 }
 
 /**
@@ -90,7 +145,7 @@ export function handleIncomingMessage(
   message: InboundMessage,
 ): void {
   void (async () => {
-    await recordInboundMessage(
+    const sourceMessageId = await recordInboundMessage(
       deps.db,
       deps.clock,
       message,
@@ -100,7 +155,10 @@ export function handleIncomingMessage(
         { err, chatId: message.chatId },
         "failed to record inbound message",
       );
+      return null;
     });
+
+    await captureAttachment(deps, message, sourceMessageId);
 
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
     // resolution. Anya only ever reacts within a configured group or the
@@ -200,6 +258,8 @@ export function handleIncomingMessage(
         provider: deps.provider,
         confirmationClassifier: deps.confirmationClassifier,
         dryRun: deps.dryRun,
+        whatsapp: deps.transport,
+        attachmentStore: deps.attachmentStore,
       },
       {
         senderJid: message.senderJid,
@@ -210,6 +270,9 @@ export function handleIncomingMessage(
         capabilities,
         group,
         providerMessageId: message.id,
+        sourceMessageId,
+        sentAt: message.sentAt,
+        isGroup: message.isGroup,
       },
     );
 

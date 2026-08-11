@@ -46,6 +46,8 @@ const profile: OrganizationProfile = {
         publish_social: true,
         event_admin: true,
         memory_promote: true,
+        ask_rapport_memory: true,
+        ask_chat_history: true,
       },
     },
     {
@@ -60,6 +62,8 @@ const profile: OrganizationProfile = {
         ask_insight_summary: true,
         ask_insight_full: true,
         notion_write: true,
+        ask_rapport_memory: true,
+        ask_chat_history: true,
       },
     },
     {
@@ -71,6 +75,8 @@ const profile: OrganizationProfile = {
         ask_own_memory: true,
         ask_insight_summary: true,
         notion_write: true,
+        ask_rapport_memory: true,
+        ask_chat_history: true,
       },
     },
     {
@@ -82,6 +88,10 @@ const profile: OrganizationProfile = {
         ask_status: true,
         ask_own_memory: true,
         ask_insight_summary: true,
+        // Universal, same posture as ask_own_memory — the DM-privacy
+        // protection is enforced inside the query itself
+        // (archive/repository.ts), not by withholding this capability.
+        ask_chat_history: true,
       },
     },
   ],

@@ -49,6 +49,7 @@ import {
   resolveDefaultProvider,
 } from "../src/agent/rocky/index.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
+import { createR2AttachmentStore, isR2Configured } from "../src/attachments/r2.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
 import { getChapterGroups, getOrganization } from "../src/identity/index.js";
@@ -135,6 +136,21 @@ async function main(): Promise<void> {
   const { rules: groupTriggerRules, volumeTracker } =
     await buildGroupTriggerSetup(config, { clock: systemClock, log });
 
+  // Real R2 if configured, same as production (ADR 0012: this environment
+  // is "real Claude, real Notion, real DB, mocked WhatsApp only") — though
+  // the mock transport's `receiveMessage` only ever injects text messages
+  // today, so this has nothing to actually capture yet.
+  const r2Config = {
+    accountId: config.attachments.r2AccountId,
+    accessKeyId: config.attachments.r2AccessKeyId,
+    secretAccessKey: config.attachments.r2SecretAccessKey,
+    bucketName: config.attachments.r2BucketName,
+    endpoint: config.attachments.r2Endpoint,
+  };
+  const attachmentStore = isR2Configured(r2Config)
+    ? createR2AttachmentStore(r2Config)
+    : null;
+
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
     clock: systemClock,
@@ -155,6 +171,7 @@ async function main(): Promise<void> {
     groupTriggerRules,
     volumeTracker,
     dryRun: config.safety.dryRun,
+    attachmentStore,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);

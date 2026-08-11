@@ -7,10 +7,12 @@
 import { randomUUID } from "node:crypto";
 import { VendorError } from "../../lib/errors.js";
 import type {
+  AttachmentKind,
   ConnectionState,
   GroupParticipant,
   InboundMessage,
   Jid,
+  SendAttachmentOptions,
   SendOptions,
   SendResult,
   TransportCapabilities,
@@ -29,6 +31,14 @@ export interface SentSticker {
   readonly options: { readonly animated?: boolean } | undefined;
 }
 
+export interface SentAttachment {
+  readonly chatId: Jid;
+  readonly kind: AttachmentKind;
+  readonly body: Buffer;
+  readonly mimeType: string;
+  readonly options: SendAttachmentOptions | undefined;
+}
+
 export interface FakeTransport extends WhatsAppTransport {
   /** Delivers a message to every current `onMessage` subscriber. */
   emitMessage(message: InboundMessage): void;
@@ -41,6 +51,7 @@ export interface FakeTransport extends WhatsAppTransport {
   ): void;
   readonly sentMessages: readonly SentMessage[];
   readonly sentStickers: readonly SentSticker[];
+  readonly sentAttachments: readonly SentAttachment[];
 }
 
 const DEFAULT_CAPABILITIES: TransportCapabilities = {
@@ -50,6 +61,7 @@ const DEFAULT_CAPABILITIES: TransportCapabilities = {
   fetchHistory: true,
   groupAdminFlags: true,
   stickers: true,
+  attachments: true,
 };
 
 /**
@@ -69,6 +81,7 @@ export function createFakeTransport(
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const sent: SentMessage[] = [];
   const sentStickers: SentSticker[] = [];
+  const sentAttachments: SentAttachment[] = [];
   const groupParticipants = new Map<Jid, readonly GroupParticipant[]>();
   let state: ConnectionState = { status: "disconnected" };
 
@@ -133,6 +146,25 @@ export function createFakeTransport(
       return { providerMessageId: randomUUID() };
     },
 
+    async sendAttachment(
+      chatId: Jid,
+      kind: AttachmentKind,
+      body: Buffer,
+      mimeType: string,
+      options?: SendAttachmentOptions,
+    ): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw new VendorError({
+          vendor: "fake",
+          failure: "unavailable",
+          message: `cannot send while transport is ${state.status}`,
+          context: { chatId, status: state.status },
+        });
+      }
+      sentAttachments.push({ chatId, kind, body, mimeType, options });
+      return { providerMessageId: randomUUID() };
+    },
+
     emitMessage(message) {
       for (const handler of messageHandlers) handler(message);
     },
@@ -155,6 +187,10 @@ export function createFakeTransport(
 
     get sentStickers() {
       return sentStickers;
+    },
+
+    get sentAttachments() {
+      return sentAttachments;
     },
   };
 }

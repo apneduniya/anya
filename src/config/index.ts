@@ -180,6 +180,28 @@ const schema = z.object({
     eventOpsDbId: z.string().default(""),
   }),
 
+  /**
+   * Attachment storage (Cloudflare R2, S3-compatible). Optional, same
+   * absent-means-disabled posture as `notion` above — `attachments/r2.ts`
+   * treats an empty `accountId`/`accessKeyId`/etc. as "not configured" and
+   * the feature simply doesn't activate, rather than this failing boot.
+   */
+  attachments: z.object({
+    r2AccountId: z.string().default(""),
+    r2AccessKeyId: z.string().default(""),
+    r2SecretAccessKey: z.string().default(""),
+    r2BucketName: z.string().default(""),
+    /** The S3-compatible endpoint, e.g.
+     * `https://<account-id>.r2.cloudflarestorage.com` — never the public
+     * `pub-*.r2.dev` URL, which is unauthenticated. */
+    r2Endpoint: z.string().default(""),
+    /** `scripts/evict-attachments.ts` (chat archive plan Phase 4). A
+     * deliberate policy choice, not a capacity limit — R2 storage is cheap
+     * enough at chapter scale that nothing forces this; see that plan's
+     * own R2-pricing correction. */
+    retentionDays: positiveInt(365),
+  }),
+
   /** Write path. Official APIs, real chapter accounts. Never shared with `listen`. */
   publish: z.object({
     uploadPostApiKey: z.string().default(""),
@@ -273,6 +295,14 @@ function read(env: NodeJS.ProcessEnv) {
       token: env.NOTION_TOKEN,
       tasksDbId: env.NOTION_TASKS_DB_ID,
       eventOpsDbId: env.NOTION_EVENT_OPS_DB_ID,
+    },
+    attachments: {
+      r2AccountId: env.R2_ACCOUNT_ID,
+      r2AccessKeyId: env.R2_ACCESS_KEY_ID,
+      r2SecretAccessKey: env.R2_SECRET_ACCESS_KEY,
+      r2BucketName: env.R2_BUCKET_NAME,
+      r2Endpoint: env.R2_ENDPOINT,
+      retentionDays: env.ANYA_ATTACHMENT_RETENTION_DAYS,
     },
     publish: {
       uploadPostApiKey: env.UPLOAD_POST_API_KEY,

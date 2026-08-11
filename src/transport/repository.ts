@@ -68,15 +68,23 @@ export function sanitiseRawPayload(
  * upsert would silently reset a promoted core/organiser role back to the
  * `"member"` default on every single message once identity/ exists.
  */
+/**
+ * Returns the inserted row's internal id — `null` when `onConflictDoNothing`
+ * skipped the insert (a redelivered message this chat already has). `null`
+ * is not an error case: `agent/memory/`'s extraction write path (`turn.ts`)
+ * treats it as "nothing new to extract from," since re-running extraction on
+ * a redelivered duplicate would risk double-counting or re-superseding a
+ * fact that was already recorded the first time this message arrived.
+ */
 export async function recordInboundMessage(
   db: Db,
   clock: Clock,
   message: InboundMessage,
   sourceVendor: string,
-): Promise<void> {
+): Promise<string | null> {
   const now = clock();
 
-  await db.transaction(async (tx) => {
+  return await db.transaction(async (tx) => {
     await tx
       .insert(contacts)
       .values({
@@ -101,7 +109,7 @@ export async function recordInboundMessage(
         },
       });
 
-    await tx
+    const [inserted] = await tx
       .insert(messages)
       .values({
         chatId: message.chatId,
@@ -116,7 +124,10 @@ export async function recordInboundMessage(
       })
       .onConflictDoNothing({
         target: [messages.chatId, messages.providerMessageId],
-      });
+      })
+      .returning({ id: messages.id });
+
+    return inserted?.id ?? null;
   });
 }
 
