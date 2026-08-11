@@ -76,12 +76,12 @@ function consumeEvent(
  * gate has already decided this message is addressed to Anya — never
  * earlier, matching `InboundImage`'s own lazy-by-design doc comment.
  *
- * UNVERIFIED end to end at the time this was written: rocky-proxy's own
- * comment says a backend without image support "receives the text content
- * only and emits a non-fatal error," but whether `claude-cli` specifically
- * forwards image attachments to a real Claude call has not been confirmed
- * against a real image + real session — only the mock environment and a
- * real Claude account can answer that (agents/architecture/agent-runtime.md).
+ * Verified end to end against a real image and a real `claude-cli` session
+ * (2026-08-11, via this module's own `runTurn`): a real Claude call
+ * correctly saw and described an inbound `image/webp` attachment with no
+ * caption text, in-persona, with no error — not just inferred from
+ * rocky-proxy's own comment that a backend without image support "receives
+ * the text content only and emits a non-fatal error."
  */
 async function buildSendInput(
   prompt: string,

@@ -119,11 +119,15 @@ to `string | null` to match. Caught by review before any real image ever reached
 after.
 
 **Scope, stated plainly**: only the receiving direction is built. Anya sending an image
-(screenshots, generated diagrams) was explicitly out of scope for this pass. Whether `claude-cli`
-specifically forwards image attachments through to a real Claude call end to end (rocky-proxy's own
-comment: a backend without image support "receives the text content only and emits a non-fatal
-error") has **not yet been confirmed against a real image** — the mock environment this ADR builds
-is what makes that verification possible, but it hadn't been run at the time this ADR was written.
+(screenshots, generated diagrams) was explicitly out of scope for this pass.
+
+**Verified after this ADR's first draft, updated to match**: whether `claude-cli` actually forwards
+image attachments through to a real Claude call was initially left as an open question — rocky-proxy's
+own comment only promises that a backend *without* image support "receives the text content only
+and emits a non-fatal error," which says nothing about whether `claude-cli` has that support in the
+first place. Run directly against `runTurn` with a real image (one of this project's own sticker
+files, `image/webp`, no caption) and a real session: Claude correctly saw and described the image's
+actual content, in-persona, with no error. Confirmed, not assumed.
 
 ## Consequences
 
