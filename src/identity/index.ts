@@ -1,6 +1,7 @@
 export { isTriggered } from "./trigger.js";
 export {
   CAPABILITY_KEYS,
+  loadHeldRoleTierIds,
   resolveCapabilities,
   type CapabilityKey,
 } from "./capabilities.js";

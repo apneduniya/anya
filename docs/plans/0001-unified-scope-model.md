@@ -275,7 +275,7 @@ Each phase is shippable on its own and leaves the tree green.
 | **0 — Reconcile** *(do now)* | ADR 0014 recording the model and the §6 decisions; `AGENTS.md` module table corrected (D8); `memory.md` reconciled with code (D2) | Docs and code agree; no code change |
 | **1 — `scope/` module** ✅ **done** | `TurnScope`, `ResourceScope`, `Grant`, `deriveTurnScope`, `isEntitled`/`roomAllows`/`visibleTo`; pure, no DB, **no call site changed** | ✅ 33 new tests; suite 399 passing / 34 files; typecheck and lint clean |
 | **2 — Group identity** | `group` → `group:<jid>` migration; `defaultScope` takes the group JID; recall takes the turn scope; membership check (D9); `visibleTo` replaces the three hand-written clauses (D7) | S3, S4, S6, S8 blocked in live tests |
-| **3 — Grants and sharing** | `grants` table; `memory_promote` implemented as a grant through the confirmation gate (D4); named-people and role-tier shares across memory and archive (D5) | S12–S15 covered; S19 gated |
+| **3 — Grants and sharing** *(3a, 3b done)* | `grants` table; `memory_promote` implemented as a grant through the confirmation gate (D4); named-people and role-tier shares across memory and archive (D5) | S12–S15 covered; S19 gated |
 | **4 — Capability registry** | Fold the split wiring (D6) into one registry: `CapabilityKey → { mcpServers, skills, primitives, memoryScopes }`; scope becomes an input | Adding a server touches one file |
 | **5 — Primitives** | Per-scope workspace → filesystem, then bash, then browser; credential broker with egress injection | S21–S25 covered; no credential inside any sandbox |
 | **6 — Breadth** | Skills loader (`SKILL.md`), then the MCP-source decision — **design deferred by explicit instruction** (§6 Q2) | A new capability is a file, not a code change |
@@ -291,6 +291,64 @@ Phases 5 and 6 reach parity on **the primitives and the loader**; the catalogue 
 importable data rather than features to build. Two deliberate non-goals: channel breadth (Anya is
 WhatsApp-only by ADR 0002) and ClawHub as a dependency (Koi Security found 341 malicious skills in
 2,857, later 824 of ~10,700 — an unvetted marketplace is not a supply chain this project accepts).
+
+### Phase 3 progress — 2026-08-12
+
+**3a (landed, `219c8e0`)** — the `scope_grants` table and `canShare`, §4.1b's four rules in one
+pure function with rule 4 checked first so a `share_scope` holder cannot launder a grant they
+themselves only received.
+
+**3b (landed)** — grants are now *reachable*. Both repositories splice a grant clause into their
+`WHERE`, which is the only place it can go: grants widen access, so a row the base scope excludes is
+never in the result set for a post-filter to re-admit.
+
+Three things came out of building it that are decisions, not mechanics:
+
+1. **The room needs widening too, separately from entitlement.** `grantedIntoGroup` is a second
+   fragment that ignores the asker entirely and asks only about the room. Without it a
+   `group:<jid>` grant would widen *who may know* a row while the room still forbade *saying* it —
+   so §4.1's whole promote flow ("share it here" → approve) would be accepted, recorded, and then
+   silently never surface. A person-subject grant deliberately does **not** widen a room: Rahul may
+   now know it, which is not permission to say it in front of everyone.
+
+2. **An explicit grant beats the `rapport` class gate.** Without `ask_rapport_memory` you see only
+   your own rapport rows — unless one was granted to you specifically. This is not a hole in the
+   capability model: a grant on a rapport row can only come from its own subject (rule 1) or a
+   `share_scope` holder (rule 2), rule 4 stops it going further, and a deliberate per-row consent
+   decision should outrank a blanket class-level default. The alternative failure mode is the worse
+   one — someone shares something, is told it worked, and it never appears.
+
+3. **`role`-subject grants ignore domain, and that follows from the schema.**
+   `scope_grants.subject_role_tier_id` names a tier with no domain qualifier, so a role grant means
+   "anyone holding this tier". `loadHeldRoleTierIds` therefore returns every tier held in any
+   domain — deliberately *unlike* `resolveCapabilities`, which treats an absent domain as org-wide
+   only. Filtering by domain here would make the Design domain lead miss a grant addressed to their
+   own tier: a silent under-match that reports nothing. Per-domain role grants would need a domain
+   column on the *grant*; it is not something the query can decide.
+
+**One bug worth recording, because it argues for a rule.** The grant fragments were first written as
+raw `sql` using `= ANY(${array})`. That was broken two ways at once, and neither was visible to
+typecheck, lint, or the 437-test unit suite:
+
+- drizzle interpolates a JS array as a comma-separated *placeholder list*, not one array parameter,
+  so a one-element list rendered `ANY(($1))` — a scalar where an array belongs.
+- An empty list interpolated to nothing, rendering `ANY(())` — a bare **syntax error** that took
+  down every recall query, not merely the grant branch.
+
+An earlier comment in that file asserted `ANY('{}')` was "reliably false". It was never true of what
+the code actually emitted; the claim was written without being run. `grants.live.test.ts` caught both
+on its first execution against real Postgres. Rewritten through `exists` + `inArray`, which cannot
+make either mistake. **The rule: a visibility predicate is not hand-written SQL, and it is not
+believed until a live test has seen it admit a row it previously refused.** Every assertion in that
+file is paired — absent before the grant, present after, absent again after revoke — because the
+failure mode of a broken fragment is silence in the safe-looking direction.
+
+Also fixed: `countRoomBlocked` now subtracts rows a grant admitted into this room. It would
+otherwise show the row and, in the same breath, tell the model one match could not be shown here.
+
+**Still to do in Phase 3:** the `share_memory` tool through the confirmation gate (3c) — which is
+also how the gate finally gets walked end to end, and needs no `NOTION_TOKEN`; revoking grants when
+a memory is forgotten (3d, S32); the S12–S15/S19 conversational walkthrough (3e).
 
 ## 6. Decisions
 
@@ -857,7 +915,35 @@ avoids all of that.
 checks, an output contract, and an audit trail — that is real work, not a config flag. And A14 remains
 unmitigated by design; only audit reduces it.
 
-**Still open for the user**: A18's rule and A20's read-level are decisions, not derivations.
+### A18 and A20 — DECIDED 2026-08-12
+
+Both answers land on the same principle, and it is worth naming because it is not the same as §4's
+flow rule: **visibility and governance are separate axes.**
+
+- **A18 — two automations at different scopes write the same artifact.** The **highest** (narrowest-
+  audience) contributing scope *governs* it: who may edit, reconfigure, or delete it. Its
+  *readership* is still where it was written — a group doc stays readable by that group. So a
+  social-lead automation writing into a group doc does not make the doc lead-only to read; it makes
+  it lead-only to **change**.
+- **A20 — who may read an automation's definition.** Anyone **within** the automation's scope chain
+  may read it; only someone **at or above** its narrowest-audience scope may govern or edit it.
+  Someone outside the chain entirely sees nothing. So group members can see *that* a weekly LinkedIn
+  analytics automation exists and what it does — which is transparency worth having — without being
+  able to change it or reach the account.
+
+| | Read | Govern / edit |
+|---|---|---|
+| Automation definition | anyone within the scope chain | at or above its narrowest scope |
+| Artifact it produces | where it was written (e.g. the group) | highest contributing scope |
+
+**One guard this decision requires, added here rather than discovered later: a definition must never
+contain a credential.** A20 is only safe because definitions hold *account references* — a name
+resolved through the broker — and never a token, cookie, or password. The moment a definition could
+carry a secret, "a lower scope may read the definition" becomes "a lower scope may read the
+credential". Credentials live in the broker (§3.3, S22); definitions name them.
+
+This also makes R-A1 and A20 consistent rather than two rules: the edit level is the automation's
+narrowest scope in both.
 
 
 ## 7. What this amends

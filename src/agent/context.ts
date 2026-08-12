@@ -99,6 +99,9 @@ export async function assembleContext(
    * denies every group-scoped row, which is the correct direction while
    * participant sync has not yet run for a group. */
   groupJids: ReadonlySet<Jid> = new Set(),
+  /** Role tiers the sender holds (`identity/loadHeldRoleTierIds`), for matching
+   * `role`-subject grants. Empty just means no role grant reaches them. */
+  roleTierIds: ReadonlySet<string> = new Set(),
   /** The current message embedded (ADR 0014), or `null` when embeddings are
    * unavailable — recall then uses keyword signals only. */
   queryEmbedding: readonly number[] | null = null,
@@ -139,6 +142,7 @@ export async function assembleContext(
       isOrganiser: capabilities.has("event_admin"),
       hasRapportCapability: capabilities.has("ask_rapport_memory"),
       groupJids,
+      roleTierIds,
     },
     turn,
     messageText,

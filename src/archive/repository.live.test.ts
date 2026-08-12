@@ -93,7 +93,11 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: rahul,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       dmTurn,
       marker,
     );
@@ -111,7 +115,11 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: rahul,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       dmTurn,
       marker,
     );
@@ -129,7 +137,11 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: priya,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       dmTurn,
       marker,
     );
@@ -152,7 +164,11 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const asOrganiser = await searchArchive(
       handle.db,
-      { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: rahul,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       dmTurn,
       marker,
     );
@@ -160,7 +176,11 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const asParticipant = await searchArchive(
       handle.db,
-      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: priya,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       { kind: "dm", peerJid: priya },
       marker,
     );
@@ -178,7 +198,7 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const outsider = await searchArchive(
       handle.db,
-      { askerJid: rahul, groupJids: new Set() },
+      { askerJid: rahul, groupJids: new Set(), roleTierIds: new Set() },
       dmTurn,
       marker,
     );
@@ -198,7 +218,11 @@ describe("searchArchive — full-text matching (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: priya,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       dmTurn,
       `distinctivekeyword${marker}`,
     );
@@ -227,7 +251,11 @@ describe("searchArchive — full-text matching (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: priya,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       dmTurn,
       `eventposter${marker}`,
     );
@@ -241,7 +269,11 @@ describe("searchArchive — full-text matching (live)", () => {
   it("degrades to a plain recency read on blank query text, rather than throwing", async () => {
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      {
+        askerJid: priya,
+        groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
+      },
       dmTurn,
       "   ",
     );

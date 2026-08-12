@@ -9,7 +9,17 @@
  * `db` is a parameter, not an import (agents/conventions/typescript.md),
  * matching every other repository in this codebase.
  */
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNull,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
+import { type PgColumn, QueryBuilder } from "drizzle-orm/pg-core";
 import type { Db } from "../db/index.js";
 import { scopeGrants } from "../db/schema.js";
 import type { Clock } from "../lib/time.js";
@@ -280,36 +290,121 @@ function subjectColumnsMatch(subject: GrantSubject) {
 }
 
 /**
- * The SQL fragment recall and archive splice into their entitlement clause, so
+ * The two SQL fragments recall and archive splice into their `WHERE` clause, so
  * a granted row is *fetched* rather than filtered in afterwards.
  *
  * Post-filtering cannot work here: grants **widen** access, so a row the base
  * scope excludes is never in the result set to be re-admitted. It has to be
  * part of the WHERE.
  *
- * Empty sets are handled by comparing against a literal empty array rather
- * than omitting the clause — `= ANY('{}')` is reliably false, whereas building
- * the clause conditionally invites the bug where "member of nothing" degrades
- * into an always-true comparison.
+ * **Built through the query builder, not as hand-written `sql`, and that is not
+ * a style preference.** The first version of these fragments was raw SQL using
+ * `= ANY(${array})`, and it was broken in two ways at once, both found by
+ * `grants.live.test.ts` on its first run against a real Postgres:
+ *
+ * 1. drizzle interpolates a JS array as a *comma-separated placeholder list*,
+ *    not as one array parameter, so a one-element list rendered `ANY(($1))` —
+ *    a scalar where an array belongs.
+ * 2. An empty list interpolated to nothing at all, rendering `ANY(())`, a bare
+ *    **syntax error** that took down every recall query, not just the grant
+ *    branch. (An earlier comment here claimed `ANY('{}')` was "reliably false".
+ *    That was never true of what this code actually emitted.)
+ *
+ * `inArray` and `exists` cannot make either mistake, and the correlated
+ * reference needs no table alias because `scope_grants` is never the outer table
+ * in either caller.
  */
+const qb = new QueryBuilder();
+
+/** Shared skeleton: an active grant on this resource, plus whatever narrows it
+ * to the right subject. Empty subject lists contribute no branch at all rather
+ * than an always-false comparison — "reaches nobody" must deny by omission. */
+function grantExists(
+  resourceKind: GrantResourceKind,
+  resourceIdColumn: PgColumn,
+  subjectMatch: SQL | undefined,
+) {
+  if (subjectMatch === undefined) return sql`false`;
+  return exists(
+    qb
+      .select({ one: sql`1` })
+      .from(scopeGrants)
+      .where(
+        and(
+          eq(scopeGrants.resourceKind, resourceKind),
+          eq(scopeGrants.resourceId, resourceIdColumn),
+          isNull(scopeGrants.revokedAt),
+          subjectMatch,
+        ),
+      ),
+  );
+}
+
+/**
+ * The room-half fragment: is this resource shared *into* this specific group?
+ *
+ * Distinct from `grantedToAsker` and deliberately not folded into it, because
+ * they answer §4's two different questions. `grantedToAsker` answers "may this
+ * person know it" and looks at everything the asker holds. This answers "may it
+ * be said in this room" and looks only at the room, ignoring the asker
+ * entirely — a private row shared into a group is speakable there even by
+ * someone whose own grants have nothing to do with it, because the *room* is
+ * what was widened.
+ *
+ * Conflating the two would break §4.1's promote flow in a subtle direction: the
+ * grant would widen who may know the row while the room still forbade saying
+ * it, so an approved "share it here" would silently do nothing.
+ */
+export function grantedIntoGroup(
+  resourceKind: GrantResourceKind,
+  resourceIdColumn: PgColumn,
+  groupJid: Jid,
+) {
+  return grantExists(
+    resourceKind,
+    resourceIdColumn,
+    and(
+      eq(scopeGrants.subjectKind, "group"),
+      eq(scopeGrants.subjectGroupJid, groupJid),
+    ),
+  );
+}
+
+/** What grant matching actually reads. Narrower than `Asker` on purpose:
+ * organiser status is a *base-scope* rule (it opens the `organisers` scope) and
+ * confers no grant, so accepting the full `Asker` here would imply it mattered
+ * and force every caller to invent a value for it. */
+export type GrantAsker = Pick<Asker, "jid" | "groupJids" | "roleTierIds">;
+
 export function grantedToAsker(
   resourceKind: GrantResourceKind,
-  resourceIdColumn: ReturnType<typeof sql>,
-  asker: Asker,
+  resourceIdColumn: PgColumn,
+  asker: GrantAsker,
 ) {
-  const people = [asker.jid];
   const groups = [...asker.groupJids];
   const tiers = [...asker.roleTierIds];
 
-  return sql`EXISTS (
-    SELECT 1 FROM ${scopeGrants} g
-    WHERE g.resource_kind = ${resourceKind}
-      AND g.resource_id = ${resourceIdColumn}
-      AND g.revoked_at IS NULL
-      AND (
-           (g.subject_kind = 'person' AND g.subject_person_jid = ANY(${people}))
-        OR (g.subject_kind = 'group'  AND g.subject_group_jid  = ANY(${groups}))
-        OR (g.subject_kind = 'role'   AND g.subject_role_tier_id::text = ANY(${tiers}))
-      )
-  )`;
+  return grantExists(
+    resourceKind,
+    resourceIdColumn,
+    or(
+      // Always present: an asker is always exactly one person.
+      and(
+        eq(scopeGrants.subjectKind, "person"),
+        eq(scopeGrants.subjectPersonJid, asker.jid),
+      ),
+      groups.length > 0
+        ? and(
+            eq(scopeGrants.subjectKind, "group"),
+            inArray(scopeGrants.subjectGroupJid, groups),
+          )
+        : undefined,
+      tiers.length > 0
+        ? and(
+            eq(scopeGrants.subjectKind, "role"),
+            inArray(scopeGrants.subjectRoleTierId, tiers),
+          )
+        : undefined,
+    ),
+  );
 }

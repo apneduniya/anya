@@ -19,6 +19,7 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { attachments, contacts, messages } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
+import { grantedIntoGroup, grantedToAsker } from "../scope/index.js";
 import type { TurnScope } from "../scope/index.js";
 import type { ArchiveAttachment, ArchiveSearchResult } from "./types.js";
 
@@ -41,6 +42,9 @@ export interface ArchiveAsker {
    * readable by nobody but their participants, no role exception").
    */
   readonly groupJids: ReadonlySet<Jid>;
+  /** Role tiers the asker holds (`identity/loadHeldRoleTierIds`), for matching
+   * `role`-subject grants on individual messages. Empty means none apply. */
+  readonly roleTierIds: ReadonlySet<string>;
 }
 
 /**
@@ -67,12 +71,26 @@ function visibilityFor(asker: ArchiveAsker, turn: TurnScope) {
       ? and(eq(messages.isGroup, true), inArray(messages.chatId, groupJids))
       : undefined,
     and(eq(messages.isGroup, false), eq(messages.chatId, asker.askerJid)),
+    // Grants widen access, so they belong in the WHERE for the same reason as
+    // in `memory/repository.ts`: a row the base scope excludes is never in the
+    // result set to be re-admitted afterwards.
+    grantedToAsker("message", messages.id, {
+      jid: asker.askerJid,
+      groupJids: asker.groupJids,
+      roleTierIds: asker.roleTierIds,
+    }),
   );
 
+  // A message explicitly shared into this group is speakable here even though
+  // it was not posted here — the same room-widening `memory/repository.ts`
+  // applies, and without it an approved share would silently do nothing.
   const room =
     turn.kind === "dm"
       ? undefined
-      : and(eq(messages.isGroup, true), eq(messages.chatId, turn.groupJid));
+      : or(
+          and(eq(messages.isGroup, true), eq(messages.chatId, turn.groupJid)),
+          grantedIntoGroup("message", messages.id, turn.groupJid),
+        );
 
   return and(entitlement, room);
 }

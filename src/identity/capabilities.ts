@@ -124,3 +124,41 @@ export async function resolveCapabilities(
   }
   return granted;
 }
+
+/**
+ * Every role tier a contact currently holds, in **any** domain — what a
+ * `role`-subject grant is matched against (plan 0001 §4.1b, S14/S15).
+ *
+ * Separate from `resolveCapabilities` rather than folded into it, even though
+ * both walk the same join: that function deliberately collapses tiers into a
+ * flat capability set, because *which* tier granted a key is irrelevant to
+ * whether the key is held. Grant matching needs the opposite — the tier
+ * identity itself, with the capabilities discarded.
+ *
+ * **Domain is deliberately ignored here, unlike `resolveCapabilities`.** That
+ * asymmetry is not an oversight, it follows from the schema:
+ * `scope_grants.subject_role_tier_id` names a tier with no domain qualifier, so
+ * a role grant means "anyone holding this tier", full stop. Filtering by domain
+ * would make the Design domain lead miss a grant addressed to their own tier,
+ * which is a silent under-match — the row simply never appears and nothing
+ * reports why. If per-domain role grants are wanted later, the *grant* needs a
+ * domain column; it is not something this query can decide.
+ */
+export async function loadHeldRoleTierIds(
+  db: Db,
+  organizationId: string,
+  contactJid: Jid,
+): Promise<ReadonlySet<string>> {
+  const rows = await db
+    .select({ roleTierId: roleGrants.roleTierId })
+    .from(roleGrants)
+    .where(
+      and(
+        eq(roleGrants.organizationId, organizationId),
+        eq(roleGrants.contactJid, contactJid),
+        isNull(roleGrants.revokedAt),
+      ),
+    );
+
+  return new Set(rows.map((r) => r.roleTierId));
+}

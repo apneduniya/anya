@@ -16,7 +16,10 @@ import {
   MEMORY_TOOL_NAMES,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
-import { loadGroupMemberships } from "../identity/index.js";
+import {
+  loadGroupMemberships,
+  loadHeldRoleTierIds,
+} from "../identity/index.js";
 import { deriveTurnScope } from "../scope/index.js";
 import { assembleContext, buildTurnPrompt } from "./context.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
@@ -185,6 +188,17 @@ export async function runTurn(
     configuredGroupJids: input.group ? new Set([input.group.jid]) : new Set(),
   });
   const groupJids = await loadGroupMemberships(deps.db, input.senderJid);
+  // Loaded once and handed to both recall and archive search. Empty without an
+  // organization, which is correct rather than a degradation: no org means no
+  // `role_grants` rows exist to hold, so no role-subject grant can match.
+  const roleTierIds =
+    deps.organizationId === null
+      ? new Set<string>()
+      : await loadHeldRoleTierIds(
+          deps.db,
+          deps.organizationId,
+          input.senderJid,
+        );
 
   const { mcpServers, allowedTools } = resolveSessionTools(
     input.capabilities,
@@ -247,7 +261,7 @@ export async function runTurn(
     try {
       archiveServer = await startArchiveToolServer({
         db: deps.db,
-        asker: { askerJid: input.senderJid, groupJids },
+        asker: { askerJid: input.senderJid, groupJids, roleTierIds },
         turn: turnScope,
         currentChatId: input.chatId,
         whatsapp: deps.whatsapp,
@@ -308,6 +322,7 @@ export async function runTurn(
     input.text ?? "",
     turnScope,
     groupJids,
+    roleTierIds,
     // Embedded here, once, and handed down: assembleContext must not make
     // network calls of its own, and recall needs the query vector rather than
     // the text (ADR 0014). `null` on any failure, which recall treats as

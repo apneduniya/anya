@@ -173,6 +173,7 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
       defaultDeps({
         askerJid: rahul,
         groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
       }),
     );
     const client = await connectClient(server.url);
@@ -191,6 +192,7 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
       defaultDeps({
         askerJid: priya,
         groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
       }),
     );
     const client = await connectClient(server.url);
@@ -226,6 +228,7 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
       defaultDeps({
         askerJid: rahul,
         groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
       }),
     );
     const client = await connectClient(server.url);
@@ -247,6 +250,7 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
       defaultDeps({
         askerJid: priya,
         groupJids: new Set([toJid(groupChatId)]),
+        roleTierIds: new Set(),
       }),
     );
     const client = await connectClient(server.url);
@@ -275,7 +279,11 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
 
     const server = await startArchiveToolServer(
       defaultDeps(
-        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+        {
+          askerJid: rahul,
+          groupJids: new Set([toJid(groupChatId)]),
+          roleTierIds: new Set(),
+        },
         {
           currentChatId: groupChatId,
           whatsapp: fakeTransport,
@@ -312,7 +320,11 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
 
     const server = await startArchiveToolServer(
       defaultDeps(
-        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+        {
+          askerJid: rahul,
+          groupJids: new Set([toJid(groupChatId)]),
+          roleTierIds: new Set(),
+        },
         { whatsapp: fakeTransport, attachmentStore: store },
       ),
     );
@@ -338,7 +350,11 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
 
     const server = await startArchiveToolServer(
       defaultDeps(
-        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+        {
+          askerJid: rahul,
+          groupJids: new Set([toJid(groupChatId)]),
+          roleTierIds: new Set(),
+        },
         { whatsapp: null },
       ),
     );
@@ -372,7 +388,11 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
 
     const server = await startArchiveToolServer(
       defaultDeps(
-        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+        {
+          askerJid: rahul,
+          groupJids: new Set([toJid(groupChatId)]),
+          roleTierIds: new Set(),
+        },
         { whatsapp: fakeTransport, attachmentStore: store },
       ),
     );

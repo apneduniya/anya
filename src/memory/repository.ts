@@ -21,11 +21,12 @@
  * `db` is a parameter, not an import (agents/conventions/typescript.md),
  * matching every other repository in this codebase.
  */
-import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, not, or, sql } from "drizzle-orm";
 import type { Column } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { memories } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
+import { grantedIntoGroup, grantedToAsker } from "../scope/index.js";
 import type { TurnScope } from "../scope/index.js";
 import type {
   MemoryCandidate,
@@ -288,6 +289,9 @@ export interface RecallAsker {
    * `loadGroupMemberships`). Empty is normal and means no group-scoped row is
    * visible — never a reason to fall back to something more permissive. */
   readonly groupJids: ReadonlySet<Jid>;
+  /** Role tiers the asker currently holds (`identity/loadHeldRoleTierIds`), for
+   * matching `role`-subject grants. Empty just means no role grant applies. */
+  readonly roleTierIds: ReadonlySet<string>;
 }
 
 export interface RecallResult {
@@ -365,22 +369,60 @@ export async function recallRelevantMemories(
           eq(memories.scope, "organisers"),
           eq(memories.subjectJid, asker.askerJid),
         ),
+    // Grants WIDEN access, so this has to be part of the WHERE rather than a
+    // filter applied afterwards: a row the base scope excludes is never in the
+    // result set to be re-admitted (plan 0001 Phase 3).
+    grantedToAsker("memory", memories.id, {
+      jid: asker.askerJid,
+      groupJids: asker.groupJids,
+      roleTierIds: asker.roleTierIds,
+    }),
   );
 
-  // In a group, the only rows that may be spoken are that same group's. Note
-  // this is deliberately independent of `entitlement` above: a member of two
-  // groups is entitled to both, and may still only hear one of them here.
+  // In a group, the only rows that may be spoken are that same group's — or a
+  // row explicitly shared *into* this group by a grant. Deliberately
+  // independent of `entitlement` above: a member of two groups is entitled to
+  // both, and may still only hear one of them here.
+  //
+  // That second half is what makes §4.1's promote flow work at all: approving
+  // "share it here" writes a `group:<jid>` grant on a private row, and the next
+  // turn in that room has to be able to say it. Without this clause the grant
+  // would widen *who* may know the row while the room still forbade saying it,
+  // so the approved share would silently do nothing.
   const room =
     turn.kind === "dm"
       ? undefined
-      : and(
-          eq(memories.scope, "group"),
-          eq(memories.scopeGroupJid, turn.groupJid),
+      : or(
+          and(
+            eq(memories.scope, "group"),
+            eq(memories.scopeGroupJid, turn.groupJid),
+          ),
+          grantedIntoGroup("memory", memories.id, turn.groupJid),
         );
 
+  // `rapport` rows are the most sensitive class, so without
+  // `ask_rapport_memory` you see only your own — *unless* one was explicitly
+  // granted to you.
+  //
+  // That last exception is not a hole in the capability model, it is the same
+  // specificity argument the room check makes. A grant on a rapport row can
+  // only come from its own subject (rule 1) or a `share_scope` holder (rule 2),
+  // and rule 4 stops it being passed on further; a deliberate, per-row,
+  // authorised consent decision should not be overridden by a blanket
+  // class-level default. The alternative is worse in a specific way: the share
+  // would be accepted, recorded, and then silently never surface, which is the
+  // failure mode where a person believes they shared something and did not.
   const rapportGate = asker.hasRapportCapability
     ? undefined
-    : or(ne(memories.kind, "rapport"), eq(memories.subjectJid, asker.askerJid));
+    : or(
+        ne(memories.kind, "rapport"),
+        eq(memories.subjectJid, asker.askerJid),
+        grantedToAsker("memory", memories.id, {
+          jid: asker.askerJid,
+          groupJids: asker.groupJids,
+          roleTierIds: asker.roleTierIds,
+        }),
+      );
 
   const live = and(
     isNull(memories.validTo),
@@ -575,7 +617,14 @@ async function countRoomBlocked(
   // can be offered their *own* private context in a DM (plan 0001 §4.1);
   // nothing about another room is ever offerable, so nothing about another
   // room should be counted.
-  const blockedByRoom = ne(memories.scope, "group");
+  //
+  // A row shared *into* this room by a grant is not blocked at all, so it is
+  // subtracted here too — otherwise recall would show the row and, in the same
+  // breath, claim one match could not be shown.
+  const blockedByRoom = and(
+    ne(memories.scope, "group"),
+    not(grantedIntoGroup("memory", memories.id, turn.groupJid)),
+  );
 
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })

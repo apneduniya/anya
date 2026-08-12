@@ -15,7 +15,9 @@ export { deriveTurnScope, type DeriveTurnScopeInput } from "./derive.js";
 export { isEntitled, roomAllows, visibleTo } from "./visible.js";
 export {
   canShare,
+  grantedIntoGroup,
   grantedToAsker,
+  type GrantAsker,
   insertGrant,
   loadGrantsFor,
   revokeGrantsForResource,
