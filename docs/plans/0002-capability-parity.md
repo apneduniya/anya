@@ -52,13 +52,56 @@ parity-critical rather than late-stage work.
 | OpenClaw | Anya today | Verdict |
 |---|---|---|
 | ✅ Markdown files in the agent workspace, **shared per-agent** | `memories` table, per-subject | **Improve** — ours has scopes, provenance, tombstones, supersession |
-| ✅ `memory_search` — hybrid semantic + keyword | Postgres full-text only | **Take** — add vector or trigram; ours ranks worse today |
+| ✅ `memory_search` — hybrid semantic + keyword | full-text **+ trigram** (2026-08-12); still not semantic | **Partly taken** — see §2b |
 | ◐ `active-memory` — sub-agent memory for live sessions | — | **Defer** |
 | ◐ `user-model` — durable per-person preferences/profile | `directory_profiles` + `preference` memories | **Have** |
 | ◐ `dreaming` — offline reflection/consolidation writing a diary | — | **Non-goal** — inferred-attribute risk; `memory.md` forbids conclusions about people |
 | ◐ `memory-honcho`, `memory-qmd` — pluggable memory backends | one backend | **Non-goal** — one org, one deployment |
 | — | Self-inspection (`/whatdoyouknow`) and `/forget` as absolute rights | **Improve** — no OpenClaw equivalent found |
 | — | Scope model + grants (plan 0001) | **Improve** |
+
+### 2b. Memory search — what was taken, and what is still missing
+
+Recall was keyword-only, and end-to-end testing showed why that matters: asked *"what do you know
+about my dietary preferences"*, Anya found nothing, because Postgres full-text shares no stem
+between that phrasing and the stored row *"Priya is vegetarian and avoids dairy"*. Users will read
+that as broken memory long before any scope rule matters.
+
+**Done (migration 0013):** relevance is now full-text **OR** trigram word-similarity, ranked by
+whichever signal is stronger. Threshold 0.5, chosen by measurement rather than taste — the typo
+"vegitarian" scores 0.571, just under Postgres's 0.6 default, so the default would reject exactly
+the class of miss this exists to catch.
+
+**Measured after, against real rows — honest results, including the failures:**
+
+| Query | Before | After |
+|---|---|---|
+| `avoids dairy` | ✅ | ✅ |
+| `vegitarian` (one typo) | ❌ | ✅ |
+| `vegetarain diet` (transposition + extra word) | ❌ | ❌ |
+| `dietary preferences` | ❌ | ❌ |
+| `food restrictions` | ❌ | ❌ |
+
+So trigram buys **typo tolerance and nothing else**. The case that prompted this work still fails,
+and the table above is deliberately kept in the plan rather than summarised away: it is easy to read
+"hybrid search" as solved and it is not.
+
+**What actually closes it, and why it is not done here.** Synonym matching needs embeddings and a
+`vector` column. Neon has `vector 0.8.6` available (verified), so the database side is a migration.
+The blocker is that **Anthropic has no embeddings API**, so this needs a new provider — and rule 11
+plus "do not add a dependency without recording why" make that an ADR, not a slipped-in change.
+Three options, in the order this project's own constraints favour:
+
+1. **A local embedding model** on the VM. No vendor, no per-call cost, nothing to die (rule 7's
+   Proxycurl lesson). Costs RAM on a box already sized for a WhatsApp socket.
+2. **A hosted embeddings API** (Voyage, OpenAI, Cohere). Cheapest to build, adds a vendor that must
+   be behind a port with a contract test.
+3. **Query expansion instead of an index change** — have the cheap model rewrite "dietary
+   preferences" into likely stored phrasings before searching. No new vendor at all, since the Haiku
+   classifier already exists; costs a model call per recall, which is per *turn*.
+
+Recommendation: (1), with (3) as the stopgap if RAM is tight. Either way it is a decision to take
+deliberately, not a follow-up commit.
 
 ## 3. Primitives and tools
 

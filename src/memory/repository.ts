@@ -22,14 +22,63 @@
  * matching every other repository in this codebase.
  */
 import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import type { Column } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { memories } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
 import type { TurnScope } from "../scope/index.js";
-import type { MemoryCandidate, MemoryKind, MemoryRow } from "./types.js";
+import type { MemoryCandidate, MemoryRow } from "./types.js";
 
 /** `memory.md`'s own number — "cap the injected set (say 15 rows)". */
 export const RECALL_LIMIT = 15;
+
+/**
+ * How close a query has to be to a run of words in the content before trigram
+ * matching accepts it. Postgres's own default for the `<%` operator is 0.6.
+ *
+ * 0.5 was chosen by measurement, not taste (2026-08-12, against real rows):
+ * the typo "vegitarian" scores **0.571** against "Priya is vegetarian and
+ * avoids dairy" — just under the default, so 0.6 rejects exactly the class of
+ * miss this exists to catch. Below about 0.45 unrelated phrases start
+ * scoring, so the useful window is narrow.
+ */
+const WORD_SIMILARITY_THRESHOLD = 0.5;
+
+/**
+ * Relevance is full-text **or** trigram: `to_tsvector` handles stemming and
+ * word order, trigram handles misspellings and partial words that stemming
+ * cannot reach.
+ *
+ * **What this does not do, stated plainly so nobody assumes otherwise:** it is
+ * not semantic search. Measured against a real row, "dietary preferences"
+ * scores 0.125 against "Priya is vegetarian and avoids dairy" and
+ * "food restrictions" scores 0.000 — both correctly rejected, both things a
+ * person would obviously expect to match. Trigram fixes *typos*, not
+ * *synonyms*. Closing that gap needs embeddings and a `vector` column, which
+ * needs an embedding provider, which is an ADR-level decision (plan 0002 §2).
+ *
+ * `word_similarity(query, content)` is used with an explicit threshold rather
+ * than the `<%` operator, which reads its threshold from a session GUC. An
+ * explicit comparison cannot be changed out from under the query by a
+ * connection-pool setting, at the cost of not using the GIN index as directly
+ * — an acceptable trade at chapter scale, where these tables are thousands of
+ * rows, not millions.
+ */
+function matchesQuery(column: Column, query: string) {
+  return sql`(
+    to_tsvector('english', ${column}) @@ plainto_tsquery('english', ${query})
+    OR word_similarity(${query}, ${column}) >= ${WORD_SIMILARITY_THRESHOLD}
+  )`;
+}
+
+/** Ranks by whichever signal is stronger, so a full-text hit is never pushed
+ * below a merely-similar one. */
+function rankQuery(column: Column, query: string) {
+  return sql<number>`GREATEST(
+    ts_rank(to_tsvector('english', ${column}), plainto_tsquery('english', ${query})),
+    word_similarity(${query}, ${column})
+  )`;
+}
 
 function toMemoryRow(row: typeof memories.$inferSelect): MemoryRow {
   return {
@@ -48,34 +97,6 @@ function toMemoryRow(row: typeof memories.$inferSelect): MemoryRow {
     confidence: row.confidence,
     forgottenReason: row.forgottenReason,
   };
-}
-
-/**
- * The currently-valid rows for one subject+kind — what `extract.ts` shows
- * the classifier so it can decide whether a new statement contradicts one of
- * them, and what `insertMemory`'s `supersedes` argument is validated
- * against (never trust an id the classifier names that isn't actually in
- * this set — see that function's doc comment).
- */
-export async function loadCurrentBySubjectAndKind(
-  db: Db,
-  subjectJid: Jid,
-  kind: MemoryKind,
-): Promise<readonly MemoryRow[]> {
-  const rows = await db
-    .select()
-    .from(memories)
-    .where(
-      and(
-        eq(memories.subjectJid, subjectJid),
-        eq(memories.kind, kind),
-        isNull(memories.validTo),
-        isNull(memories.forgottenReason),
-      ),
-    )
-    .orderBy(desc(memories.observedAt))
-    .limit(10);
-  return rows.map(toMemoryRow);
 }
 
 /**
@@ -242,9 +263,7 @@ export async function recallRelevantMemories(
 
   const trimmed = queryText.trim();
   const relevance =
-    trimmed.length === 0
-      ? undefined
-      : sql`to_tsvector('english', ${memories.content}) @@ plainto_tsquery('english', ${trimmed})`;
+    trimmed.length === 0 ? undefined : matchesQuery(memories.content, trimmed);
 
   const visibleWhere = and(live, entitlement, room, relevance);
 
@@ -261,9 +280,7 @@ export async function recallRelevantMemories(
           .from(memories)
           .where(visibleWhere)
           .orderBy(
-            desc(
-              sql`ts_rank(to_tsvector('english', ${memories.content}), plainto_tsquery('english', ${trimmed}))`,
-            ),
+            desc(rankQuery(memories.content, trimmed)),
             desc(memories.observedAt),
           )
           .limit(RECALL_LIMIT);
@@ -375,9 +392,9 @@ export async function forgetMemory(
   return updated.length > 0 ? "forgotten" : "not_found_or_not_yours";
 }
 
-/** The allowed-supersede-id set `extract.ts` builds from a batch it already
- * loaded (`loadCurrentBySubjectAndKind` / `getOwnRecord`) — kept here rather
- * than duplicated in every caller. */
+/** The allowed-supersede-id set `extract.ts` builds from the batch it already
+ * loaded via `getOwnRecord` — kept here rather than duplicated in every
+ * caller. */
 export function idsOf(rows: readonly MemoryRow[]): ReadonlySet<string> {
   return new Set(rows.map((r) => r.id));
 }

@@ -21,7 +21,6 @@ import {
   getOwnRecord,
   idsOf,
   insertMemory,
-  loadCurrentBySubjectAndKind,
   recallRelevantMemories,
 } from "./repository.js";
 
@@ -534,20 +533,5 @@ describe("forgetMemory is subject-scoped (live)", () => {
     const own = await getOwnRecord(handle.db, priya);
     const stillThere = own.find((r) => r.id === row.id);
     expect(stillThere?.validTo).toBeNull();
-  });
-});
-
-describe("loadCurrentBySubjectAndKind (live)", () => {
-  it("returns only currently-valid rows for the given subject and kind", async () => {
-    const row = await insertMemory(
-      handle.db,
-      await makeCandidate({
-        subjectJid: rahul,
-        kind: "skill",
-        content: `can drive ${randomUUID()}`,
-      }),
-    );
-    const rows = await loadCurrentBySubjectAndKind(handle.db, rahul, "skill");
-    expect(rows.map((r) => r.id)).toContain(row.id);
   });
 });
