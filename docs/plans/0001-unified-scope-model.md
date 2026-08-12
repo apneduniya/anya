@@ -324,6 +324,29 @@ the Creator concept. The org loader may hold the column; the deciders may not br
 "Presentation-only" is a property that decays the first time someone reaches for a convenient
 `isCreator` check, and nothing else in the repo would have failed if they did.
 
+### Q1b — may Anya change where the roster comes from? **DECIDED 2026-08-12: no.**
+
+The question arose from a real and legitimate goal: swapping the people-directory between Google
+Sheets and Notion should not require a code change. The proposal was that Anya could rewire the
+source herself, conversationally, with a capability and a confirmation.
+
+**Rejected, by the user, and the reasoning is worth keeping** because the goal is still valid and the
+next section says how to get it. Changing *where authority comes from* is strictly more powerful than
+changing anyone's tier: it redirects the input that every capability in the system is derived from. A
+single approved message could point the roster at a source the approver never inspected, and every
+subsequent sync would faithfully apply it. That is a different class of action from "make these forty
+people core", and it wants a human at a terminal, not a chat message.
+
+So the source stays where it is: a typed organization profile in `identity/organizations/*.ts`,
+applied by `pnpm seed:org`. What Anya *may* do is run the sync and report the diff — never choose
+what it syncs from.
+
+**This does not abandon the pluggability goal.** It relocates it: the generic MCP-backed
+`DirectorySource` adapter still removes the code change (Notion↔Sheets↔anything becomes profile
+config rather than a new adapter directory), and that work is Phase 4/6, sequenced after Phase 3 by
+the same decision. What is refused is only the *live, conversational* rewiring — not the
+config-driven swap.
+
 ### Q2 — what "100% of OpenClaw's capabilities" means. **Answered: a parity ledger.**
 
 Not a number of skills. The stated goal is *"if I ask something of OpenClaw and of Anya, and
@@ -717,6 +740,55 @@ comment, worth deleting or wiring up rather than leaving as a third ungated read
 **The standing rule this produces:** a new tool may not call a repository function that does not take
 an asker and a turn scope. If one is needed, add the gated variant next to it — as `archive/` already
 does with its search-and-recheck pair — rather than reaching for the unfiltered one.
+
+## 6d. MCP accounts need an operation axis, not just a scope axis — OPEN, not designed
+
+Raised 2026-08-12 and deliberately **not designed here**, because it is a broader decision than the
+rest of this plan and the user has asked for comprehensive research first. Recorded now so the
+requirement is not lost between phases.
+
+**The gap, in the user's own example:** everyone in a group may reasonably see *how the chapter's
+social accounts are performing*. It does not follow that everyone may *post from those accounts*.
+
+§3.4 of this plan says scope answers "can you reach this account" and capabilities answer "what may
+you do with it" — and that split is right, but the second half is currently far too coarse for MCP
+accounts specifically. Today a capability key gates a whole server (`ask_status` → Notion read tools,
+`notion_write` → also its write tools). That worked when there was exactly one MCP server whose read
+and write halves were hand-classified in `tools/notion/tool-classification.ts`. It does not
+generalise: once an account is *shared* into a group scope, every member reaching it inherits the
+same tool surface, and "reach" collapses into "operate".
+
+So an MCP account needs **two independent axes**, and only the first exists:
+
+| Axis | Question | Status |
+|---|---|---|
+| **Scope** | Who can reach this account at all? | ✅ this plan — `private` / `group:<jid>` / grants |
+| **Operation** | Reaching it, what may they *do* — read, write, or irreversible? | ❌ **missing** |
+
+Three things make this harder than adding a second capability key, and they are why it needs
+research rather than a quick design:
+
+1. **Read/write is not a rich enough taxonomy.** Reading analytics, drafting a post, and publishing a
+   post are three different risk levels, and the third is irreversible in public. `publish_social` is
+   already the most tightly held key in the catalog for exactly this reason
+   (`permissions-and-intents.md`), so the precedent exists — it just is not generalised.
+2. **The classification has to come from somewhere trustworthy.** MCP tool annotations
+   (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) exist in the spec, but the
+   spec itself says they are **hints, not guarantees**, and coverage across real servers is thin. ADR
+   0011 §4's rule — an unreviewed tool name defaults to `write`, never `read` — has to survive
+   whatever is built here.
+3. **The interesting case is a shared org account, not a personal one.** Several people, one
+   credential, different authority, and an audit trail that must name the human rather than the
+   account (plan 0001 S24). That is the same problem the credential broker solves for bash and
+   browser, so the two should probably be designed together rather than separately.
+
+**Research to do before designing it** (none of it started): how Composio's per-server tool scoping
+expresses operation-level limits, whether MCP tool annotations are dependable enough to seed a
+classification, how Cedar/OPA-style policy expresses "reach ≠ operate" over the same resource, and
+whether OpenClaw has any equivalent (early evidence says no — its access groups are sender
+allowlists, so it has no operation axis at all, which is why this problem does not appear there).
+
+Sequenced **after Phase 3**, by the user's decision.
 
 ## 7. What this amends
 

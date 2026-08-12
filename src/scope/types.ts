@@ -110,15 +110,15 @@ export interface Asker {
   /** Every group the asker is currently a participant of. Empty is normal (a
    * DM-only contact) and must not be treated as an error.
    *
-   * **No table backs this yet.** `identity/sync.ts` upserts only
-   * `contacts.waAdmin` and `lastSeenAt` — it records *that* someone is a
-   * WhatsApp admin, never *which group* they belong to, and `contacts` has
-   * no group linkage at all. Phase 2 adds `group_participants` and has
-   * `syncGroupParticipants` populate it; until then every caller must pass
-   * an empty set and accept that group-scoped reads deny. Denying is the
-   * correct failure direction, and stating it here is what stops a caller
-   * from inventing a membership source that looks plausible (e.g. "has
-   * spoken in this group before", which counts lurkers out and leavers in). */
+   * Backed by `group_participants` since Phase 2, read fresh per turn via
+   * `identity/sync.ts`'s `loadGroupMemberships` — never cached on the contact,
+   * because a cached membership set is how "left last week, still reading"
+   * happens (plan 0001, S6).
+   *
+   * An empty set denies every group-scoped read, which is the correct failure
+   * direction while a group's participant sync has not yet run. Callers must
+   * not substitute a membership source that merely looks plausible — "has
+   * spoken in this group before" counts lurkers out and leavers in. */
   readonly groupJids: ReadonlySet<Jid>;
   /** Role tiers the asker currently holds, for `role`-subject grants. */
   readonly roleTierIds: ReadonlySet<string>;

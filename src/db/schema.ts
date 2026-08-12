@@ -900,3 +900,111 @@ export const pendingConfirmations = pgTable(
     ),
   ],
 );
+
+// ── Scope grants (plan 0001 Phase 3) ────────────────────────────────────────
+
+/** Which kind of thing a grant is attached to. A closed set of *our own*
+ * categories rather than a vendor's, so a real enum is right — same reasoning
+ * as `roleGrantSourceEnum`. */
+export const grantResourceKindEnum = pgEnum("grant_resource_kind", [
+  "memory",
+  "message",
+]);
+
+/** Who a share is made out to. `role` is preferred over `person` wherever a
+ * role exists: it grants and revokes automatically as tiers change, which an
+ * enumerated list of JIDs cannot do (plan 0001, S14/S15). */
+export const grantSubjectKindEnum = pgEnum("grant_subject_kind", [
+  "person",
+  "role",
+  "group",
+]);
+
+/**
+ * One share, layered on top of a resource's base scope (plan 0001 §3.1).
+ *
+ * **Not a scope in its own right.** "Specific people" was deliberately kept
+ * out of `memory_scope`: as a base scope, every ad-hoc "share with A and B"
+ * combination would be a distinct scope — and since scope determines the
+ * sandbox (§3.3), the number of live workspaces would grow combinatorially
+ * with sharing habits. As grants, sandboxes stay bounded to owners and groups.
+ *
+ * Deliberately **polymorphic and therefore FK-less** on `resourceId`: Postgres
+ * cannot express "references `memories` when kind is memory, `messages` when
+ * kind is message". The alternative — one grant table per resource type —
+ * would fork `visibleTo` into per-type variants, and keeping that predicate
+ * single is the entire point of `scope/`. An orphaned grant is inert rather
+ * than dangerous, because grants are only ever loaded *for rows already
+ * fetched*, so one pointing at a deleted row is never consulted.
+ * `forgetMemory` still revokes them explicitly (plan 0001, S32) so a
+ * "forgotten" fact cannot be resurrected by a surviving share.
+ *
+ * `source` mirrors `role_grants`: a share made by a human must never be
+ * revocable by an automated sync. Sharing the same enum is what makes that
+ * the same guarantee rather than a similar-looking one.
+ */
+export const scopeGrants = pgTable(
+  "scope_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    resourceKind: grantResourceKindEnum("resource_kind").notNull(),
+    resourceId: uuid("resource_id").notNull(),
+
+    subjectKind: grantSubjectKindEnum("subject_kind").notNull(),
+    /** Exactly one of these three is non-null, matching `subjectKind` — the
+     * CHECK below makes that inseparable rather than a convention. */
+    subjectPersonJid: text("subject_person_jid").references(
+      () => contacts.jid,
+      { onDelete: "cascade" },
+    ),
+    subjectRoleTierId: uuid("subject_role_tier_id").references(
+      () => roleTiers.id,
+      { onDelete: "cascade" },
+    ),
+    /** Not an FK to `chapter_groups`: a share can target a group Anya is in
+     * but nobody has configured yet (ADR 0013 discovery mode). */
+    subjectGroupJid: text("subject_group_jid"),
+
+    grantedByJid: text("granted_by_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    grantedAt: ts("granted_at").notNull().defaultNow(),
+    /** Non-null once revoked. Revocation stops *future* reads; it cannot
+     * un-deliver a copy already sent to someone (plan 0001, S13), and the UX
+     * has to say so rather than implying recall. */
+    revokedAt: ts("revoked_at"),
+    /** Why the share was made — the audit answer to "who opened this up, and
+     * what reason did they give". */
+    reason: text("reason"),
+    source: roleGrantSourceEnum("source").notNull().default("manual"),
+    createdAt: now(),
+  },
+  (t) => [
+    /** The load every scoped read makes: active grants for a set of rows. */
+    index("scope_grants_resource_idx").on(
+      t.resourceKind,
+      t.resourceId,
+      t.revokedAt,
+    ),
+    /** "What has been shared with me" — the reverse lookup a person's own
+     * audit view needs. */
+    index("scope_grants_person_idx").on(t.subjectPersonJid, t.revokedAt),
+    /**
+     * Exactly one subject column set, and it must be the one `subjectKind`
+     * names. Enforced in the database because a mismatch is silent and
+     * dangerous in one specific direction: a row claiming
+     * `subject_kind = 'person'` with a null jid but a non-null group jid would
+     * either match nobody or — depending on how a future predicate is written
+     * — match an entire group. Same reasoning as
+     * `memories_group_scope_has_jid`.
+     */
+    check(
+      "scope_grants_subject_exactly_one",
+      sql`(
+        (${t.subjectKind} = 'person' AND ${t.subjectPersonJid} IS NOT NULL AND ${t.subjectRoleTierId} IS NULL AND ${t.subjectGroupJid} IS NULL)
+        OR (${t.subjectKind} = 'role' AND ${t.subjectRoleTierId} IS NOT NULL AND ${t.subjectPersonJid} IS NULL AND ${t.subjectGroupJid} IS NULL)
+        OR (${t.subjectKind} = 'group' AND ${t.subjectGroupJid} IS NOT NULL AND ${t.subjectPersonJid} IS NULL AND ${t.subjectRoleTierId} IS NULL)
+      )`,
+    ),
+  ],
+);
