@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PermissionRequest } from "@rocky-proxy/sdk";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
+import { createLogger } from "../lib/logger.js";
 import { contacts, pendingConfirmations } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
 import {
@@ -23,6 +24,7 @@ import {
 import { buildPermissionHandler } from "./permissions.js";
 
 const config = loadConfig();
+const log = createLogger({ level: "silent", pretty: false });
 let handle: DbHandle;
 
 const jids = {
@@ -80,7 +82,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(new Date()),
       senderJid: jids.wrongKind,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      permittedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      log,
       dryRun: false,
     });
     const decision = await handler({
@@ -98,7 +101,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(new Date()),
       senderJid: jids.notAllowed,
       chatId: testChat,
-      allowedTools: new Set([]), // nothing allowed
+      permittedTools: new Set([]),
+      log, // nothing allowed
       dryRun: false,
     });
     const decision = await handler(
@@ -114,7 +118,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.readAllowed,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      permittedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      log,
       dryRun: false,
     });
     const decision = await handler(
@@ -137,7 +142,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.writeDenied,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-post-page"]),
+      permittedTools: new Set(["mcp__notion__API-post-page"]),
+      log,
       dryRun: false,
     });
     const decision = await handler(
@@ -179,7 +185,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.writeApproved,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-post-page"]),
+      permittedTools: new Set(["mcp__notion__API-post-page"]),
+      log,
       dryRun: false,
     });
     const first = await handler(toolRequest("mcp__notion__API-post-page"));
@@ -197,7 +204,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.dryRun,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-delete-a-block"]),
+      permittedTools: new Set(["mcp__notion__API-delete-a-block"]),
+      log,
       dryRun: true,
     });
     const before = await handle.db
@@ -218,5 +226,55 @@ describe("buildPermissionHandler", () => {
       .from(pendingConfirmations)
       .where(eq(pendingConfirmations.contactJid, jids.dryRun));
     expect(after.length).toBe(before.length);
+  });
+});
+
+describe("the handler fails closed (layer 3 is the only thing below it)", () => {
+  it("denies a built-in tool, which is present in every session and permitted by nothing", async () => {
+    // Not hypothetical. Rocky passes no `--tools`, so `Bash` is live in every
+    // session on the deployment host; this deny is what stops it.
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.notAllowed,
+      chatId: testChat,
+      permittedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      log,
+      dryRun: false,
+    });
+    for (const builtin of ["Bash", "Write", "Edit", "Read"]) {
+      const decision = await handler(toolRequest(builtin));
+      expect(decision.behavior).toBe("deny");
+    }
+  });
+
+  it("denies rather than throws when the database is unreachable", async () => {
+    // A write-classified call has to touch `pending_confirmations`. If that
+    // throws, the CLI receives a control_response of subtype `error`, and what
+    // it does with that is undocumented — so the handler must resolve the
+    // ambiguity itself and deny.
+    const broken = {
+      transaction: () => {
+        throw new Error("simulated: connection terminated unexpectedly");
+      },
+      select: () => {
+        throw new Error("simulated: connection terminated unexpectedly");
+      },
+    } as unknown as typeof handle.db;
+
+    const handler = buildPermissionHandler({
+      db: broken,
+      clock: fixedClock(new Date()),
+      senderJid: jids.writeDenied,
+      chatId: testChat,
+      permittedTools: new Set(["mcp__notion__API-post-page"]),
+      log,
+      dryRun: false,
+    });
+    const decision = await handler(toolRequest("mcp__notion__API-post-page"));
+    expect(decision.behavior).toBe("deny");
+    expect(decision.behavior === "deny" ? decision.message : "").toMatch(
+      /could not verify permission/i,
+    );
   });
 });

@@ -215,7 +215,7 @@ export async function extractMemoriesFromTurn(
   // Most recent first, capped — see SUPERSEDE_CANDIDATE_LIMIT. `getOwnRecord`
   // already returns newest-first, so slicing keeps the rows most likely to be
   // contradicted by something said today.
-  const existing = (await getOwnRecord(db, input.senderJid)).slice(
+  const existing = (await getOwnRecord(db, input.senderJid)).rows.slice(
     0,
     SUPERSEDE_CANDIDATE_LIMIT,
   );

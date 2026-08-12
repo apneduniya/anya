@@ -80,6 +80,8 @@ function baseDeps(
     // nothing here asserts on volume across multiple `baseDeps()` calls.
     groupTriggerRules: [mentionOrCommandRule],
     volumeTracker: createMessageVolumeTracker(60 * 60_000),
+    dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
+    maxDmTurnsPerWindow: 60,
     dryRun: false,
     // Not under test here — every fixture message is `kind: "text"`,
     // `attachment: null`, so `captureAttachment` no-ops regardless.

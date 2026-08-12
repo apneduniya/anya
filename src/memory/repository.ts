@@ -670,12 +670,83 @@ async function countRoomBlocked(
  * exist" — an internal note is not *about* them the way a fact/preference/
  * rapport row is).
  */
+export interface OwnRecord {
+  /** What may be *said* where this was asked. In a DM that is everything
+   * entitled; in a group it is that group's rows plus anything shared into it. */
+  readonly rows: readonly MemoryRow[];
+  /**
+   * How many of the caller's own rows exist but cannot be read out here.
+   * Always `0` in a DM, which is the narrowest room and hides nothing.
+   *
+   * **Counts only non-group-scoped rows** — `private` and `organisers` — and
+   * never a sibling group's, which is the same rule `countRoomBlocked` follows
+   * and for the same reason: telling the Design group "and 3 more" when those
+   * three live in Web3 discloses that this person has activity in a room Design
+   * cannot see. Their own private rows are already implied by the question they
+   * just asked out loud.
+   */
+  readonly hiddenHereCount: number;
+}
+
 export async function getOwnRecord(
   db: Db,
   subjectJid: Jid,
-): Promise<readonly MemoryRow[]> {
+  /**
+   * Where the question was asked. Optional, defaulting to the caller's own DM,
+   * so existing callers keep the unfiltered behaviour they already relied on.
+   *
+   * This parameter is why the tool can be offered in a group at all. It used to
+   * be absent, `getOwnRecord` was absolute by design (memory.md: "if a person
+   * cannot inspect their own record, the record should not exist"), and exposing
+   * it in a group printed a member's `private` rows to forty people. The answer
+   * is not to withhold the tool — self-inspection is the person's right — but to
+   * apply the *room* half of visibility to the answer, exactly as recall does.
+   * Entitlement needs no check here: every row is the caller's own.
+   */
+  turn: TurnScope = { kind: "dm", peerJid: subjectJid },
+): Promise<OwnRecord> {
+  const mine = and(
+    eq(memories.subjectJid, subjectJid),
+    isNull(memories.validTo),
+    isNull(memories.forgottenReason),
+    ne(memories.scope, "internal"),
+  );
+
   const rows = await db
     .select()
+    .from(memories)
+    .where(
+      turn.kind === "dm"
+        ? mine
+        : and(
+            mine,
+            or(
+              and(
+                eq(memories.scope, "group"),
+                eq(memories.scopeGroupJid, turn.groupJid),
+              ),
+              grantedIntoGroup("memory", memories.id, turn.groupJid),
+            ),
+          ),
+    )
+    .orderBy(desc(memories.observedAt));
+
+  return {
+    rows: rows.map((row) => toMemoryRow(row)),
+    hiddenHereCount:
+      turn.kind === "dm"
+        ? 0
+        : await countOwnHiddenHere(db, subjectJid, turn.groupJid),
+  };
+}
+
+async function countOwnHiddenHere(
+  db: Db,
+  subjectJid: Jid,
+  groupJid: Jid,
+): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
     .from(memories)
     .where(
       and(
@@ -683,10 +754,12 @@ export async function getOwnRecord(
         isNull(memories.validTo),
         isNull(memories.forgottenReason),
         ne(memories.scope, "internal"),
+        // Non-group-scoped only — see `OwnRecord.hiddenHereCount`.
+        ne(memories.scope, "group"),
+        not(grantedIntoGroup("memory", memories.id, groupJid)),
       ),
-    )
-    .orderBy(desc(memories.observedAt));
-  return rows.map((row) => toMemoryRow(row));
+    );
+  return row?.count ?? 0;
 }
 
 export type ForgetResult = "forgotten" | "not_found_or_not_yours";

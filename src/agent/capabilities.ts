@@ -38,6 +38,44 @@ const KNOWN_MCP_SERVER_NAMES = [
 
 export { MEMORY_TOOL_NAMES, ARCHIVE_TOOL_NAMES };
 
+/**
+ * The Claude CLI's built-in tools, denied by bare name so they are removed from
+ * the model's context entirely.
+ *
+ * Anya reaches every capability she has through MCP (ADR 0011 §3), so not one of
+ * these is ever wanted — and the alternative to naming them is worse than it
+ * looks. Rocky has no session-level tool restriction: `core/src/options.ts`'s
+ * `tools` field belongs to a *subagent definition*, and `claude-cli` never
+ * passes `--tools`. So without this, `Bash`, `Write` and `Edit` are live in every
+ * session on the deployment host, stopped by exactly one thing — a single deny
+ * in `permissions.ts`.
+ *
+ * Bare names, deliberately: per the CLI reference, a bare name in
+ * `--disallowedTools` "removes the matching tools from Claude's context", where a
+ * scoped rule like `Bash(rm *)` would leave the tool available and filter calls.
+ * Removal is what's wanted; a tool she cannot see is one she cannot be talked
+ * into trying.
+ *
+ * **This list is defence in depth, never the boundary.** It is transcribed from
+ * Claude Code's own docs and will go stale the moment a release adds a tool, so
+ * it must not be what makes the system safe. The boundary stays
+ * `permissions.ts`'s deny for any name absent from `permittedTools`, which covers
+ * a tool that does not exist yet precisely because it enumerates nothing.
+ */
+export const DENIED_BUILTIN_TOOLS = [
+  "Bash",
+  "PowerShell",
+  "Read",
+  "Write",
+  "Edit",
+  "Glob",
+  "Grep",
+  "WebFetch",
+  "WebSearch",
+  "Task",
+  "AskUserQuestion",
+] as const;
+
 export interface SessionToolConfig {
   readonly mcpServers: Record<string, McpServerConfig>;
   /**

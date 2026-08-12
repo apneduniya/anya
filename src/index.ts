@@ -12,6 +12,7 @@ import {
   resolveDefaultProvider,
 } from "./agent/rocky/index.js";
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
+import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
@@ -282,6 +283,11 @@ async function start({
     },
     groupTriggerRules,
     volumeTracker,
+    // A rolling 24-hour window per contact. Generous enough that a real
+    // conversation never notices it, small enough that a stuck client or a
+    // bored member cannot open unbounded sessions overnight.
+    dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
+    maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
     attachmentStore,
   };

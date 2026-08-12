@@ -16,7 +16,11 @@ import { recordAttachment } from "../attachments/repository.js";
 import type { AttachmentStore } from "../attachments/types.js";
 import type { ChapterGroup } from "../identity/groups.js";
 import type { Organization } from "../identity/organization.js";
-import { isTriggered, resolveAccess } from "../identity/index.js";
+import {
+  isTriggered,
+  loadGroupMemberships,
+  resolveAccess,
+} from "../identity/index.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
@@ -78,6 +82,18 @@ export interface MessageHandlerDeps {
    */
   readonly groupTriggerRules: readonly TriggerRule[];
   readonly volumeTracker: MessageVolumeTracker;
+  /**
+   * Separate from `volumeTracker`, and separate on purpose. That one counts a
+   * *group's* traffic to decide whether the paid relevance classifier is worth
+   * running (ADR 0013); this one counts one *person's* DMs to bound cost now
+   * that a DM needs no mention. Sharing one tracker would let a busy group
+   * silence someone's DMs, which are unrelated conversations.
+   */
+  readonly dmVolumeTracker: MessageVolumeTracker;
+  /** How many DM turns one contact may open per tracker window before Anya
+   * pauses. Configured rather than hardcoded because the right number depends
+   * on the chapter, not on this file. */
+  readonly maxDmTurnsPerWindow: number;
   readonly dryRun: boolean;
   /** `null` when R2 isn't configured (`attachments/r2.ts`'s `isR2Configured`)
    * — the feature simply doesn't activate, same posture as `notion` above. */
@@ -178,6 +194,26 @@ export function handleIncomingMessage(
       deps.configuredOrganiserDmJid !== null &&
       message.chatId === deps.configuredOrganiserDmJid;
 
+    // Any member of a configured group may DM her, not just the organiser.
+    //
+    // Until now every DM but the organiser's was dropped here, silently, which
+    // made `whatdoyouknow` / `forget` / `share` unreachable for everyone else —
+    // and memory.md's own principle is that "if a person cannot inspect their
+    // own record, the record should not exist". It also made §4.1's "want to
+    // continue in DM?" an offer Anya could never honour.
+    //
+    // Membership is the admission test, read fresh (`loadGroupMemberships`),
+    // never a stored flag: someone who has left every group stops being able to
+    // DM her on their next message, the same rule `scope/visible.ts` applies to
+    // reading a group's memories. An unknown number gets silence rather than a
+    // refusal — a stranger should learn nothing about whether this deployment
+    // exists.
+    const isFromKnownMemberDm =
+      !message.isGroup &&
+      !isFromOrganiserDm &&
+      message.chatId === message.senderJid &&
+      (await loadGroupMemberships(deps.db, message.senderJid)).size > 0;
+
     // Discovery mode is a statement about *groups*, and it must stay one.
     // This warning used to sit above the DM check and return unconditionally,
     // which meant that on a fresh deployment — no `chapter_groups` rows, no
@@ -196,7 +232,39 @@ export function handleIncomingMessage(
       return;
     }
 
-    if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
+    if (!isFromConfiguredGroup && !isFromOrganiserDm && !isFromKnownMemberDm) {
+      return;
+    }
+
+    // A DM is a two-party chat; there is nobody else in it to be talking to, so
+    // requiring "@anya" there is the reason ordinary back-and-forth kept
+    // stalling — including a plain "yes" answering her own question. Groups keep
+    // the full trigger discipline, which is where the social and cost problem
+    // actually lives.
+    //
+    // The cap is what replaces the mention as cost control. One person cannot
+    // run up an unbounded number of sessions by messaging her repeatedly, and
+    // going over it is said out loud rather than met with silence — being
+    // ignored by a bot you were just talking to reads as broken.
+    if (isFromKnownMemberDm) {
+      const recentDms = deps.dmVolumeTracker.recordAndCount(
+        deps.clock,
+        message.chatId,
+      );
+      if (recentDms > deps.maxDmTurnsPerWindow) {
+        deps.log.warn(
+          { senderJid: message.senderJid, recentDms },
+          "agent: DM rate cap reached for this contact — replying once, then staying quiet",
+        );
+        if (recentDms === deps.maxDmTurnsPerWindow + 1) {
+          await deps.transport.send(
+            message.chatId,
+            "Anya's had a lot of messages from you in a short while, so she's going to pause here. Try again a bit later.",
+          );
+        }
+        return;
+      }
+    }
 
     // If Anya asked this person a yes/no question in this chat and is still
     // waiting, their next message here IS the answer, and it must be heard.
@@ -264,7 +332,7 @@ export function handleIncomingMessage(
       }
       triggered = verdict.triggered;
     } else {
-      triggered = isTriggered(message);
+      triggered = isFromKnownMemberDm || isTriggered(message);
     }
     if (!triggered && !awaitingReply) return;
 

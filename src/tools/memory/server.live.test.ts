@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { contacts, memories, messages } from "../../db/schema.js";
-import { insertMemory } from "../../memory/repository.js";
+import { getOwnRecord, insertMemory } from "../../memory/repository.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import {
@@ -87,6 +87,7 @@ describe("startMemoryToolServer (live)", () => {
       callerJid: priya,
       asker: askerFor(priya),
       organizationId: null,
+      turn: { kind: "dm", peerJid: priya },
       hasShareCapability: false,
     });
     client = await connectClient(server.url);
@@ -203,6 +204,7 @@ describe("startMemoryToolServer (live)", () => {
       callerJid: rahul,
       asker: askerFor(rahul),
       organizationId: null,
+      turn: { kind: "dm", peerJid: rahul },
       hasShareCapability: false,
     });
     const rahulClient = await connectClient(rahulServer.url);
@@ -237,3 +239,76 @@ function askerFor(jid: Jid) {
     roleTierIds: new Set<string>(),
   };
 }
+
+describe("whatdoyouknow in a group is room-filtered, not withheld (P0)", () => {
+  it("shows this group's rows, hides private ones, and says how many it withheld", async () => {
+    const groupJid = toJid("120363000000000201@g.us");
+
+    const privateRow = await insertMemory(handle.db, {
+      subjectJid: priya,
+      scope: "private",
+      scopeGroupJid: null,
+      kind: "preference",
+      content: `vegetarian, avoids dairy ${randomUUID().slice(0, 8)}`,
+      sourceMessageId,
+      authoredByJid: priya,
+      observedAt: new Date(),
+    });
+    const groupRow = await insertMemory(handle.db, {
+      subjectJid: priya,
+      scope: "group",
+      scopeGroupJid: groupJid,
+      kind: "fact",
+      content: `handling the venue booking ${randomUUID().slice(0, 8)}`,
+      sourceMessageId,
+      authoredByJid: priya,
+      observedAt: new Date(),
+    });
+
+    const inGroup = await getOwnRecord(handle.db, priya, {
+      kind: "group",
+      groupJid,
+      configured: true,
+    });
+    const ids = inGroup.rows.map((r) => r.id);
+
+    // This is the exact leak that made the tool DM-only: asked in a group,
+    // `getOwnRecord` printed a member's private preferences to everyone.
+    expect(ids).toContain(groupRow.id);
+    expect(ids).not.toContain(privateRow.id);
+    expect(inGroup.hiddenHereCount).toBeGreaterThanOrEqual(1);
+
+    // ...and the same person in their own DM still sees everything, because the
+    // record is theirs and a DM is the narrowest room.
+    const inDm = await getOwnRecord(handle.db, priya);
+    const dmIds = inDm.rows.map((r) => r.id);
+    expect(dmIds).toContain(privateRow.id);
+    expect(dmIds).toContain(groupRow.id);
+    expect(inDm.hiddenHereCount).toBe(0);
+  });
+
+  it("counts no sibling group's rows, which would disclose another room's activity", async () => {
+    const here = toJid("120363000000000202@g.us");
+    const elsewhere = toJid("120363000000000203@g.us");
+    await insertMemory(handle.db, {
+      subjectJid: rahul,
+      scope: "group",
+      scopeGroupJid: elsewhere,
+      kind: "fact",
+      content: `ran the design jam ${randomUUID().slice(0, 8)}`,
+      sourceMessageId,
+      authoredByJid: rahul,
+      observedAt: new Date(),
+    });
+
+    // Saying "and 1 more" in `here` would tell this room that Rahul has records
+    // in a room it cannot see — the same disclosure `countRoomBlocked` refuses.
+    const record = await getOwnRecord(handle.db, rahul, {
+      kind: "group",
+      groupJid: here,
+      configured: true,
+    });
+    expect(record.rows).toHaveLength(0);
+    expect(record.hiddenHereCount).toBe(0);
+  });
+});

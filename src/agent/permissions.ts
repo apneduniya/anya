@@ -25,6 +25,7 @@ import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { classifyTool } from "../tools/notion/tool-classification.js";
 import type { Db } from "../db/index.js";
+import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
 import type { Jid } from "../transport/types.js";
 
@@ -36,10 +37,21 @@ export interface PermissionHandlerDeps {
    * scoped to it so an approval given in one conversation can never unlock a
    * write attempted in another — see `pending_confirmations.chatId`. */
   readonly chatId: Jid;
-  /** The exact `allowedTools` set this session was constructed with (ADR
-   * 0011 §3 layer 2) — re-checked here as defense in depth, not trusted
-   * blindly just because the session was scoped upstream. */
-  readonly allowedTools: ReadonlySet<string>;
+  /**
+   * Every tool this session may use at all — ADR 0011 §3 layer 2, re-checked
+   * here rather than trusted because the session was scoped upstream.
+   *
+   * Named `permittedTools`, not `allowedTools`, and the rename is the point: the
+   * SDK's own `allowedTools` means *pre-approved* and is a strictly narrower,
+   * reads-only list (`agent/capabilities.ts`'s `preApprovedTools`). Sharing one
+   * name for both is how the two got conflated in the first place, which left
+   * every write pre-approved and this handler never invoked.
+   *
+   * A name absent from this set is denied outright, which is also the only thing
+   * standing between the model and the Claude CLI's built-in tools.
+   */
+  readonly permittedTools: ReadonlySet<string>;
+  readonly log: Logger;
   /** `config.safety.dryRun` (ADR 0011 §5.5): a write-classified attempt is
    * logged as "would execute" and denied before it ever reaches
    * `pending_confirmations` or a real vendor call — the same posture this
@@ -70,6 +82,42 @@ export function buildPermissionHandler(
   deps: PermissionHandlerDeps,
 ): (request: PermissionRequest) => Promise<PermissionDecision> {
   return async (request: PermissionRequest): Promise<PermissionDecision> => {
+    // Fail closed, explicitly, and this is not defensive boilerplate.
+    //
+    // This handler is the *only* thing standing between the model and the
+    // Claude CLI's built-in tools. Rocky has no session-level tool restriction
+    // to fall back on: `core/src/options.ts`'s `tools` field is a subagent
+    // definition, never a session flag, and `claude-cli` never passes `--tools`
+    // — so `Bash`, `Write` and `Edit` are present in every session and are
+    // stopped by exactly one thing, the deny below for a name absent from
+    // `permittedTools`.
+    //
+    // Every branch of `decide` touches Postgres, so a connection blip could
+    // throw straight through into `transport.ts`, which would answer the CLI
+    // with a `control_response` of subtype `error`. What the CLI does with that
+    // is not documented and not something worth discovering during an incident.
+    // So the ambiguity is removed here: any unexpected failure is a denial.
+    try {
+      return await decide(deps, request);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, toolName: request.kind === "tool" ? request.toolName : null },
+        "agent: permission check failed — denying, because an unavailable gate must never mean an open one",
+      );
+      return {
+        behavior: "deny",
+        message:
+          "Anya could not verify permission for that just now, so she did not do it. Nothing was changed.",
+      };
+    }
+  };
+}
+
+async function decide(
+  deps: PermissionHandlerDeps,
+  request: PermissionRequest,
+): Promise<PermissionDecision> {
+  {
     if (request.kind !== "tool") {
       return {
         behavior: "deny",
@@ -77,7 +125,7 @@ export function buildPermissionHandler(
       };
     }
 
-    if (!deps.allowedTools.has(request.toolName)) {
+    if (!deps.permittedTools.has(request.toolName)) {
       return {
         behavior: "deny",
         message: `The tool "${request.toolName}" is not available in this session.`,
@@ -155,5 +203,5 @@ export function buildPermissionHandler(
         `to confirm — do not retry this tool call until they say yes in a later message. ` +
         `The action, as a quoted description: "${quoted(description)}"`,
     };
-  };
+  }
 }

@@ -26,6 +26,7 @@ import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { forgetMemory, getOwnRecord } from "../../memory/repository.js";
 import { shareMemory, type ShareFailure } from "../../scope/index.js";
+import type { TurnScope } from "../../scope/index.js";
 import type { Asker, GrantSubject } from "../../scope/index.js";
 import type { Jid } from "../../transport/types.js";
 
@@ -55,6 +56,17 @@ export interface MemoryToolServerInput {
    * impossible rather than unrestricted: groups, people and roles are all
    * org-scoped, so there is nothing to resolve a target against. */
   readonly organizationId: string | null;
+  /**
+   * Where this turn is running. Closed over, never a tool input — the same rule
+   * as `callerJid`: which room a conversation is in is not something a tool
+   * argument may assert, or the room half of visibility would be advisory.
+   *
+   * This is what lets the whole server run in a group. It used to be DM-only in
+   * `turn.ts`, because `whatdoyouknow` was unconditional and printed `private`
+   * rows into group chat. Scoping the answer is the fix; withholding the tool
+   * was not.
+   */
+  readonly turn: TurnScope;
   /** Whether the caller holds `memory_promote`. Decides only whether they may
    * share **someone else's** row — sharing your own never needs it (rule 1). */
   readonly hasShareCapability: boolean;
@@ -102,18 +114,59 @@ function describeSubject(subject: GrantSubject): string {
   }
 }
 
+/**
+ * Renders the record, and — when asked in a group — says plainly that there is
+ * more and where to get it.
+ *
+ * The withheld part is reported as a bare count, never as content. That is the
+ * whole reason this tool can be offered in a group at all: the *room* half of
+ * visibility decides what may be read out, while the person keeps their right to
+ * inspect everything, in a DM where the room is narrow enough to allow it.
+ *
+ * The count is deliberately said out loud rather than silently omitted. A person
+ * shown three of their eight records with no hint of the other five would
+ * reasonably conclude that three is all Anya has — which would make her answer
+ * misleading while every individual line in it was true.
+ */
 function formatOwnRecord(
-  rows: Awaited<ReturnType<typeof getOwnRecord>>,
+  record: Awaited<ReturnType<typeof getOwnRecord>>,
 ): string {
+  const { rows, hiddenHereCount } = record;
+  // The notice leads, and is phrased as an instruction rather than a trailing
+  // parenthetical. It used to trail the list in brackets and the model treated
+  // it as optional colour: shown two of three rows with `hiddenHereCount: 1`,
+  // Anya told the whole group "that's the file so far, nothing more hidden away,
+  // promise" — a confident assurance contradicting the very tool result that
+  // carried the count. Observed 2026-08-13, not hypothesised.
+  //
+  // A bare number is not self-evidently important to a model optimising for a
+  // friendly reply, so this says what must be done with it.
+  const notice =
+    hiddenHereCount === 0
+      ? ""
+      : `IMPORTANT — ${hiddenHereCount} further ${
+          hiddenHereCount === 1 ? "record" : "records"
+        } about this person exist and may NOT be read out in this chat. You must say that ${
+          hiddenHereCount === 1
+            ? "one more record exists"
+            : `${hiddenHereCount} more records exist`
+        }, and offer to go through everything in a direct message. Do not claim this list is complete; do not say "that's everything" or "nothing else".\n\n`;
+
   if (rows.length === 0) {
-    return "Nothing is currently remembered about you.";
+    return hiddenHereCount === 0
+      ? "Nothing is currently remembered about you."
+      : `${notice}Nothing about this person can be read out in this chat.`;
   }
-  return rows
-    .map(
-      (r) =>
-        `- [${r.id}] (${r.kind}, ${r.scope}) ${r.content} — recorded ${r.observedAt.toISOString().slice(0, 10)}`,
-    )
-    .join("\n");
+
+  return (
+    notice +
+    rows
+      .map(
+        (r) =>
+          `- [${r.id}] (${r.kind}, ${r.scope}) ${r.content} — recorded ${r.observedAt.toISOString().slice(0, 10)}`,
+      )
+      .join("\n")
+  );
 }
 
 export async function startMemoryToolServer(
@@ -131,8 +184,8 @@ export async function startMemoryToolServer(
         "anyone else's.",
     },
     async () => {
-      const rows = await getOwnRecord(db, callerJid);
-      return { content: [{ type: "text", text: formatOwnRecord(rows) }] };
+      const record = await getOwnRecord(db, callerJid, input.turn);
+      return { content: [{ type: "text", text: formatOwnRecord(record) }] };
     },
   );
 

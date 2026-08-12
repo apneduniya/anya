@@ -122,7 +122,7 @@ describe("insertMemory + supersession (live)", () => {
       content: `prefers tea ${randomUUID()}`,
     });
     const row = await insertMemory(handle.db, candidate);
-    const own = await getOwnRecord(handle.db, priya);
+    const { rows: own } = await getOwnRecord(handle.db, priya);
     expect(own.map((r) => r.id)).toContain(row.id);
   });
 
@@ -135,7 +135,7 @@ describe("insertMemory + supersession (live)", () => {
         content: `likes async updates ${randomUUID()}`,
       }),
     );
-    const before = await getOwnRecord(handle.db, priya);
+    const { rows: before } = await getOwnRecord(handle.db, priya);
     expect(before.map((r) => r.id)).toContain(first.id);
 
     const second = await insertMemory(
@@ -148,7 +148,7 @@ describe("insertMemory + supersession (live)", () => {
       { id: first.id, allowedSupersedeIds: new Set([first.id]) },
     );
 
-    const after = await getOwnRecord(handle.db, priya);
+    const { rows: after } = await getOwnRecord(handle.db, priya);
     expect(after.map((r) => r.id)).toContain(second.id);
     expect(after.map((r) => r.id)).not.toContain(first.id);
   });
@@ -174,7 +174,7 @@ describe("insertMemory + supersession (live)", () => {
 
     // The real row must still be untouched — the throw must happen before
     // any write, not partway through.
-    const own = await getOwnRecord(handle.db, priya);
+    const { rows: own } = await getOwnRecord(handle.db, priya);
     const stillValid = own.find((r) => r.id === real.id);
     expect(stillValid?.validTo).toBeNull();
   });
@@ -502,7 +502,7 @@ describe("getOwnRecord excludes internal scope (live)", () => {
         content: `internal ${randomUUID()}`,
       }),
     );
-    const own = await getOwnRecord(handle.db, rahul);
+    const { rows: own } = await getOwnRecord(handle.db, rahul);
     expect(own.map((r) => r.id)).not.toContain(row.id);
   });
 });
@@ -525,7 +525,7 @@ describe("forgetMemory is subject-scoped (live)", () => {
     );
     expect(result.result).toBe("forgotten");
     expect(result.grantsRevoked).toBe(0);
-    const own = await getOwnRecord(handle.db, member);
+    const { rows: own } = await getOwnRecord(handle.db, member);
     expect(own.map((r) => r.id)).not.toContain(row.id);
   });
 
@@ -545,7 +545,7 @@ describe("forgetMemory is subject-scoped (live)", () => {
       new Date(),
     );
     expect(result.result).toBe("not_found_or_not_yours");
-    const own = await getOwnRecord(handle.db, priya);
+    const { rows: own } = await getOwnRecord(handle.db, priya);
     const stillThere = own.find((r) => r.id === row.id);
     expect(stillThere?.validTo).toBeNull();
   });

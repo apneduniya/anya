@@ -474,6 +474,62 @@ pipeline. Asked who owned the cable, Anya said the record does not say whose "I"
 to name anyone. Match strength reached her too: she reported a row as "only a *similar* match, not
 certain it's the same claim" and asked before acting on it.
 
+### Post-Phase-3 hardening — 2026-08-13
+
+Driven by walking `pnpm mock:whatsapp` again after the Phase 3 review. Statuses are observed, not
+assumed.
+
+**P8 (new, most severe) — the CLI's built-in tools were live in every session.** Rocky exposes no
+session-level tool restriction: `core/src/options.ts`'s `tools` is a *subagent definition* field and
+`claude-cli` never passes `--tools`. So `Bash`, `Write` and `Edit` were present on the deployment
+host, stopped by exactly one thing — `permissions.ts` denying a name absent from `permittedTools` —
+and that handler could **throw**, since every branch touches Postgres. A connection blip would have
+sent the CLI a `control_response` of subtype `error`, whose handling is undocumented. Fixed both
+ways: the handler is wrapped in an explicit fail-closed boundary (any unexpected failure is a
+denial), and `DENIED_BUILTIN_TOOLS` is passed as `disallowedTools`, which per the CLI reference
+"removes the matching tools from Claude's context". The enumerated list is defence in depth and will
+go stale; the boundary stays the default-deny, which covers tools that do not exist yet.
+
+Confirmed from Claude Code's own docs, since the Phase 3 fix rested on it: `--allowedTools` is
+"Tools that execute without prompting for permission" — pre-approval, exactly as the empirical
+result showed.
+
+**P0 — `whatdoyouknow` / `forget` / `share` now work anywhere, for anyone, with scope as the
+guardrail** (user decision, 2026-08-13, overriding the DM-only restriction).
+
+- `getOwnRecord` takes a `TurnScope` and applies the **room** half of visibility. Entitlement needs
+  no check — every row is the caller's own — so this is purely "may it be said here". In a DM,
+  nothing is hidden.
+- It returns `hiddenHereCount`, counting **non-group-scoped rows only**: saying "and 3 more" in
+  Design when those live in Web3 would disclose that this person has activity in a room Design
+  cannot see, the same disclosure `countRoomBlocked` already refuses.
+- The memory server is no longer DM-only, and **no longer gated on `ask_own_memory`**. That gate had
+  a consequence nobody intended: `resolveCapabilities` counts only org-wide grants unless a domain is
+  in play, so the Web3 domain lead standing in the org-wide group held no `ask_own_memory` and Anya
+  truthfully told him she had no lookup tool. Access to your own record cannot depend on which room
+  you are standing in. Safe by construction rather than by permission — `callerJid` is closed over,
+  and sharing someone else's row still needs `memory_promote`.
+- **DMs are open to any current member of a configured group, with no `@anya` needed.** Membership is
+  read fresh, so leaving every group ends DM access on the next message; an unknown number still gets
+  silence. A separate per-contact `dmVolumeTracker` (24 h window, 60 turns) replaces the mention as
+  cost control, and going over it says so once rather than going quiet.
+
+**P2 — she contradicted her own tool output.** Shown two of three rows with `hiddenHereCount: 1`, she
+told the whole group *"that's the file so far, nothing more hidden away, promise"*. Three changes,
+because the first two were not enough on their own: the withheld notice now **leads** the tool result
+and is phrased as an instruction rather than a trailing parenthetical; the character file's
+"never invent a fact" rule now explicitly covers **completeness** ("that's all", "nothing else"); and
+it requires re-calling the tool rather than answering a data question from conversation history —
+she had been replying *"nothing's changed since Anya checked a moment ago"* without checking.
+Verified: *"There's still one more record Anya isn't allowed to read out here in the group. DM Anya
+and she'll go through the whole thing."*
+
+**Still open, in priority order:** P1 (extraction fabricating claims from tool instructions — soft
+supersession is the chosen fix, per user decision 2026-08-13); P4's second half (no tool exists to
+ask "who can see this?"); P5 (subject attribution in a group; confirmation `description` reads
+`use the tool "Share"`); P6 (Notion writes, person/role shares, rule 4 and archive grants remain
+verified only by test, never walked conversationally); P7 (the 8 s `flush()` flake).
+
 **Phase 3 is complete.** Carried forward as their own decisions, not Phase 3 work: extraction
 fabricating claims from tool instructions (finding 4 above); `permissions.ts` keying confirmations on
 the unqualified tool name; and the fact that only the organiser DM is a handled DM at all, which means

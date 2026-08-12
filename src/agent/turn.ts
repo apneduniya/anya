@@ -14,6 +14,7 @@ import {
   resolveSessionTools,
   ARCHIVE_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
+  DENIED_BUILTIN_TOOLS,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
 import {
@@ -240,7 +241,26 @@ export async function runTurn(
   // this. Self-inspection is inherently a private act; in a group Anya has
   // no tool for it and must offer to continue in DM instead.
   let memoryServer: MemoryToolServerHandle | null = null;
-  if (input.capabilities.has("ask_own_memory") && turnScope.kind === "dm") {
+  //
+  // Started for everyone, in every chat, and no longer gated on
+  // `ask_own_memory`. Self-inspection is a right rather than a capability —
+  // memory.md's own words, "if a person cannot inspect their own record, the
+  // record should not exist" — and gating it produced a result nobody intended:
+  // `resolveCapabilities` only counts org-wide grants unless a domain is in
+  // play, so the Web3 domain lead standing in the org-wide group held no
+  // `ask_own_memory` there and Anya truthfully told him she had no lookup tool
+  // at all. A person's access to their own record cannot depend on which room
+  // they are standing in.
+  //
+  // Safe by construction rather than by permission: `callerJid` is closed over,
+  // so `whatdoyouknow` and `forget` can only ever reach the caller's own rows;
+  // the room filter decides what may be read out here; and `share` of someone
+  // else's row still needs `memory_promote`, passed separately below.
+  //
+  // `ask_own_memory` is left in the catalog rather than deleted — removing a
+  // capability key is a migration for every deployed org profile, and this
+  // decision belongs in an ADR before it becomes a schema change.
+  {
     try {
       memoryServer = await startMemoryToolServer({
         db: deps.db,
@@ -252,6 +272,7 @@ export async function runTurn(
           roleTierIds,
         },
         organizationId: deps.organizationId,
+        turn: turnScope,
         // `memory_promote` is the catalog key for "may widen a memory's
         // audience" — plan 0001 §4.1b calls the same thing `share_scope`, and
         // Phase 3's own exit criteria say `memory_promote` *is* the grant
@@ -383,7 +404,8 @@ export async function runTurn(
     clock: deps.clock,
     senderJid: input.senderJid,
     chatId: input.chatId,
-    allowedTools: new Set(fullPermittedTools),
+    permittedTools: new Set(fullPermittedTools),
+    log: deps.log,
     dryRun: deps.dryRun,
   });
 
@@ -393,6 +415,10 @@ export async function runTurn(
       model: deps.mainModel,
       systemPrompt,
       allowedTools: [...fullPreApprovedTools],
+      // Removes the CLI's built-ins from her context outright — see
+      // `DENIED_BUILTIN_TOOLS`. Defence in depth behind `permissions.ts`, not a
+      // replacement for it.
+      disallowedTools: [...DENIED_BUILTIN_TOOLS],
       mcpServers: fullMcpServers,
       permissionMode: "default",
     },

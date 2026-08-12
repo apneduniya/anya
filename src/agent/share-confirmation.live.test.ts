@@ -109,7 +109,8 @@ function handler() {
     // the group, the conversation continues privately, the share is approved
     // there.
     chatId: priya,
-    allowedTools: new Set([SHARE_TOOL]),
+    permittedTools: new Set([SHARE_TOOL]),
+    log,
     dryRun: false,
   });
 }
@@ -173,6 +174,7 @@ beforeAll(async () => {
       roleTierIds: new Set<string>(),
     },
     organizationId,
+    turn: { kind: "dm", peerJid: priya },
     // Irrelevant to this walkthrough — Priya shares her *own* row, which rule 1
     // permits with no capability at all. Left false deliberately so the gate is
     // the only thing standing between the request and the effect.
