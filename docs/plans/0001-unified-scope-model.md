@@ -275,7 +275,7 @@ Each phase is shippable on its own and leaves the tree green.
 | **0 — Reconcile** *(do now)* | ADR 0014 recording the model and the §6 decisions; `AGENTS.md` module table corrected (D8); `memory.md` reconciled with code (D2) | Docs and code agree; no code change |
 | **1 — `scope/` module** ✅ **done** | `TurnScope`, `ResourceScope`, `Grant`, `deriveTurnScope`, `isEntitled`/`roomAllows`/`visibleTo`; pure, no DB, **no call site changed** | ✅ 33 new tests; suite 399 passing / 34 files; typecheck and lint clean |
 | **2 — Group identity** | `group` → `group:<jid>` migration; `defaultScope` takes the group JID; recall takes the turn scope; membership check (D9); `visibleTo` replaces the three hand-written clauses (D7) | S3, S4, S6, S8 blocked in live tests |
-| **3 — Grants and sharing** *(3a, 3b, 3c done)* | `grants` table; `memory_promote` implemented as a grant through the confirmation gate (D4); named-people and role-tier shares across memory and archive (D5) | S12–S15 covered; S19 gated |
+| **3 — Grants and sharing** *(3a–3e done)* | `grants` table; `memory_promote` implemented as a grant through the confirmation gate (D4); named-people and role-tier shares across memory and archive (D5) | S12–S15 covered; S19 gated |
 | **4 — Capability registry** | Fold the split wiring (D6) into one registry: `CapabilityKey → { mcpServers, skills, primitives, memoryScopes }`; scope becomes an input | Adding a server touches one file |
 | **5 — Primitives** | Per-scope workspace → filesystem, then bash, then browser; credential broker with egress injection | S21–S25 covered; no credential inside any sandbox |
 | **6 — Breadth** | Skills loader (`SKILL.md`), then the MCP-source decision — **design deferred by explicit instruction** (§6 Q2) | A new capability is a file, not a code change |
@@ -405,8 +405,79 @@ Notion's `API-*` names), so nothing collides today — but two servers each expo
 same bare name would let an approval for one unlock the other. Recording it rather than changing the
 key shape mid-phase.
 
-**Still to do in Phase 3:** revoking grants when a memory is forgotten (3d, S32); the S12–S15/S19
-conversational walkthrough with a model in the loop (3e).
+**3d + 3e (landed)** — forgetting revokes shares, and the whole thing walked through
+`pnpm mock:whatsapp` against a real Claude CLI, real Neon, real classifiers.
+
+`forgetMemory` now returns `{ result, grantsRevoked }` and revokes the row's grants in the same
+transaction. **Supersession does too**, which turned out to be the path that actually happens: the
+mock walkthrough hit it immediately, and it is the more important of the two.
+
+### What the mock walkthrough found
+
+Every item below was found by driving real messages through `scripts/mock-whatsapp.ts`, not by
+reading code, and none of it could have been caught by the 439-test unit suite or the 135-test live
+suite — every one of those starts *past* the gate it needed to test.
+
+**1. The write-confirmation gate did not gate anything.** ADR 0011 §3 describes three composing
+layers. Layers 2 and 3 do not compose — layer 2 *suppresses* layer 3. `--allowedTools` means
+**pre-approved** to the Claude CLI, so a tool listed there never produces a `can_use_tool` control
+request and `buildPermissionHandler` is never consulted
+(`vendor/rocky-proxy/claude-cli/src/options.ts:50` builds the flag; `transport.ts:189` is where the
+handler would have run). Every write tool in `allowedTools` — `forget`, `share`, and **every Notion
+write** — executed with no confirmation at all.
+
+Evidence, not inference: a real share wrote a `scope_grants` row while `pending_confirmations` stayed
+empty. `permissions.live.test.ts` passes because it calls the handler directly; it proves the
+handler's logic and says nothing about whether the handler is reached.
+
+Fixed by splitting `SessionToolConfig` into `permittedTools` (layer 2, what the handler re-checks)
+and `preApprovedTools` (**reads only**, what the SDK is told it may run unasked). Each server's own
+classifier derives the split, so a new tool name — which defaults to `"write"` in both classifiers —
+cannot accidentally be pre-approved. After the fix the same share produced a real unresolved
+`pending_confirmations` row with `scope_grants` still empty, then `consumed` plus the grant once
+approved.
+
+**2. The gate asked a question it could not hear the answer to.** `checkPendingConfirmation` lives
+inside `runTurn`, which runs only *after* `handle-message.ts`'s trigger gate. A natural "yes go
+ahead" carries no mention and no command prefix, so it was dropped and the classifier never saw it.
+Anya asked, the person said yes, nothing happened, forever. Fixed: an open confirmation for this
+`(contact, chat)` is itself a trigger. Still deterministic code deciding whether to open a session —
+the trigger is "a row exists" — and it cannot be used to get her attention unprompted, since the row
+only exists because she opened it a turn earlier.
+
+**3. The character file was instructing her to break the gate.** `anya.character.json`'s system
+prompt said writes must be described and confirmed in prose *before* attempting the call. So she
+never attempted, no row was ever recorded, the "yes" was dropped by (2), and when she eventually did
+call she needed a **second** yes — a real observed three-turn stall for one share. The prose
+duplicated the gate and broke it. Rewritten to attempt the call and let the refusal tell her to ask.
+This is a direct conflict between the character file and ADR 0011 §5, resolved in the ADR's favour:
+authorisation is not a persona concern (core rules 1, 2 and 9).
+
+**4. Extraction fabricated a memory from a tool instruction.** *Found, not fixed — it is not Phase 3.*
+Aditya sent `@anya forget memory 16cb… , I do not want that on record`. The extractor recorded two new
+`correction` rows about him: **"I do not own the projector cable"** and "I do not want that on
+record". He never said the first. Extraction runs on every message including ones addressed to Anya
+as commands, and renders them as first-person claims about the speaker. That is a fabricated claim in
+a person's own record, and it had a second-order effect: the fabricated correction superseded the
+real row, so the subsequent `forget` correctly reported "not one of your own facts" and its revoke
+never ran — which is how finding 3d's supersession gap surfaced.
+
+Related, same root: asked to remember something, Anya replies that she has no tool for storing facts
+— accurately, she doesn't — while the extractor stores it anyway moments later. She then contradicts
+herself next turn ("turns out Anya *does* have a little notebook after all"). Both are extraction
+being decoupled from the conversation's intent. Needs its own decision about whether extraction
+should skip messages addressed to Anya, and about telling her what was recorded.
+
+**What worked, verified in the transcript.** A `private` row of Aditya's, shared into the group by an
+approved grant, surfaced for Rahul in that group — the cross-scope read, end to end through the real
+pipeline. Asked who owned the cable, Anya said the record does not say whose "I" it is and declined
+to name anyone. Match strength reached her too: she reported a row as "only a *similar* match, not
+certain it's the same claim" and asked before acting on it.
+
+**Phase 3 is complete.** Carried forward as their own decisions, not Phase 3 work: extraction
+fabricating claims from tool instructions (finding 4 above); `permissions.ts` keying confirmations on
+the unqualified tool name; and the fact that only the organiser DM is a handled DM at all, which means
+§4.1's "continue in DM" promote flow is unreachable for an ordinary member today.
 
 ## 6. Decisions
 

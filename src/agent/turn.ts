@@ -24,6 +24,8 @@ import { deriveTurnScope } from "../scope/index.js";
 import { assembleContext, buildTurnPrompt } from "./context.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
+import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
+import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
 import type { SessionFactory } from "./rocky/index.js";
 import {
@@ -200,7 +202,7 @@ export async function runTurn(
           input.senderJid,
         );
 
-  const { mcpServers, allowedTools } = resolveSessionTools(
+  const { mcpServers, permittedTools, preApprovedTools } = resolveSessionTools(
     input.capabilities,
     deps.notion,
   );
@@ -310,18 +312,38 @@ export async function runTurn(
         }
       : {}),
   };
-  const fullAllowedTools = [
-    ...allowedTools,
-    ...(memoryServer
-      ? MEMORY_TOOL_NAMES.map((name) =>
-          qualifyMcpTool(MEMORY_MCP_SERVER_NAME, name),
-        )
-      : []),
-    ...(archiveServer
-      ? ARCHIVE_TOOL_NAMES.map((name) =>
-          qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name),
-        )
-      : []),
+  // Two lists, and the difference between them is load-bearing (see
+  // `SessionToolConfig.preApprovedTools`). `permitted` is what layer 2 permits
+  // at all and what `permissions.ts` re-checks; `preApproved` is what the SDK is
+  // told it may run without asking, and a write must never appear there or the
+  // confirmation gate is silently skipped.
+  //
+  // Derived from each server's own classifier rather than a hand-kept list, so
+  // adding a write tool cannot accidentally pre-approve it: a new name defaults
+  // to "write" in both classifiers, which fails closed.
+  const memoryTools = memoryServer
+    ? MEMORY_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(MEMORY_MCP_SERVER_NAME, name),
+        classification: classifyMemoryTool(name),
+      }))
+    : [];
+  const archiveTools = archiveServer
+    ? ARCHIVE_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name),
+        classification: classifyArchiveTool(name),
+      }))
+    : [];
+  const selfHostedTools = [...memoryTools, ...archiveTools];
+
+  const fullPermittedTools = [
+    ...permittedTools,
+    ...selfHostedTools.map((t) => t.qualified),
+  ];
+  const fullPreApprovedTools = [
+    ...preApprovedTools,
+    ...selfHostedTools
+      .filter((t) => t.classification === "read")
+      .map((t) => t.qualified),
   ];
 
   const persona = await loadPersona();
@@ -361,7 +383,7 @@ export async function runTurn(
     clock: deps.clock,
     senderJid: input.senderJid,
     chatId: input.chatId,
-    allowedTools: new Set(fullAllowedTools),
+    allowedTools: new Set(fullPermittedTools),
     dryRun: deps.dryRun,
   });
 
@@ -370,7 +392,7 @@ export async function runTurn(
     {
       model: deps.mainModel,
       systemPrompt,
-      allowedTools: [...fullAllowedTools],
+      allowedTools: [...fullPreApprovedTools],
       mcpServers: fullMcpServers,
       permissionMode: "default",
     },

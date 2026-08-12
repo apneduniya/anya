@@ -26,7 +26,11 @@ import type { Column } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { memories } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
-import { grantedIntoGroup, grantedToAsker } from "../scope/index.js";
+import {
+  grantedIntoGroup,
+  grantedToAsker,
+  revokeGrantsForResource,
+} from "../scope/index.js";
 import type { TurnScope } from "../scope/index.js";
 import type {
   MemoryCandidate,
@@ -264,10 +268,33 @@ export async function insertMemory(
     }
 
     if (supersede) {
-      await tx
+      const closed = await tx
         .update(memories)
         .set({ validTo: candidate.observedAt, supersededBy: inserted.id })
-        .where(and(eq(memories.id, supersede.id), isNull(memories.validTo)));
+        .where(and(eq(memories.id, supersede.id), isNull(memories.validTo)))
+        .returning({ id: memories.id });
+
+      // A superseded row loses its shares too, for the same reason a forgotten
+      // one does (plan 0001, S32) — and this is the path that actually happens
+      // in practice. Found by walking a real forget through
+      // `pnpm mock:whatsapp`: the row was already superseded by an extracted
+      // correction, so `forgetMemory` reported "not yours", its revoke never
+      // ran, and a live `group` grant was left pointing at a row nobody should
+      // still be reading. Recall filters on `validTo` so nothing surfaced, but
+      // "a filter somewhere else saves us" is not the property to rely on when
+      // the table itself says the share is live.
+      //
+      // Guarded on the update actually closing a row: the `isNull(validTo)`
+      // predicate means a second, racing supersede of the same id changes
+      // nothing, and it must then not revoke either.
+      if (closed.length > 0) {
+        await revokeGrantsForResource(
+          tx,
+          () => candidate.observedAt,
+          "memory",
+          supersede.id,
+        );
+      }
     }
 
     return toMemoryRow(inserted);
@@ -664,6 +691,15 @@ export async function getOwnRecord(
 
 export type ForgetResult = "forgotten" | "not_found_or_not_yours";
 
+export interface ForgetOutcome {
+  readonly result: ForgetResult;
+  /** How many active shares were revoked along with the tombstone. Returned
+   * rather than swallowed so Anya can say "and I've un-shared it from the two
+   * places you'd shared it" instead of a bare "done" — the person who shared it
+   * is the one who most needs to know the sharing stopped. */
+  readonly grantsRevoked: number;
+}
+
 /**
  * `/forget` — tombstones (`validTo = now`, `forgottenReason` recorded),
  * never a hard delete. The `subjectJid` filter is not defense in depth, it
@@ -671,6 +707,19 @@ export type ForgetResult = "forgotten" | "not_found_or_not_yours";
  * that takes an id from outside (a person naming which memory to forget),
  * and requiring it to match the caller's own JID is what makes that safe to
  * expose as a tool at all.
+ *
+ * **Revokes the row's shares in the same transaction** (plan 0001, S32). Before
+ * this, forgetting a shared row left its `scope_grants` rows active, and the two
+ * halves of visibility then disagreed: the base scope stopped admitting the row
+ * while a live grant kept pointing at it. Recall filters on `forgottenReason`
+ * so nothing actually surfaced — but the grant sitting there active is a
+ * correctness trap for every *future* reader of that table (a `loadGrantsFor`
+ * caller, an audit view, the S32 "who can still see this" question), and "the
+ * thing that saves us is a filter somewhere else" is not a property to rely on.
+ * Forgetting must mean un-shared, not merely un-shown.
+ *
+ * One transaction, deliberately, so a crash between the two statements cannot
+ * leave a tombstoned row with live shares — precisely the state this fixes.
  */
 export async function forgetMemory(
   db: Db,
@@ -678,19 +727,35 @@ export async function forgetMemory(
   memoryId: string,
   reason: string,
   now: Date,
-): Promise<ForgetResult> {
-  const updated = await db
-    .update(memories)
-    .set({ validTo: now, forgottenReason: reason })
-    .where(
-      and(
-        eq(memories.id, memoryId),
-        eq(memories.subjectJid, callerJid),
-        isNull(memories.validTo),
-      ),
-    )
-    .returning({ id: memories.id });
-  return updated.length > 0 ? "forgotten" : "not_found_or_not_yours";
+): Promise<ForgetOutcome> {
+  return await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(memories)
+      .set({ validTo: now, forgottenReason: reason })
+      .where(
+        and(
+          eq(memories.id, memoryId),
+          eq(memories.subjectJid, callerJid),
+          isNull(memories.validTo),
+        ),
+      )
+      .returning({ id: memories.id });
+
+    // Only when the tombstone actually landed. Revoking on a failed forget
+    // would let anyone un-share anyone else's row by naming its id — the exact
+    // hole the `subjectJid` filter above exists to close.
+    if (updated.length === 0) {
+      return { result: "not_found_or_not_yours", grantsRevoked: 0 };
+    }
+
+    const grantsRevoked = await revokeGrantsForResource(
+      tx,
+      () => now,
+      "memory",
+      memoryId,
+    );
+    return { result: "forgotten", grantsRevoked };
+  });
 }
 
 /** The allowed-supersede-id set `extract.ts` builds from the batch it already

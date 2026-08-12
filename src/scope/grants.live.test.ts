@@ -32,7 +32,11 @@ import {
   scopeGrants,
 } from "../db/schema.js";
 import { loadHeldRoleTierIds } from "../identity/index.js";
-import { recallRelevantMemories } from "../memory/repository.js";
+import {
+  forgetMemory,
+  insertMemory,
+  recallRelevantMemories,
+} from "../memory/repository.js";
 import { toJid } from "../transport/jid.js";
 import type { Jid } from "../transport/types.js";
 import {
@@ -837,5 +841,125 @@ describe("shareMemory end to end (live)", () => {
       ok: true,
       created: false,
     });
+  });
+});
+
+describe("forgetting a shared row revokes its shares (live, S32)", () => {
+  it("stops the share as well as the row, and says how many it stopped", async () => {
+    const token = `gorsewend ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "group", groupJid: groupA },
+      grantedByJid: priya,
+      reason: "shared before forgetting",
+    });
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "person", jid: rahul },
+      grantedByJid: priya,
+      reason: "and shared again",
+    });
+
+    expect(
+      idsIn(
+        await recall(
+          asker(rahul, { groupJids: new Set([groupA]) }),
+          inGroup(groupA),
+          token,
+        ),
+      ),
+    ).toContain(memoryId);
+
+    const outcome = await forgetMemory(
+      handle.db,
+      priya,
+      memoryId,
+      "live test",
+      new Date(),
+    );
+    expect(outcome).toEqual({ result: "forgotten", grantsRevoked: 2 });
+
+    // Both halves have to be gone. Recall filters on `forgottenReason`, so the
+    // row would vanish either way — the assertion that actually matters is that
+    // no live grant is left pointing at it.
+    const remaining = await loadGrantsFor(handle.db, "memory", [memoryId]);
+    expect(remaining.get(memoryId)).toBeUndefined();
+    expect(
+      idsIn(
+        await recall(
+          asker(rahul, { groupJids: new Set([groupA]) }),
+          inGroup(groupA),
+          token,
+        ),
+      ),
+    ).not.toContain(memoryId);
+  });
+
+  it("revokes nothing when the forget itself was refused", async () => {
+    const token = `salterby ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "person", jid: rahul },
+      grantedByJid: priya,
+      reason: "priya's share of priya's row",
+    });
+
+    // Rahul naming Priya's id must not un-share it. Without the guard, "forget"
+    // would be a way to strip anyone's shares by id alone — the same hole the
+    // subjectJid filter closes for the tombstone itself.
+    const outcome = await forgetMemory(
+      handle.db,
+      rahul,
+      memoryId,
+      "attempted by the wrong person",
+      new Date(),
+    );
+    expect(outcome).toEqual({
+      result: "not_found_or_not_yours",
+      grantsRevoked: 0,
+    });
+    expect(
+      (await loadGrantsFor(handle.db, "memory", [memoryId])).get(memoryId),
+    ).toHaveLength(1);
+  });
+});
+
+describe("superseding a shared row revokes its shares too (live, S32)", () => {
+  it("revokes on supersession, which is the path that actually happens", async () => {
+    const token = `ryewater ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "group", groupJid: groupA },
+      grantedByJid: priya,
+      reason: "shared before being corrected",
+    });
+
+    // A later correction supersedes it — exactly what the extractor does when
+    // someone restates a fact, and what left a live grant behind before this.
+    await insertMemory(
+      handle.db,
+      {
+        subjectJid: priya,
+        scope: "private",
+        scopeGroupJid: null,
+        kind: "correction",
+        content: `priya no longer knows ${token}`,
+        sourceMessageId,
+        authoredByJid: priya,
+        observedAt: new Date(),
+      },
+      { id: memoryId, allowedSupersedeIds: new Set([memoryId]) },
+    );
+
+    expect(
+      (await loadGrantsFor(handle.db, "memory", [memoryId])).get(memoryId),
+    ).toBeUndefined();
   });
 });

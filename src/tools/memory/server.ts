@@ -155,17 +155,35 @@ export async function startMemoryToolServer(
       },
     },
     async ({ memoryId, reason }) => {
-      const result = await forgetMemory(
+      const { result, grantsRevoked } = await forgetMemory(
         db,
         callerJid,
         memoryId,
         reason,
         new Date(),
       );
+      if (result !== "forgotten") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "I couldn't find that as one of your own remembered facts, so nothing was changed.",
+            },
+          ],
+        };
+      }
+      // Said out loud rather than left implicit. Someone forgetting a row they
+      // had shared needs to know the sharing stopped too — and, just as
+      // importantly, needs to know what forgetting cannot do: a revoke stops
+      // future reads and cannot un-read what someone already saw (S13).
       const text =
-        result === "forgotten"
+        grantsRevoked === 0
           ? "Done — that's been forgotten."
-          : "I couldn't find that as one of your own remembered facts, so nothing was changed.";
+          : `Done — that's been forgotten, and I've stopped ${
+              grantsRevoked === 1
+                ? "the one share"
+                : `all ${grantsRevoked} shares`
+            } of it. Anyone who already read it still read it; I can only stop it being shown again.`;
       return { content: [{ type: "text", text }] };
     },
   );

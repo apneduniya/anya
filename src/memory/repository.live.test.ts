@@ -523,7 +523,8 @@ describe("forgetMemory is subject-scoped (live)", () => {
       "test cleanup",
       new Date(),
     );
-    expect(result).toBe("forgotten");
+    expect(result.result).toBe("forgotten");
+    expect(result.grantsRevoked).toBe(0);
     const own = await getOwnRecord(handle.db, member);
     expect(own.map((r) => r.id)).not.toContain(row.id);
   });
@@ -543,7 +544,7 @@ describe("forgetMemory is subject-scoped (live)", () => {
       "attempted by the wrong person",
       new Date(),
     );
-    expect(result).toBe("not_found_or_not_yours");
+    expect(result.result).toBe("not_found_or_not_yours");
     const own = await getOwnRecord(handle.db, priya);
     const stillThere = own.find((r) => r.id === row.id);
     expect(stillThere?.validTo).toBeNull();

@@ -29,6 +29,7 @@ import {
 } from "../transport/index.js";
 import type { MessageVolumeTracker } from "./message-volume.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
+import { loadOpenConfirmation } from "./confirmation.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
 import type { Embedder } from "../embeddings/index.js";
@@ -197,6 +198,45 @@ export function handleIncomingMessage(
 
     if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
 
+    // If Anya asked this person a yes/no question in this chat and is still
+    // waiting, their next message here IS the answer, and it must be heard.
+    //
+    // Found by walking the confirmation flow through `pnpm mock:whatsapp`, and
+    // it made the whole gate unreachable rather than merely awkward.
+    // `checkPendingConfirmation` lives inside `runTurn` (`turn.ts`), which only
+    // runs *after* the trigger gate below — so a perfectly natural "yes go
+    // ahead", carrying no mention and no command prefix, was dropped here and
+    // the classifier never saw it. Anya asked "confirm and I'll do it?", the
+    // person said yes, and nothing happened, forever. No unit or live test could
+    // catch it: every one of them (this file's included) calls `runTurn` or
+    // `checkPendingConfirmation` directly and so starts *past* this gate.
+    //
+    // Still deterministic code deciding whether to open a session, not a model
+    // opinion (core rule 1, and rule 6's "sessions are gated by an explicit
+    // trigger") — the trigger is "a row exists", a plain indexed lookup. It also
+    // cannot be used to get Anya's attention unprompted: the row only exists
+    // because she herself opened it one turn earlier.
+    //
+    // Checked before the rule pipeline rather than as a rule inside it because
+    // it must apply to the organiser DM too, and the pipeline is group-only.
+    // One indexed read per otherwise-untriggered message, on a path that already
+    // does a write per message (`recordInboundMessage`) — not a new order of
+    // magnitude.
+    const awaitingReply =
+      message.text !== null &&
+      (await loadOpenConfirmation(
+        deps.db,
+        deps.clock,
+        message.senderJid,
+        message.chatId,
+      )) !== null;
+    if (awaitingReply) {
+      deps.log.debug(
+        { chatId: message.chatId, senderJid: message.senderJid },
+        "agent: triggered by an open write-confirmation awaiting this person's reply",
+      );
+    }
+
     // The organiser DM has no "tag her explicitly" convention to begin with
     // — it keeps the original bare trigger, never the rule pipeline. A
     // group message runs the full pipeline (ADR 0013), whose first rule
@@ -226,7 +266,7 @@ export function handleIncomingMessage(
     } else {
       triggered = isTriggered(message);
     }
-    if (!triggered) return;
+    if (!triggered && !awaitingReply) return;
 
     // Nothing for the model to respond to — checking text alone here would
     // silently drop every uncaptioned image (a real bug this project caught

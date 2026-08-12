@@ -40,7 +40,35 @@ export { MEMORY_TOOL_NAMES, ARCHIVE_TOOL_NAMES };
 
 export interface SessionToolConfig {
   readonly mcpServers: Record<string, McpServerConfig>;
-  readonly allowedTools: readonly string[];
+  /**
+   * Every tool this session may use *at all* — reads and writes both. This is
+   * ADR 0011 §3 layer 2, and it is what `permissions.ts` re-checks: a tool
+   * absent from here is denied outright, never merely questioned.
+   */
+  readonly permittedTools: readonly string[];
+  /**
+   * The subset handed to the SDK as its own `allowedTools`: **read-classified
+   * tools only**.
+   *
+   * The split is not a refinement, it fixes a hole. `--allowedTools` means
+   * *pre-approved* to the Claude CLI, so a tool listed there never produces a
+   * `can_use_tool` control request (`vendor/rocky-proxy/claude-cli/src/
+   * options.ts:50` builds the flag; `transport.ts:189` is where the handler
+   * would otherwise be invoked). Layer 2 therefore does not compose with layer
+   * 3 — it *suppresses* it. Every write tool listed in `allowedTools` ran with
+   * no confirmation at all.
+   *
+   * Caught by walking a real share through `pnpm mock:whatsapp`: the grant row
+   * landed in `scope_grants` while `pending_confirmations` stayed empty. No test
+   * could have found it — `permissions.live.test.ts` calls the handler directly,
+   * so it proves the handler's logic and says nothing about whether the handler
+   * is ever *reached*.
+   *
+   * So writes are deliberately left out of the SDK's list. With
+   * `permissionMode: "default"` an unlisted tool is neither pre-approved nor
+   * blocked: the CLI asks, `onPermission` answers, and the gate runs.
+   */
+  readonly preApprovedTools: readonly string[];
 }
 
 /** The Agent SDK / Claude CLI convention for an MCP-server tool name in
@@ -73,25 +101,26 @@ export function resolveSessionTools(
 ): SessionToolConfig {
   const hasNotionAccess =
     capabilities.has("ask_status") || capabilities.has("notion_write");
-  if (!hasNotionAccess) return { mcpServers: {}, allowedTools: [] };
+  const empty = { mcpServers: {}, permittedTools: [], preApprovedTools: [] };
+  if (!hasNotionAccess) return empty;
 
   const notionServer = buildNotionMcpServerConfig(notion);
-  if (!notionServer) return { mcpServers: {}, allowedTools: [] };
+  if (!notionServer) return empty;
 
-  const allowedTools = readToolNames().map((name) =>
+  const reads = readToolNames().map((name) =>
     qualifyMcpTool(NOTION_MCP_SERVER_NAME, name),
   );
-  if (capabilities.has("notion_write")) {
-    allowedTools.push(
-      ...writeToolNames().map((name) =>
+  const writes = capabilities.has("notion_write")
+    ? writeToolNames().map((name) =>
         qualifyMcpTool(NOTION_MCP_SERVER_NAME, name),
-      ),
-    );
-  }
+      )
+    : [];
 
   return {
     mcpServers: { [NOTION_MCP_SERVER_NAME]: notionServer },
-    allowedTools,
+    // Writes are permitted but never pre-approved — see `preApprovedTools`.
+    permittedTools: [...reads, ...writes],
+    preApprovedTools: reads,
   };
 }
 
