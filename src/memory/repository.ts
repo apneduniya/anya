@@ -47,16 +47,40 @@ const WORD_SIMILARITY_THRESHOLD = 0.5;
 /**
  * Cosine-distance cut for the vector signal — 0 is identical, 2 is opposite.
  *
- * **Unmeasured, and deliberately marked as such.** The trigram threshold above
- * was chosen by scoring real rows; this one cannot be until embeddings are
- * actually generated against real memories, which needs a key. 0.55 (≈0.45
- * cosine similarity) is a conventional starting point for
- * `text-embedding-3-small` on short factual sentences, chosen to be tighter
- * than "anything vaguely related" and looser than "near-duplicate". Retune it
- * against real recalls before trusting it — a too-loose value floods the
- * 15-row cap with weak matches and pushes out exact keyword hits.
+ * **Measured 2026-08-12** against real `text-embedding-3-small` vectors at 512
+ * dimensions and the actual rows in this database. The previous value, 0.55,
+ * was a guess and was **wrong in the worst direction**: every genuine match
+ * scored 0.589 or higher, so 0.55 would have rejected all of them and made
+ * embeddings a no-op that looked configured.
+ *
+ * What the queries actually score against the row they should find:
+ *
+ *   "dietary preferences"          → 0.589   ✓ should match
+ *   "food restrictions"            → 0.606   ✓
+ *   "what can't she eat"           → 0.610   ✓
+ *   "who is sorting the location"  → 0.630   ✓
+ *   "should I call or message"     → 0.674   ✓
+ *   "ticket pricing for the hackathon" → 0.655   ✗ should not
+ *   "what is the wifi password"    → 0.832   ✗
+ *
+ * **The distributions overlap, so no threshold is clean.** Admitting the
+ * weakest true match (0.674) also admits a false one at 0.655. 0.65 is chosen
+ * to take four of the five genuine matches while excluding both observed
+ * false positives, rather than chasing the fifth and letting noise in.
+ *
+ * That overlap is survivable because this is a *floor*, not a ranking: the
+ * vector term is OR'd with full-text and trigram, `rankQuery` sorts by the
+ * strongest signal, and `RECALL_LIMIT` caps the set — so a weak semantic match
+ * sorts below an exact keyword hit rather than displacing it. The threshold's
+ * only job is stopping a query from matching half the table.
+ *
+ * Re-measure when the corpus grows. Seven queries against three rows is a
+ * small sample, and the honest caveat is that "ticket pricing for the
+ * hackathon" scoring 0.655 against a venue-booking row is arguably not even
+ * wrong — both are event logistics. That label was a judgement call, not a
+ * fact.
  */
-const MAX_COSINE_DISTANCE = 0.55;
+const MAX_COSINE_DISTANCE = 0.65;
 
 /**
  * Relevance is full-text **or** trigram: `to_tsvector` handles stemming and
