@@ -27,7 +27,11 @@ import type { Db } from "../db/index.js";
 import { memories } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
 import type { TurnScope } from "../scope/index.js";
-import type { MemoryCandidate, MemoryRow } from "./types.js";
+import type {
+  MemoryCandidate,
+  MemoryMatchStrength,
+  MemoryRow,
+} from "./types.js";
 
 /** `memory.md`'s own number — "cap the injected set (say 15 rows)". */
 export const RECALL_LIMIT = 15;
@@ -123,24 +127,40 @@ function matchesQuery(column: Column, query: string, vector: string | null) {
   )`;
 }
 
-/** Ranks by whichever signal is stronger, so a full-text hit is never pushed
- * below a merely-similar one. */
-function rankQuery(column: Column, query: string, vector: string | null) {
-  const keyword =
-    query.length === 0
-      ? sql`0`
-      : sql`GREATEST(
-          ts_rank(to_tsvector('english', ${column}), plainto_tsquery('english', ${query})),
-          word_similarity(${query}, ${column})
-        )`;
-  if (vector === null) return sql<number>`${keyword}`;
-  // COALESCE, not a bare expression: an un-embedded row must score 0 on this
-  // signal rather than NULL, or GREATEST would return NULL and sink a row that
-  // full-text matched perfectly.
-  return sql<number>`GREATEST(
-    ${keyword},
-    COALESCE(1 - (${memories.embedding} <=> ${vector}::vector), 0)
-  )`;
+/**
+ * Reciprocal Rank Fusion over the three signals, replacing a `GREATEST` that
+ * compared **incomparable scales**.
+ *
+ * Measured 2026-08-12, which is how the bug was found: `ts_rank` returns
+ * 0.0991 for a *perfect* full-text match on these rows, while cosine
+ * similarity reaches 0.642 for a good match and still returns 0.30 for an
+ * unrelated one. Taking the maximum across those therefore let an irrelevant
+ * row's mediocre vector score (0.303) outrank an exact keyword hit (0.099).
+ * The correct answer was only surviving because trigram happened to return
+ * 1.000 alongside it — remove that coincidence and exact matches lose.
+ *
+ * That is a ranking defect rather than a visibility one: `matchesQuery` still
+ * decides *what is eligible*. But `RECALL_LIMIT` caps what gets injected, so on
+ * a corpus of any size wrong ordering means the right memory is silently absent
+ * — which is precisely how retrieval turns into confident wrong answers.
+ *
+ * RRF fixes it by discarding magnitudes entirely and fusing **positions**:
+ * each signal ranks the candidates independently, and a row scores
+ * `1/(k + rank)` from each. A row ranked first by full-text and last by
+ * vectors still beats one ranked mid-table by both. `k = 60` is the constant
+ * from the original RRF paper and the de-facto default in hybrid search.
+ *
+ * The `> 0` guards are load-bearing: without them, every row that a signal
+ * did not match at all still receives credit for its position among the
+ * zeroes, which is how RRF quietly turns into "average of noise".
+ */
+const RRF_K = 60;
+
+function rrfTerm(
+  rankExpr: ReturnType<typeof sql>,
+  hitExpr: ReturnType<typeof sql>,
+) {
+  return sql`CASE WHEN ${hitExpr} THEN 1.0 / (${RRF_K} + ${rankExpr}) ELSE 0 END`;
 }
 
 /**
@@ -155,7 +175,29 @@ function toVectorLiteral(embedding: readonly number[] | null): string | null {
   return `[${embedding.join(",")}]`;
 }
 
-function toMemoryRow(row: typeof memories.$inferSelect): MemoryRow {
+/**
+ * `db.execute` bypasses drizzle's value mapping as well as its column-name
+ * mapping, so a `timestamptz` arrives as a string and a `real` may arrive as
+ * one too — the builder-based paths hand back `Date` and `number`.
+ *
+ * Both bugs were found the same way, minutes apart, by printing a real memory
+ * block rather than by any test: first `observedAt` was `undefined` (names),
+ * then `observedAt.toISOString` was not a function (values). Normalising here
+ * rather than at the call sites means the two query paths cannot disagree about
+ * what a `MemoryRow` contains, which is the actual invariant worth protecting.
+ */
+function asDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
+
+function asNullableDate(value: Date | string | null): Date | null {
+  return value === null ? null : asDate(value);
+}
+
+function toMemoryRow(
+  row: typeof memories.$inferSelect,
+  matchStrength: MemoryMatchStrength | null = null,
+): MemoryRow {
   return {
     id: row.id,
     subjectJid: row.subjectJid as Jid,
@@ -165,12 +207,13 @@ function toMemoryRow(row: typeof memories.$inferSelect): MemoryRow {
     content: row.content,
     sourceMessageId: row.sourceMessageId,
     authoredByJid: row.authoredByJid as Jid,
-    observedAt: row.observedAt,
-    validFrom: row.validFrom,
-    validTo: row.validTo,
+    observedAt: asDate(row.observedAt),
+    validFrom: asDate(row.validFrom),
+    validTo: asNullableDate(row.validTo),
     supersededBy: row.supersededBy,
-    confidence: row.confidence,
+    confidence: Number(row.confidence),
     forgottenReason: row.forgottenReason,
+    matchStrength,
   };
 }
 
@@ -362,18 +405,14 @@ export async function recallRelevantMemories(
           .where(visibleWhere)
           .orderBy(desc(memories.observedAt))
           .limit(RECALL_LIMIT)
-      : await db
-          .select()
-          .from(memories)
-          .where(visibleWhere)
-          .orderBy(
-            desc(rankQuery(memories.content, trimmed, vector)),
-            desc(memories.observedAt),
-          )
-          .limit(RECALL_LIMIT);
+      : await rankedByFusion(db, visibleWhere, trimmed, vector);
 
   return {
-    rows: rows.map(toMemoryRow),
+    rows: rows.map((row) =>
+      "fts_hit" in row
+        ? toMemoryRow(row, strengthOf(row as ScoredRow))
+        : toMemoryRow(row),
+    ),
     roomBlockedCount: await countRoomBlocked(
       db,
       turn,
@@ -382,6 +421,132 @@ export async function recallRelevantMemories(
       relevance,
     ),
   };
+}
+
+/**
+ * The RRF-ordered read. Expressed as one raw statement rather than through the
+ * query builder because window functions have to see the *filtered* candidate
+ * set — ranking before visibility is applied would rank rows this asker may not
+ * see, and their positions would then shift everyone else's scores.
+ *
+ * Two CTEs, deliberately: `eligible` applies visibility and computes the three
+ * raw signals; `positioned` turns each into a rank. Fusion happens only in the
+ * final ORDER BY, so no magnitude is ever compared against another.
+ *
+ * `observedAt` remains the tiebreak, so an exact tie still prefers the more
+ * recent fact — the behaviour before fusion existed.
+ *
+ * **Every column is aliased explicitly**, and that is not stylistic. `execute`
+ * returns raw driver rows, not drizzle-mapped ones, so the snake_case column
+ * names come through untouched — `observed_at`, not `observedAt`. The first
+ * version of this function selected `*` and every recall crashed on
+ * `observedAt.toISOString()` (caught 2026-08-12 by printing a real block, not
+ * by any test, because no unit test exercises this path against a real
+ * driver). Aliasing here keeps the raw shape identical to
+ * `memories.$inferSelect`, so `toMemoryRow` needs no second mapping and cannot
+ * drift from the builder-based path.
+ */
+/** A fusion row carries the raw signals alongside the columns, so the caller can
+ * label how it was found without re-running anything. */
+type ScoredRow = typeof memories.$inferSelect & {
+  readonly fts_hit: boolean;
+  readonly trgm_hit: boolean;
+  readonly cos_hit: boolean;
+};
+
+/**
+ * Keyword signals mean the query's own words are present; the vector alone
+ * means only the *topic* is.
+ *
+ * Must use **the same thresholds `matchesQuery` used**, not `> 0`. The first
+ * version tested `trgm > 0` and labelled almost every row `exact`, because
+ * `word_similarity` returns a small non-zero for nearly any pair of English
+ * strings — measured: "food restrictions" against "Priya is vegetarian and
+ * avoids dairy" is well above zero while being a purely semantic match. A label
+ * that says `exact` for everything is worse than no label at all: it is a
+ * confident signal pointing the wrong way, on the exact question ("can I assert
+ * this?") the label exists to answer.
+ *
+ * `fts > 0` needs no threshold because `to_tsvector @@ plainto_tsquery` is
+ * already boolean — a non-zero rank means the query's stems genuinely occur.
+ */
+function strengthOf(row: ScoredRow): MemoryMatchStrength {
+  return row.fts_hit || row.trgm_hit ? "exact" : "similar";
+}
+
+async function rankedByFusion(
+  db: Db,
+  visibleWhere: ReturnType<typeof and>,
+  query: string,
+  vector: string | null,
+): Promise<ScoredRow[]> {
+  const hasQuery = query.length > 0;
+  const ftsScore = hasQuery
+    ? sql`ts_rank(to_tsvector('english', ${memories.content}), plainto_tsquery('english', ${query}))`
+    : sql`0`;
+  const ftsHit = hasQuery
+    ? sql`(to_tsvector('english', ${memories.content}) @@ plainto_tsquery('english', ${query}))`
+    : sql`false`;
+  const trgmScore = hasQuery
+    ? sql`word_similarity(${query}, ${memories.content})`
+    : sql`0`;
+  const trgmHit = hasQuery
+    ? sql`(word_similarity(${query}, ${memories.content}) >= ${WORD_SIMILARITY_THRESHOLD})`
+    : sql`false`;
+  const cosScore =
+    vector === null
+      ? sql`0`
+      : sql`COALESCE(1 - (${memories.embedding} <=> ${vector}::vector), 0)`;
+  const cosHit =
+    vector === null
+      ? sql`false`
+      : sql`(${memories.embedding} IS NOT NULL AND (${memories.embedding} <=> ${vector}::vector) <= ${MAX_COSINE_DISTANCE})`;
+
+  const rows = await db.execute(sql`
+    WITH eligible AS (
+      SELECT ${memories}.*,
+             ${ftsScore}  AS fts,
+             ${trgmScore} AS trgm,
+             ${cosScore}  AS cos,
+             ${ftsHit}    AS fts_hit,
+             ${trgmHit}   AS trgm_hit,
+             ${cosHit}    AS cos_hit
+      FROM ${memories}
+      WHERE ${visibleWhere}
+    ),
+    positioned AS (
+      SELECT eligible.*,
+             rank() OVER (ORDER BY fts  DESC) AS r_fts,
+             rank() OVER (ORDER BY trgm DESC) AS r_trgm,
+             rank() OVER (ORDER BY cos  DESC) AS r_cos
+      FROM eligible
+    )
+    SELECT
+      id,
+      subject_jid       AS "subjectJid",
+      scope,
+      scope_group_jid   AS "scopeGroupJid",
+      kind,
+      content,
+      source_message_id AS "sourceMessageId",
+      authored_by_jid   AS "authoredByJid",
+      observed_at       AS "observedAt",
+      valid_from        AS "validFrom",
+      valid_to          AS "validTo",
+      superseded_by     AS "supersededBy",
+      confidence,
+      forgotten_reason  AS "forgottenReason",
+      created_at        AS "createdAt",
+      fts_hit, trgm_hit, cos_hit
+    FROM positioned
+    ORDER BY (
+      ${rrfTerm(sql`r_fts`, sql`fts_hit`)}
+      + ${rrfTerm(sql`r_trgm`, sql`trgm_hit`)}
+      + ${rrfTerm(sql`r_cos`, sql`cos_hit`)}
+    ) DESC, observed_at DESC
+    LIMIT ${RECALL_LIMIT}
+  `);
+  return rows as unknown as ScoredRow[];
 }
 
 /**
@@ -445,7 +610,7 @@ export async function getOwnRecord(
       ),
     )
     .orderBy(desc(memories.observedAt));
-  return rows.map(toMemoryRow);
+  return rows.map((row) => toMemoryRow(row));
 }
 
 export type ForgetResult = "forgotten" | "not_found_or_not_yours";
