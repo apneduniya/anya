@@ -31,6 +31,7 @@ import type { MessageVolumeTracker } from "./message-volume.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
+import type { Embedder } from "../embeddings/index.js";
 import type { NotionMcpConfig } from "../tools/notion/index.js";
 
 export interface MessageHandlerDeps {
@@ -61,6 +62,8 @@ export interface MessageHandlerDeps {
   readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
   readonly notion: NotionMcpConfig;
+  /** ADR 0014 — see `RunTurnDeps.embedder`. Passed straight through. */
+  readonly embedder: Embedder | null;
   readonly mainModel: string;
   readonly provider: RunTurnDeps["provider"];
   readonly confirmationClassifier: RunTurnDeps["confirmationClassifier"];
@@ -254,6 +257,7 @@ export function handleIncomingMessage(
         sessionFactory: deps.sessionFactory,
         organizationId: deps.organization?.id ?? null,
         notion: deps.notion,
+        embedder: deps.embedder,
         mainModel: deps.mainModel,
         provider: deps.provider,
         confirmationClassifier: deps.confirmationClassifier,

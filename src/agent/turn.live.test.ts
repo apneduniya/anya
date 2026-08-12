@@ -50,6 +50,7 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     // ask_chat_history with a real send in mind.
     whatsapp: null,
     attachmentStore: null,
+    embedder: null,
   };
 }
 

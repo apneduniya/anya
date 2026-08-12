@@ -84,6 +84,7 @@ function baseDeps(
     // Not under test here — every fixture message is `kind: "text"`,
     // `attachment: null`, so `captureAttachment` no-ops regardless.
     attachmentStore: null,
+    embedder: null,
     ...overrides,
   };
 }

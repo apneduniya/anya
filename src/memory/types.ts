@@ -60,4 +60,11 @@ export interface MemoryCandidate {
   readonly observedAt: Date;
   /** Defaults to 1 (repository-side) when omitted. */
   readonly confidence?: number;
+  /**
+   * The content embedded (ADR 0014), or omitted when embeddings are
+   * unavailable. Optional rather than required precisely because a memory must
+   * still be writable with no `OPENAI_API_KEY` and no reachable provider — the
+   * row is the record of truth, the vector is a derived cache of it.
+   */
+  readonly embedding?: readonly number[] | null;
 }

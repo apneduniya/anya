@@ -34,6 +34,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  vector,
 } from "drizzle-orm/pg-core";
 
 /** `pg_try_advisory_lock(LEADER_LOCK_KEY)` at boot; without it, exit. */
@@ -752,6 +753,22 @@ export const memories = pgTable(
      * than a rewrite of the scope representation.
      */
     scopeGroupJid: text("scope_group_jid"),
+    /**
+     * Semantic search vector (ADR 0014). NULL when never embedded — because
+     * `OPENAI_API_KEY` is unset, the provider was unreachable, or the row
+     * predates this column.
+     *
+     * Nullable on purpose, and recall treats NULL as "no vector signal" rather
+     * than as maximum distance: an embedding is *derived* data regenerable from
+     * `content`, so a missing one must cost relevance and must never hide a row
+     * that full-text or trigram would have found.
+     *
+     * 512 dimensions, not the model's default 1,536 — at 1,536 a vector is
+     * ~6 KB and 10,000 memories would spend ~12% of Neon's free-plan storage
+     * quota on a cache. The count is owned by `embeddings/types.ts`; changing
+     * it invalidates every stored vector.
+     */
+    embedding: vector("embedding", { dimensions: 512 }),
     kind: memoryKindEnum("kind").notNull(),
     content: text("content").notNull(),
 

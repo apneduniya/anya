@@ -29,6 +29,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import type { Db } from "../db/index.js";
 import { toVendorError } from "../lib/anthropic-errors.js";
+import type { Embedder } from "../embeddings/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
 import { getOwnRecord, insertMemory, idsOf } from "./repository.js";
@@ -117,6 +118,21 @@ export interface ExtractionClassifierConfig {
   readonly model: string;
 }
 
+export interface ExtractDeps {
+  readonly log: Logger;
+  /**
+   * ADR 0014. `null` when embeddings are not configured, and the write still
+   * succeeds — the row is the record of truth and the vector is a derived
+   * cache of it, so a memory without one is complete, just harder to find by
+   * meaning.
+   *
+   * Embedded here rather than on the reply path on purpose: extraction is
+   * explicitly "not latency-sensitive" (memory.md), so the network call lands
+   * where a slow provider costs nothing a person waits for.
+   */
+  readonly embedder: Embedder | null;
+}
+
 export interface ExtractTurnInput {
   readonly senderJid: Jid;
   readonly isGroup: boolean;
@@ -183,7 +199,7 @@ export function looksSecretBearing(text: string): boolean {
 export async function extractMemoriesFromTurn(
   db: Db,
   config: ExtractionClassifierConfig,
-  deps: { log: Logger },
+  deps: ExtractDeps,
   input: ExtractTurnInput,
 ): Promise<void> {
   if (config.apiKey.length === 0) return;
@@ -252,6 +268,14 @@ export async function extractMemoriesFromTurn(
         ? { id: candidate.supersedesId, allowedSupersedeIds: existingIds }
         : undefined;
 
+    // One call per candidate rather than one per message: the vector must
+    // describe the extracted statement ("Prefers async written updates"), not
+    // the raw chat line it came from, or recall would be matching against
+    // phrasing the row does not contain.
+    const embedding = deps.embedder
+      ? await deps.embedder.embed(candidate.content)
+      : null;
+
     try {
       await insertMemory(
         db,
@@ -259,6 +283,7 @@ export async function extractMemoriesFromTurn(
           subjectJid: input.senderJid,
           scope,
           scopeGroupJid,
+          embedding,
           kind: candidate.kind,
           content: candidate.content,
           sourceMessageId: input.sourceMessageId,

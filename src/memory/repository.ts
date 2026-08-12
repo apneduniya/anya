@@ -45,6 +45,20 @@ export const RECALL_LIMIT = 15;
 const WORD_SIMILARITY_THRESHOLD = 0.5;
 
 /**
+ * Cosine-distance cut for the vector signal — 0 is identical, 2 is opposite.
+ *
+ * **Unmeasured, and deliberately marked as such.** The trigram threshold above
+ * was chosen by scoring real rows; this one cannot be until embeddings are
+ * actually generated against real memories, which needs a key. 0.55 (≈0.45
+ * cosine similarity) is a conventional starting point for
+ * `text-embedding-3-small` on short factual sentences, chosen to be tighter
+ * than "anything vaguely related" and looser than "near-duplicate". Retune it
+ * against real recalls before trusting it — a too-loose value floods the
+ * 15-row cap with weak matches and pushes out exact keyword hits.
+ */
+const MAX_COSINE_DISTANCE = 0.55;
+
+/**
  * Relevance is full-text **or** trigram: `to_tsvector` handles stemming and
  * word order, trigram handles misspellings and partial words that stemming
  * cannot reach.
@@ -64,20 +78,57 @@ const WORD_SIMILARITY_THRESHOLD = 0.5;
  * — an acceptable trade at chapter scale, where these tables are thousands of
  * rows, not millions.
  */
-function matchesQuery(column: Column, query: string) {
+function matchesQuery(column: Column, query: string, vector: string | null) {
+  const keyword =
+    query.length === 0
+      ? sql`false`
+      : sql`(
+          to_tsvector('english', ${column}) @@ plainto_tsquery('english', ${query})
+          OR word_similarity(${query}, ${column}) >= ${WORD_SIMILARITY_THRESHOLD}
+        )`;
+  if (vector === null) return sql`(${keyword})`;
+  // `embedding IS NOT NULL` is load-bearing: pgvector's `<=>` yields NULL for a
+  // NULL vector, and `NULL < x` is NULL, not false — without the guard an
+  // un-embedded row would neither match nor be excluded predictably.
   return sql`(
-    to_tsvector('english', ${column}) @@ plainto_tsquery('english', ${query})
-    OR word_similarity(${query}, ${column}) >= ${WORD_SIMILARITY_THRESHOLD}
+    ${keyword}
+    OR (
+      ${memories.embedding} IS NOT NULL
+      AND (${memories.embedding} <=> ${vector}::vector) <= ${MAX_COSINE_DISTANCE}
+    )
   )`;
 }
 
 /** Ranks by whichever signal is stronger, so a full-text hit is never pushed
  * below a merely-similar one. */
-function rankQuery(column: Column, query: string) {
+function rankQuery(column: Column, query: string, vector: string | null) {
+  const keyword =
+    query.length === 0
+      ? sql`0`
+      : sql`GREATEST(
+          ts_rank(to_tsvector('english', ${column}), plainto_tsquery('english', ${query})),
+          word_similarity(${query}, ${column})
+        )`;
+  if (vector === null) return sql<number>`${keyword}`;
+  // COALESCE, not a bare expression: an un-embedded row must score 0 on this
+  // signal rather than NULL, or GREATEST would return NULL and sink a row that
+  // full-text matched perfectly.
   return sql<number>`GREATEST(
-    ts_rank(to_tsvector('english', ${column}), plainto_tsquery('english', ${query})),
-    word_similarity(${query}, ${column})
+    ${keyword},
+    COALESCE(1 - (${memories.embedding} <=> ${vector}::vector), 0)
   )`;
+}
+
+/**
+ * pgvector's text input form. Returned as a string rather than bound as an
+ * array because the driver has no vector type of its own.
+ *
+ * `null` for a null or empty vector, which is what makes every "embeddings
+ * unavailable" path collapse to one branch instead of several.
+ */
+function toVectorLiteral(embedding: readonly number[] | null): string | null {
+  if (embedding === null || embedding.length === 0) return null;
+  return `[${embedding.join(",")}]`;
 }
 
 function toMemoryRow(row: typeof memories.$inferSelect): MemoryRow {
@@ -130,6 +181,7 @@ export async function insertMemory(
         subjectJid: candidate.subjectJid,
         scope: candidate.scope,
         scopeGroupJid: candidate.scopeGroupJid,
+        embedding: candidate.embedding ? [...candidate.embedding] : null,
         kind: candidate.kind,
         content: candidate.content,
         sourceMessageId: candidate.sourceMessageId,
@@ -215,6 +267,14 @@ export async function recallRelevantMemories(
   asker: RecallAsker,
   turn: TurnScope,
   queryText: string,
+  /**
+   * The query embedded (ADR 0014). `null` whenever no vector is available —
+   * no `OPENAI_API_KEY`, provider unreachable, or embeddings simply not in
+   * use — and every one of those degrades to the full-text-plus-trigram
+   * behaviour that shipped before this existed. Relevance gets worse; nothing
+   * fails, and no row the keyword signals would have found is hidden.
+   */
+  queryEmbedding: readonly number[] | null = null,
 ): Promise<RecallResult> {
   // Branched in TypeScript rather than templating booleans into the SQL —
   // every input here is known at call time, so there is no reason to make
@@ -262,13 +322,16 @@ export async function recallRelevantMemories(
   );
 
   const trimmed = queryText.trim();
+  const vector = toVectorLiteral(queryEmbedding);
   const relevance =
-    trimmed.length === 0 ? undefined : matchesQuery(memories.content, trimmed);
+    trimmed.length === 0 && vector === null
+      ? undefined
+      : matchesQuery(memories.content, trimmed, vector);
 
   const visibleWhere = and(live, entitlement, room, relevance);
 
   const rows =
-    trimmed.length === 0
+    trimmed.length === 0 && vector === null
       ? await db
           .select()
           .from(memories)
@@ -280,7 +343,7 @@ export async function recallRelevantMemories(
           .from(memories)
           .where(visibleWhere)
           .orderBy(
-            desc(rankQuery(memories.content, trimmed)),
+            desc(rankQuery(memories.content, trimmed, vector)),
             desc(memories.observedAt),
           )
           .limit(RECALL_LIMIT);

@@ -53,6 +53,7 @@ import {
   createR2AttachmentStore,
   isR2Configured,
 } from "../src/attachments/r2.js";
+import { createOpenAiEmbedder } from "../src/embeddings/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
 import {
@@ -175,6 +176,14 @@ async function main(): Promise<void> {
     ? createR2AttachmentStore(r2Config)
     : null;
 
+  // ADR 0014: the only place an embedding vendor is chosen. `null` when
+  // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram
+  // rather than failing — the pre-embedding behaviour.
+  const embedder =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
+
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
     clock: systemClock,
@@ -186,6 +195,7 @@ async function main(): Promise<void> {
     configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
     notion: { token: config.notion.token },
+    embedder,
     mainModel: config.model.main,
     provider,
     confirmationClassifier: {

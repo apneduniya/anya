@@ -29,6 +29,7 @@ import {
 } from "./sticker-marker.js";
 import type { AgentTurnInput, AgentTurnResult } from "./types.js";
 import type { AttachmentStore } from "../attachments/types.js";
+import type { Embedder } from "../embeddings/index.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
@@ -73,6 +74,10 @@ export interface RunTurnDeps {
     "sendAttachment" | "capabilities"
   > | null;
   readonly attachmentStore: AttachmentStore | null;
+  /** ADR 0014. `null` disables semantic recall and semantic writes together —
+   * recall degrades to full-text plus trigram, which is the pre-embedding
+   * behaviour, and new rows simply carry no vector. */
+  readonly embedder: Embedder | null;
 }
 
 /**
@@ -303,6 +308,11 @@ export async function runTurn(
     input.text ?? "",
     turnScope,
     groupJids,
+    // Embedded here, once, and handed down: assembleContext must not make
+    // network calls of its own, and recall needs the query vector rather than
+    // the text (ADR 0014). `null` on any failure, which recall treats as
+    // "keyword signals only".
+    input.text ? await (deps.embedder?.embed(input.text) ?? null) : null,
   );
   const prompt = buildTurnPrompt(context, input.text ?? "");
   const sendInput = await buildSendInput(prompt, input.image);
@@ -385,7 +395,7 @@ export async function runTurn(
     await extractMemoriesFromTurn(
       deps.db,
       deps.confirmationClassifier,
-      { log: deps.log },
+      { log: deps.log, embedder: deps.embedder },
       {
         senderJid: input.senderJid,
         isGroup: input.isGroup,

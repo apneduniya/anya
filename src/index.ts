@@ -14,6 +14,7 @@ import {
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
+import { createOpenAiEmbedder } from "./embeddings/index.js";
 import type { ChapterGroup } from "./identity/groups.js";
 import {
   getChapterGroups,
@@ -244,6 +245,14 @@ async function start({
   const { rules: groupTriggerRules, volumeTracker } =
     await buildGroupTriggerSetup(config, { clock: systemClock, log });
 
+  // ADR 0014: the only place an embedding vendor is chosen. `null` when
+  // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram
+  // rather than failing — the pre-embedding behaviour.
+  const embedder =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
+
   const messageHandlerDeps = {
     db,
     clock: systemClock,
@@ -255,6 +264,7 @@ async function start({
     configuredGroups,
     configuredOrganiserDmJid,
     notion: { token: config.notion.token },
+    embedder,
     mainModel: config.model.main,
     provider,
     confirmationClassifier: {

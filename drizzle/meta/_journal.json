@@ -99,6 +99,13 @@
       "when": 1786494283533,
       "tag": "0013_hybrid_memory_search",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1786494284533,
+      "tag": "0014_semantic_memory_search",
+      "breakpoints": true
     }
   ]
 }
