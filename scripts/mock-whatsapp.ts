@@ -49,10 +49,17 @@ import {
   resolveDefaultProvider,
 } from "../src/agent/rocky/index.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
-import { createR2AttachmentStore, isR2Configured } from "../src/attachments/r2.js";
+import {
+  createR2AttachmentStore,
+  isR2Configured,
+} from "../src/attachments/r2.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
-import { getChapterGroups, getOrganization } from "../src/identity/index.js";
+import {
+  getChapterGroups,
+  getOrganization,
+  syncGroupParticipants,
+} from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import {
@@ -131,6 +138,15 @@ async function main(): Promise<void> {
   // capabilities in DM.
   const organiserDm = people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one mock person");
+
+  // Production runs this on an interval from `src/index.ts`; this script
+  // never did, and that turned out to matter. `group_participants` is what
+  // every group-scoped read checks membership against (plan 0001, D9), so
+  // without a sync the table stays empty, nobody is in any group, and every
+  // group-scoped memory is silently invisible in the mock — the environment
+  // would have reported "no memory" for a scenario that works in production.
+  // Found while walking the scope scenarios end to end, 2026-08-12.
+  await syncGroupParticipants(transport, db, systemClock, group.jid);
 
   const configuredGroups = await getChapterGroups(db, organization.id, log);
   const { rules: groupTriggerRules, volumeTracker } =
