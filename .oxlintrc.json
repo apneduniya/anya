@@ -1,15 +1,40 @@
 {
-  "plugins": ["eslint", "typescript", "import"],
-  "env": { "node": true, "es2023": true },
-  "categories": { "correctness": "error" },
-  "ignorePatterns": ["dist/**", "node_modules/**", "drizzle/**", "vendor/**"],
+  "plugins": [
+    "eslint",
+    "typescript",
+    "import"
+  ],
+  "env": {
+    "node": true,
+    "es2023": true
+  },
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": [
+    "dist/**",
+    "node_modules/**",
+    "drizzle/**",
+    "vendor/**"
+  ],
   "rules": {
-    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
     "prefer-const": "error",
     "no-console": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
-    "typescript/consistent-type-imports": ["warn", { "prefer": "type-imports" }],
+    "typescript/consistent-type-imports": [
+      "warn",
+      {
+        "prefer": "type-imports"
+      }
+    ],
     "no-restricted-imports": [
       "error",
       {
@@ -28,7 +53,7 @@
           },
           {
             "name": "@anthropic-ai/sdk",
-            "message": "@anthropic-ai/sdk may only be imported inside src/lib/anthropic-errors.ts, src/directory/llm/, src/agent/confirmation.ts, src/agent/relevance.ts, or src/memory/extract.ts (agents/conventions/vendor-adapters.md rule 1)."
+            "message": "@anthropic-ai/sdk may only be imported inside src/lib/anthropic-errors.ts, src/directory/llm/, src/agent/confirmation.ts, src/agent/relevance.ts, src/agent/classifier-readiness.ts, or src/memory/extract.ts (agents/conventions/vendor-adapters.md rule 1)."
           },
           {
             "name": "@aws-sdk/client-s3",
@@ -44,52 +69,109 @@
   },
   "overrides": [
     {
-      "files": ["src/**/*.test.ts"],
-      "rules": { "typescript/no-explicit-any": "off" }
+      "files": [
+        "src/**/*.test.ts"
+      ],
+      "rules": {
+        "typescript/no-explicit-any": "off"
+      }
     },
     {
-      "files": ["src/transport/zaileys/**/*.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/transport/zaileys/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/directory/google-sheets/**/*.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/directory/google-sheets/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/directory/llm/**/*.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/directory/llm/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/lib/anthropic-errors.ts", "src/lib/anthropic-errors.test.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/lib/anthropic-errors.ts",
+        "src/lib/anthropic-errors.test.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/agent/confirmation.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/agent/confirmation.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/agent/relevance.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/agent/classifier-readiness.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/memory/extract.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/agent/relevance.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["scripts/inspect-mcp-tools.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/memory/extract.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/tools/memory/server.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "scripts/inspect-mcp-tools.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/tools/archive/server.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/tools/memory/server.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/attachments/r2.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/tools/archive/server.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "src/attachments/r2.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     }
   ]
 }

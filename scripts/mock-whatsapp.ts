@@ -48,6 +48,7 @@ import {
   createRockyProxy,
   resolveDefaultProvider,
 } from "../src/agent/rocky/index.js";
+import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
   createR2AttachmentStore,
@@ -246,6 +247,14 @@ async function main(): Promise<void> {
       "See ADR 0013.\n",
   );
 
+  // Same check the real entry point runs — the mock is meant to be a faithful
+  // rehearsal, and "why did nothing get remembered" is exactly the question
+  // this environment exists to answer before production does.
+  await checkClassifierReadiness(
+    { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+    { log },
+  );
+
   printCast(people, group, organiserDm.pushName);
 
   let activePerson = people[0];
@@ -277,6 +286,14 @@ async function main(): Promise<void> {
           running = false;
           break;
         case "help":
+          // Same check the real entry point runs — the mock is meant to be a faithful
+          // rehearsal, and "why did nothing get remembered" is exactly the question
+          // this environment exists to answer before production does.
+          await checkClassifierReadiness(
+            { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+            { log },
+          );
+
           printCast(people, group, organiserDm.pushName);
           break;
         case "people":

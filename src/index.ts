@@ -11,6 +11,7 @@ import {
   createRockyProxy,
   resolveDefaultProvider,
 } from "./agent/rocky/index.js";
+import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
@@ -76,6 +77,14 @@ async function main(): Promise<void> {
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
+  );
+
+  // Non-fatal, unlike the provider check above: a deployment with no usable
+  // API key still replies, it just cannot learn or accept a confirmation. Said
+  // loudly at boot so that degraded mode is a choice rather than a discovery.
+  await checkClassifierReadiness(
+    { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+    { log },
   );
 
   const handle = connect(config.databaseUrl);
