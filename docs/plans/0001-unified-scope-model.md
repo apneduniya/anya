@@ -569,10 +569,55 @@ should not have said that here"*, and she emitted the marker — the message was
 and her reply carried no marker text. Four end-to-end tests cover the happy path, the audit row
 surviving, the refusal fallback, and never reaching past the last human message.
 
-**Still open, in priority order:** P1 (extraction fabricating claims from tool instructions — **narrow**
-soft supersession, per the 2026-08-13 discussion: fix the instruction classifier first, keep hard
-supersession by default, announce it, add undo, and soft-supersede only when the message invoked a
-tool, confidence is low, or the target row has active grants); P4's second half (no tool exists to
+### P1 — extraction fabricating claims, 2026-08-13
+
+Built as the **narrow** version agreed in discussion, not the full soft-supersession first proposed.
+
+**`confidence` was dropped as a trigger before any code depended on it.** `extract.ts` never sets it,
+so every row carries the schema default of `1` — a threshold on it would have been a no-op dressed up
+as a safeguard. Established by reading the writer, not by sampling the column.
+
+**Root cause fixed first: an instruction guard in the extraction prompt.** The observed failure was
+not "the model was careless", it was a specific inference — *negating the object of a deletion
+request*. `forget that I own the projector cable, I don't want that on record` became the recorded
+claim "I do not own the projector cable". The prompt now states plainly that a request to forget or
+delete something is **never** a statement that the thing is false, and that a mixed message
+("forget the cable thing, and note I'm vegetarian now") contributes only its self-reported half — so
+the guard cannot degrade into "ignore anything addressed to Anya", which would lose the most natural
+way people tell her things.
+
+**Hard supersession stays the default.** Keeping every contradiction forever has no
+garbage-collection path: nobody resolves memory conflicts in a group chat, so an evolving fact
+(200 → 300 → 250) would answer with three values permanently. The one exception is a row that has
+been **shared** — superseding it now revokes its grants, so a wrong call silently un-shares something
+other people were relying on, and neither the sharer nor the readers are told. There, both rows are
+kept and the contradiction is surfaced, because a visible contradiction is recoverable and a silent
+un-share is not.
+
+**Supersession is now announced, deterministically.** `extractMemoriesFromTurn` returns what it
+replaced and what it kept; `turn.ts` appends a sentence quoting the **old** wording as well as the
+new. "Noted" alone tells someone nothing they can check — quoting what was replaced is what turns a
+silent overwrite into something the person can object to in the next breath, which is precisely what
+did not happen when the fabricated correction destroyed a true row. The model never sees this text
+(core rule 2: it is data about the person's record, not prose).
+
+Five live tests against the real cheap model cover it: the exact fabrication cannot recur, a bare
+tool instruction extracts nothing, a mixed message still yields its genuine half, a correction reports
+what it replaced, and a shared row is kept rather than replaced.
+
+**Honestly unfinished / unverified:**
+- The announcement is proven by live test but was **not observed firing in the mock** — two
+  conversational corrections produced no supersession at all, and I do not have a diagnosis. It may
+  be the new guard over-suppressing corrections phrased as record-corrections ("that was wrong"),
+  which errs in the safe direction but is a real behaviour change worth measuring.
+- The **undo path** (restoring a superseded row) is not built. Announcing makes a bad supersession
+  *noticeable*; it does not yet make it *reversible*.
+- Anya still describes her own storage abilities wrongly in DM ("that never got saved", when the row
+  exists). P2's fixes cover completeness claims about *tool results*; this is a claim about the
+  system itself, and it is not fixed.
+
+**Still open, in priority order:** P1's remainder (undo for a superseded row; Anya's wrong claims about
+her own storage abilities); P4's second half (no tool exists to
 ask "who can see this?"); P5 (subject attribution in a group; confirmation `description` reads
 `use the tool "Share"`); P6 (Notion writes, person/role shares, rule 4 and archive grants remain
 verified only by test, never walked conversationally); P7 (the 8 s `flush()` flake).

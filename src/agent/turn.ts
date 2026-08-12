@@ -490,8 +490,9 @@ export async function runTurn(
   // `recordInboundMessage`'s doc comment); either way there is nothing to
   // extract against, so this is skipped rather than attempted with a
   // placeholder id.
+  let memoryNote = "";
   if (input.text !== null && input.sourceMessageId !== null) {
-    await extractMemoriesFromTurn(
+    const outcome = await extractMemoriesFromTurn(
       deps.db,
       deps.confirmationClassifier,
       { log: deps.log, embedder: deps.embedder },
@@ -508,13 +509,51 @@ export async function runTurn(
         { err, senderJid: input.senderJid },
         "memory: extraction failed for this turn — the reply is unaffected",
       );
+      return null;
     });
+    memoryNote = describeExtraction(outcome);
   }
 
   return {
-    replyText: text.length > 0 ? text : null,
+    // Appended deterministically rather than described by the model, which
+    // never sees the extraction result: this is *data* about the person's own
+    // record, and core rule 2 keeps data out of the persona's hands. It is also
+    // the only reason a wrong supersession is catchable — the person is the one
+    // who can say "no, I never said that", and they can only say it if they are
+    // told.
+    replyText: text.length > 0 ? text + memoryNote : memoryNote || null,
     sticker,
     retract,
     isError: state.isError,
   };
+}
+
+/**
+ * One sentence about what changed in the person's own record, or "" when
+ * nothing did.
+ *
+ * Deliberately says the *old* wording as well as the new. "Noted" alone tells
+ * someone nothing they can check; quoting what was replaced is what turns a
+ * silent overwrite into something a person can object to in the next breath —
+ * which is exactly what did not happen when a fabricated correction destroyed a
+ * true row (plan 0001, P1).
+ */
+function describeExtraction(
+  outcome: Awaited<ReturnType<typeof extractMemoriesFromTurn>> | null,
+): string {
+  if (outcome === null) return "";
+  const parts: string[] = [];
+
+  for (const r of outcome.replaced) {
+    parts.push(
+      `(Noted — "${r.newContent}" now replaces what I had before: "${r.previousContent}". Tell me if that's wrong.)`,
+    );
+  }
+  for (const k of outcome.kept) {
+    parts.push(
+      `(Noted "${k.newContent}", but I've kept "${k.keptContent}" too rather than replacing it, because that one has been shared with others. Tell me which should stand.)`,
+    );
+  }
+
+  return parts.length === 0 ? "" : `\n\n${parts.join("\n")}`;
 }

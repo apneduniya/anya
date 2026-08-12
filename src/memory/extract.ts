@@ -32,6 +32,7 @@ import { toVendorError } from "../lib/anthropic-errors.js";
 import type { Embedder } from "../embeddings/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
+import { loadGrantsFor } from "../scope/index.js";
 import { getOwnRecord, insertMemory, idsOf } from "./repository.js";
 import type { MemoryKind, MemoryScope } from "./types.js";
 
@@ -104,6 +105,18 @@ about whoever sent it. This system has no reliable way yet to confirm which real
 refers to, and a wrongly-attributed fact is worse than a missed one.
 
 Do NOT extract routine chat, greetings, questions, or anything not meant to be a durable statement.
+
+Do NOT extract anything from an INSTRUCTION addressed to the assistant. Messages like "forget that", \
+"delete that record", "share that with the design group", "what do you know about me" are commands \
+about the assistant's records, not the sender describing themselves. In particular, **a request to \
+forget or delete something is NEVER a statement that the thing is false.** If someone says "forget \
+that I own the projector cable, I don't want that on record", they have not told you they do not own \
+the projector cable — they have asked you to delete a record. Extracting "I do not own the projector \
+cable" from that invents a claim the person never made, and it would then override the true one.
+
+A message can carry both: "forget the cable thing, and note that I'm vegetarian now" contains one \
+instruction and one genuine self-report. Extract only the self-reported part, never anything derived \
+from the instruction.
 
 You are also given the list of things currently believed about this same sender (id, kind, content). \
 If the new message updates or contradicts one of them, set supersedesId to that exact id. If it's a \
@@ -201,15 +214,15 @@ export async function extractMemoriesFromTurn(
   config: ExtractionClassifierConfig,
   deps: ExtractDeps,
   input: ExtractTurnInput,
-): Promise<void> {
-  if (config.apiKey.length === 0) return;
-  if (input.messageText.trim().length === 0) return;
+): Promise<ExtractionOutcome> {
+  if (config.apiKey.length === 0) return NOTHING_EXTRACTED;
+  if (input.messageText.trim().length === 0) return NOTHING_EXTRACTED;
   if (looksSecretBearing(input.messageText)) {
     deps.log.info(
       { sourceMessageId: input.sourceMessageId },
       "memory: message looks credential-bearing — extracting nothing from it",
     );
-    return;
+    return NOTHING_EXTRACTED;
   }
 
   // Most recent first, capped — see SUPERSEDE_CANDIDATE_LIMIT. `getOwnRecord`
@@ -249,7 +262,7 @@ export async function extractMemoriesFromTurn(
       { err: toVendorError(cause, { event: "extractMemoriesFromTurn" }) },
       "memory: extraction classifier call failed — extracting nothing this turn",
     );
-    return;
+    return NOTHING_EXTRACTED;
   }
 
   if (message.stop_reason === "max_tokens" || message.parsed_output === null) {
@@ -257,16 +270,59 @@ export async function extractMemoriesFromTurn(
       { stopReason: message.stop_reason },
       "memory: extraction classifier returned an unusable response — extracting nothing this turn",
     );
-    return;
+    return NOTHING_EXTRACTED;
   }
 
   const { scope, scopeGroupJid } = defaultScope(input.isGroup, input.chatId);
+  const byId = new Map(existing.map((row) => [row.id, row]));
+  const replaced: ReplacedMemory[] = [];
+  const kept: KeptContradiction[] = [];
 
   for (const candidate of message.parsed_output.candidates) {
-    const supersede =
+    const targetId =
       candidate.supersedesId !== null && existingIds.has(candidate.supersedesId)
-        ? { id: candidate.supersedesId, allowedSupersedeIds: existingIds }
-        : undefined;
+        ? candidate.supersedesId
+        : null;
+
+    // The narrow soft-supersede rule (plan 0001, P1 decision 2026-08-13).
+    //
+    // Hard supersession stays the default: it keeps recall clean, and an
+    // evolving fact ("price is 200" → "300" → "250") should answer with one
+    // value, not three. Keeping every contradiction forever has no
+    // garbage-collection path — nobody resolves memory conflicts in a group
+    // chat — so the noise would be permanent.
+    //
+    // The exception is a row that has been **shared**. Superseding one now
+    // revokes its grants, so a wrong call silently un-shares something that
+    // other people were relying on, and neither the sharer nor the readers are
+    // told. That is worth being conservative about even at the cost of a
+    // contradiction sitting in the record, because a contradiction is visible
+    // and recoverable while a silent un-share is neither.
+    //
+    // Deliberately NOT keyed on `confidence`: the extractor never sets it, so
+    // every row carries the schema default of 1 and a threshold on it would be
+    // a no-op dressed up as a safeguard.
+    let supersede:
+      | { id: string; allowedSupersedeIds: ReadonlySet<string> }
+      | undefined;
+    if (targetId !== null) {
+      const grants = (await loadGrantsFor(db, "memory", [targetId])).get(
+        targetId,
+      );
+      if (grants && grants.length > 0) {
+        kept.push({
+          keptId: targetId,
+          keptContent: byId.get(targetId)?.content ?? "",
+          newContent: candidate.content,
+        });
+        deps.log.info(
+          { memoryId: targetId, senderJid: input.senderJid },
+          "memory: not superseding a shared row — keeping both and surfacing the contradiction",
+        );
+      } else {
+        supersede = { id: targetId, allowedSupersedeIds: existingIds };
+      }
+    }
 
     // One call per candidate rather than one per message: the vector must
     // describe the extracted statement ("Prefers async written updates"), not
@@ -292,6 +348,12 @@ export async function extractMemoriesFromTurn(
         },
         supersede,
       );
+      if (supersede) {
+        replaced.push({
+          previousContent: byId.get(supersede.id)?.content ?? "",
+          newContent: candidate.content,
+        });
+      }
     } catch (cause) {
       deps.log.error(
         { err: cause, senderJid: input.senderJid, kind: candidate.kind },
@@ -299,4 +361,35 @@ export async function extractMemoriesFromTurn(
       );
     }
   }
+
+  return { replaced, kept };
 }
+
+/**
+ * What a person is told changed about their own record.
+ *
+ * Surfaced rather than left silent because silence is what let a fabricated
+ * correction destroy a true row unnoticed (plan 0001, P1). A supersession is the
+ * one extraction outcome that *removes* something, and the person is the only
+ * one who can tell it was wrong — so they have to hear about it in the same
+ * turn, not discover it later when an answer has quietly changed.
+ */
+export interface ReplacedMemory {
+  readonly previousContent: string;
+  readonly newContent: string;
+}
+
+/** A contradiction that was kept rather than resolved, because the older row
+ * had been shared — see the soft-supersede rule above. */
+export interface KeptContradiction {
+  readonly keptId: string;
+  readonly keptContent: string;
+  readonly newContent: string;
+}
+
+export interface ExtractionOutcome {
+  readonly replaced: readonly ReplacedMemory[];
+  readonly kept: readonly KeptContradiction[];
+}
+
+const NOTHING_EXTRACTED: ExtractionOutcome = { replaced: [], kept: [] };
