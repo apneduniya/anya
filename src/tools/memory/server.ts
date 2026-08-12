@@ -25,6 +25,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { forgetMemory, getOwnRecord } from "../../memory/repository.js";
+import { shareMemory, type ShareFailure } from "../../scope/index.js";
+import type { Asker, GrantSubject } from "../../scope/index.js";
 import type { Jid } from "../../transport/types.js";
 
 export const MEMORY_MCP_SERVER_NAME = "memory";
@@ -33,11 +35,71 @@ export const MEMORY_MCP_SERVER_NAME = "memory";
  * `agent/capabilities.ts` qualifies for `allowedTools` and
  * `tool-classification.ts` classifies, so renaming a tool here can't drift
  * out of sync with either. */
-export const MEMORY_TOOL_NAMES = ["whatdoyouknow", "forget"] as const;
+export const MEMORY_TOOL_NAMES = ["whatdoyouknow", "forget", "share"] as const;
 
 export interface MemoryToolServerHandle {
   readonly url: string;
   close(): Promise<void>;
+}
+
+export interface MemoryToolServerInput {
+  readonly db: Db;
+  /** The actual sender of the actual turn. Closed over, never a tool input —
+   * see this file's header. */
+  readonly callerJid: Jid;
+  /** The same `Asker` the turn already resolved. `share` needs the group
+   * memberships (attenuation, rule 3) and the role tiers (grant matching), and
+   * both must come from the turn rather than from anything the model says. */
+  readonly asker: Asker;
+  /** `null` in a deployment with no organization row, which makes sharing
+   * impossible rather than unrestricted: groups, people and roles are all
+   * org-scoped, so there is nothing to resolve a target against. */
+  readonly organizationId: string | null;
+  /** Whether the caller holds `memory_promote`. Decides only whether they may
+   * share **someone else's** row — sharing your own never needs it (rule 1). */
+  readonly hasShareCapability: boolean;
+}
+
+/**
+ * What Anya says for each way a share can fail.
+ *
+ * Written out per case rather than echoing a code, because these are genuinely
+ * different situations for the person in front of her and collapsing them would
+ * make her sound either evasive or wrong. In particular `target_not_found` must
+ * not be phrased as a refusal — nothing was denied, the name just is not there —
+ * and `target_ambiguous` has to name the problem, since the human is the only
+ * one who can resolve it.
+ */
+function describeShareFailure(failure: ShareFailure): string {
+  switch (failure) {
+    case "memory_not_found":
+      return "I couldn't find that memory, so nothing was shared. Check the id with whatdoyouknow.";
+    case "not_visible_to_sharer":
+      return "That isn't something you can see, so it isn't yours to share. Nothing was changed.";
+    case "scope_not_shareable":
+      return "That's one of my own internal notes, not a record about a person, so it can't be shared.";
+    case "target_not_found":
+      return "I couldn't find anyone or anything by that name, so nothing was shared. Nothing is wrong with the request — I just can't match the name.";
+    case "target_ambiguous":
+      return "More than one match for that name, and I won't guess which one you meant. Tell me exactly which, and I'll share it then.";
+    case "target_group_not_joined":
+      return "You're not in that group yourself, so I can't share it there — that would give away access you don't have.";
+    case "reached_via_grant_only":
+      return "You can see that only because someone shared it with you, and a share can't be passed along. Ask whoever shared it with you.";
+    case "not_owner_and_no_capability":
+      return "That isn't your own record, and you don't have the permission to share someone else's. Nothing was changed.";
+  }
+}
+
+function describeSubject(subject: GrantSubject): string {
+  switch (subject.kind) {
+    case "person":
+      return "that person";
+    case "group":
+      return "that group";
+    case "role":
+      return "everyone with that role";
+  }
 }
 
 function formatOwnRecord(
@@ -55,9 +117,9 @@ function formatOwnRecord(
 }
 
 export async function startMemoryToolServer(
-  db: Db,
-  callerJid: Jid,
+  input: MemoryToolServerInput,
 ): Promise<MemoryToolServerHandle> {
+  const { db, callerJid } = input;
   const mcp = new McpServer({ name: MEMORY_MCP_SERVER_NAME, version: "1.0.0" });
 
   mcp.registerTool(
@@ -104,6 +166,90 @@ export async function startMemoryToolServer(
         result === "forgotten"
           ? "Done — that's been forgotten."
           : "I couldn't find that as one of your own remembered facts, so nothing was changed.";
+      return { content: [{ type: "text", text }] };
+    },
+  );
+
+  mcp.registerTool(
+    "share" satisfies (typeof MEMORY_TOOL_NAMES)[number],
+    {
+      description:
+        "Shares one specific remembered fact, by its id, with a named group, a named person, or " +
+        "everyone holding a named role. Widens who may see that one fact; it never changes the " +
+        "fact itself and never shares anything else. Look the id up with whatdoyouknow first; " +
+        "never guess one. Name the target the way a person would say it — the group's name, the " +
+        "person's name, the role's name — and if the name doesn't match anything I will tell you " +
+        "rather than pick something close.",
+      inputSchema: {
+        memoryId: z
+          .string()
+          .describe("The exact memory id, as shown by whatdoyouknow."),
+        // A discriminated union rather than three optional fields, so "share
+        // with the design group" cannot arrive as a person named "design
+        // group" simply because two fields were both filled in.
+        target: z
+          .discriminatedUnion("kind", [
+            z.object({
+              kind: z.literal("group"),
+              label: z
+                .string()
+                .describe("The group's name, as it is known in this chapter."),
+            }),
+            z.object({
+              kind: z.literal("person"),
+              name: z
+                .string()
+                .describe("The person's name, as it appears in the directory."),
+            }),
+            z.object({
+              kind: z.literal("role"),
+              roleSlug: z.string().describe("The role's name, e.g. core."),
+            }),
+          ])
+          .describe("Who to share it with."),
+        reason: z
+          .string()
+          .describe(
+            "A short note on why this is being shared, kept for the audit trail.",
+          ),
+      },
+    },
+    async ({ memoryId, target, reason }) => {
+      if (input.organizationId === null) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "I'm not set up with a chapter here, so there's nobody to share with. Nothing was changed.",
+            },
+          ],
+        };
+      }
+
+      const outcome = await shareMemory(db, input.asker, {
+        organizationId: input.organizationId,
+        memoryId,
+        target,
+        hasShareCapability: input.hasShareCapability,
+        reason,
+      });
+
+      if (!outcome.ok) {
+        return {
+          content: [
+            { type: "text", text: describeShareFailure(outcome.failure) },
+          ],
+        };
+      }
+
+      const who = describeSubject(outcome.subject);
+      // "Already shared" is reported as its own outcome rather than as success.
+      // Saying "done" when nothing happened would let someone believe they had
+      // just re-shared something they had in fact shared last week — and the
+      // audit trail would disagree with what Anya said.
+      const text = outcome.created
+        ? `Done — ${who} can see that one now. Nothing else was shared.`
+        : `That was already shared with ${who}, so nothing changed.`;
       return { content: [{ type: "text", text }] };
     },
   );

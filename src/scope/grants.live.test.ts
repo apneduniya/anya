@@ -21,7 +21,9 @@ import { searchArchive } from "../archive/repository.js";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
 import {
+  chapterGroups,
   contacts,
+  directoryProfiles,
   memories,
   messages,
   organizations,
@@ -38,6 +40,7 @@ import {
   loadGrantsFor,
   revokeGrantsForResource,
 } from "./grants.js";
+import { resolveShareTarget, shareMemory } from "./share.js";
 import type { TurnScope } from "./types.js";
 
 const config = loadConfig();
@@ -148,6 +151,34 @@ beforeAll(async () => {
     roleTierId: coreTierId,
     reason: "grants live fixture",
     source: "manual",
+  });
+
+  await handle.db.insert(chapterGroups).values([
+    { organizationId, jid: groupA, label: "Design" },
+    { organizationId, jid: groupB, label: "Web3" },
+  ]);
+
+  // Two people whose display names collide — the ambiguity case has to be real
+  // data, not a stubbed count, or it proves nothing about the query.
+  await handle.db.insert(directoryProfiles).values([
+    {
+      organizationId,
+      contactJid: rahul,
+      displayName: "Rahul Iyer",
+      sourceSystem: "test",
+    },
+    {
+      organizationId,
+      contactJid: nobody,
+      displayName: "Rahul Iyer",
+      sourceSystem: "test",
+    },
+  ]);
+  await handle.db.insert(directoryProfiles).values({
+    organizationId,
+    contactJid: priya,
+    displayName: "Priya Nair",
+    sourceSystem: "test",
   });
 
   const [groupMsg] = await handle.db
@@ -535,3 +566,276 @@ function askerFor(jid: Jid) {
     roleTierIds: new Set<string>(),
   };
 }
+
+describe("resolveShareTarget (live)", () => {
+  it("resolves a group by its label, case-insensitively", async () => {
+    const result = await resolveShareTarget(handle.db, organizationId, {
+      kind: "group",
+      label: "  design  ",
+    });
+    expect(result).toEqual({
+      ok: true,
+      subject: { kind: "group", groupJid: groupA },
+    });
+  });
+
+  it("resolves a role by its slug", async () => {
+    const result = await resolveShareTarget(handle.db, organizationId, {
+      kind: "role",
+      roleSlug: "Core",
+    });
+    expect(result).toEqual({
+      ok: true,
+      subject: { kind: "role", roleTierId: coreTierId },
+    });
+  });
+
+  it("refuses an unknown name rather than matching something close", async () => {
+    // "Designs" is one character from a real group. A prefix or trigram match
+    // would resolve it; sharing a private fact with the wrong room is not
+    // recoverable, so exact-match-or-refuse is the only safe rule here.
+    expect(
+      await resolveShareTarget(handle.db, organizationId, {
+        kind: "group",
+        label: "Designs",
+      }),
+    ).toEqual({ ok: false, failure: "target_not_found" });
+  });
+
+  it("refuses two people with the same name instead of picking one", async () => {
+    expect(
+      await resolveShareTarget(handle.db, organizationId, {
+        kind: "person",
+        name: "Rahul Iyer",
+      }),
+    ).toEqual({ ok: false, failure: "target_ambiguous" });
+  });
+});
+
+describe("shareMemory end to end (live)", () => {
+  it("lets an owner share their own row with a group they are in, and it then surfaces there", async () => {
+    const token = `larkspur ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+
+    const outcome = await shareMemory(
+      handle.db,
+      // No capability at all: rule 1 is consent, not permission.
+      {
+        jid: priya,
+        isOrganiser: false,
+        groupJids: new Set([groupA]),
+        roleTierIds: new Set<string>(),
+      },
+      {
+        organizationId,
+        memoryId,
+        target: { kind: "group", label: "Design" },
+        hasShareCapability: false,
+        reason: "live test",
+      },
+    );
+    expect(outcome).toEqual({
+      ok: true,
+      created: true,
+      subject: { kind: "group", groupJid: groupA },
+    });
+
+    // The whole point of the share: it has to be *readable* afterwards. A grant
+    // row that no query picks up is the failure mode this pairing exists to
+    // catch.
+    expect(
+      idsIn(
+        await recall(
+          asker(rahul, { groupJids: new Set([groupA]) }),
+          inGroup(groupA),
+          token,
+        ),
+      ),
+    ).toContain(memoryId);
+  });
+
+  it("refuses to share into a group the sharer is not in", async () => {
+    const token = `mossbank ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    expect(
+      await shareMemory(
+        handle.db,
+        {
+          jid: priya,
+          isOrganiser: false,
+          groupJids: new Set([groupA]),
+          roleTierIds: new Set<string>(),
+        },
+        {
+          organizationId,
+          memoryId,
+          target: { kind: "group", label: "Web3" },
+          hasShareCapability: true,
+          reason: "live test",
+        },
+      ),
+    ).toEqual({ ok: false, failure: "target_group_not_joined" });
+  });
+
+  it("refuses someone else's row without memory_promote, and allows it with", async () => {
+    const token = `alderfen ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    const organiser = {
+      jid: rahul,
+      isOrganiser: true,
+      groupJids: new Set([groupA]),
+      roleTierIds: new Set<string>(),
+    };
+
+    // Rahul is an organiser and still cannot *see* Priya's private row — §6 Q1
+    // removed that bypass — so the honest refusal is "not visible", not "no
+    // permission". Getting this wrong in the other direction would be a leak.
+    expect(
+      await shareMemory(handle.db, organiser, {
+        organizationId,
+        memoryId,
+        target: { kind: "person", name: "Priya Nair" },
+        hasShareCapability: true,
+        reason: "live test",
+      }),
+    ).toEqual({ ok: false, failure: "not_visible_to_sharer" });
+
+    // Make it a group row Rahul genuinely can see, and the capability is then
+    // what decides.
+    const [groupRow] = await handle.db
+      .insert(memories)
+      .values({
+        subjectJid: priya,
+        scope: "group",
+        scopeGroupJid: groupA,
+        kind: "fact",
+        content: `design group knows ${token}`,
+        sourceMessageId,
+        authoredByJid: priya,
+        observedAt: new Date(),
+      })
+      .returning({ id: memories.id });
+    if (!groupRow) throw new Error("fixture insert returned no row");
+
+    expect(
+      await shareMemory(
+        handle.db,
+        { ...organiser, groupJids: new Set([groupA]) },
+        {
+          organizationId,
+          memoryId: groupRow.id,
+          target: { kind: "person", name: "Priya Nair" },
+          hasShareCapability: false,
+          reason: "live test",
+        },
+      ),
+    ).toEqual({ ok: false, failure: "not_owner_and_no_capability" });
+
+    expect(
+      await shareMemory(
+        handle.db,
+        { ...organiser, groupJids: new Set([groupA]) },
+        {
+          organizationId,
+          memoryId: groupRow.id,
+          target: { kind: "person", name: "Priya Nair" },
+          hasShareCapability: true,
+          reason: "live test",
+        },
+      ),
+    ).toMatchObject({ ok: true, created: true });
+  });
+
+  it("blocks re-sharing something the sharer only reached through a grant", async () => {
+    const token = `thornwick ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "person", jid: rahul },
+      grantedByJid: priya,
+      reason: "first-hand share to rahul",
+    });
+
+    // Rahul can see it, holds the capability, is in the target group — and
+    // still cannot pass it on. This is rule 4, and it is the one rule whose
+    // absence would make every other rule pointless over two hops.
+    expect(
+      await shareMemory(
+        handle.db,
+        {
+          jid: rahul,
+          isOrganiser: false,
+          groupJids: new Set([groupA]),
+          roleTierIds: new Set<string>(),
+        },
+        {
+          organizationId,
+          memoryId,
+          target: { kind: "group", label: "Design" },
+          hasShareCapability: true,
+          reason: "live test",
+        },
+      ),
+    ).toEqual({ ok: false, failure: "reached_via_grant_only" });
+  });
+
+  it("reports a tombstoned row as absent rather than as refused", async () => {
+    const token = `emberly ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await handle.db
+      .update(memories)
+      .set({ forgottenReason: "live test" })
+      .where(eq(memories.id, memoryId));
+
+    // Saying "you may not share that" would confirm the row exists. It is gone
+    // as far as anyone outside the ledger is concerned.
+    expect(
+      await shareMemory(
+        handle.db,
+        {
+          jid: priya,
+          isOrganiser: false,
+          groupJids: new Set([groupA]),
+          roleTierIds: new Set<string>(),
+        },
+        {
+          organizationId,
+          memoryId,
+          target: { kind: "group", label: "Design" },
+          hasShareCapability: false,
+          reason: "live test",
+        },
+      ),
+    ).toEqual({ ok: false, failure: "memory_not_found" });
+  });
+
+  it("reports an already-shared row as unchanged rather than as done", async () => {
+    const token = `fennhollow ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    const sharer = {
+      jid: priya,
+      isOrganiser: false,
+      groupJids: new Set([groupA]),
+      roleTierIds: new Set<string>(),
+    };
+    const request = {
+      organizationId,
+      memoryId,
+      target: { kind: "group", label: "Design" } as const,
+      hasShareCapability: false,
+      reason: "live test",
+    };
+
+    expect(await shareMemory(handle.db, sharer, request)).toMatchObject({
+      ok: true,
+      created: true,
+    });
+    // Anya must not say "done" when nothing happened — the audit trail would
+    // disagree with what she said.
+    expect(await shareMemory(handle.db, sharer, request)).toMatchObject({
+      ok: true,
+      created: false,
+    });
+  });
+});

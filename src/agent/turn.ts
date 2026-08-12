@@ -240,7 +240,23 @@ export async function runTurn(
   let memoryServer: MemoryToolServerHandle | null = null;
   if (input.capabilities.has("ask_own_memory") && turnScope.kind === "dm") {
     try {
-      memoryServer = await startMemoryToolServer(deps.db, input.senderJid);
+      memoryServer = await startMemoryToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        asker: {
+          jid: input.senderJid,
+          isOrganiser: input.capabilities.has("event_admin"),
+          groupJids,
+          roleTierIds,
+        },
+        organizationId: deps.organizationId,
+        // `memory_promote` is the catalog key for "may widen a memory's
+        // audience" — plan 0001 §4.1b calls the same thing `share_scope`, and
+        // Phase 3's own exit criteria say `memory_promote` *is* the grant
+        // mechanism, so this reuses that key rather than minting a second one
+        // for one concept.
+        hasShareCapability: input.capabilities.has("memory_promote"),
+      });
     } catch (err: unknown) {
       deps.log.error(
         { err, senderJid: input.senderJid },

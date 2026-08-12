@@ -18,6 +18,7 @@ import { connect, type DbHandle } from "../../db/index.js";
 import { contacts, memories, messages } from "../../db/schema.js";
 import { insertMemory } from "../../memory/repository.js";
 import { toJid } from "../../transport/jid.js";
+import type { Jid } from "../../transport/types.js";
 import {
   startMemoryToolServer,
   type MemoryToolServerHandle,
@@ -81,7 +82,13 @@ describe("startMemoryToolServer (live)", () => {
   let client: Client;
 
   it("starts, and whatdoyouknow reports what was inserted for THIS caller", async () => {
-    server = await startMemoryToolServer(handle.db, priya);
+    server = await startMemoryToolServer({
+      db: handle.db,
+      callerJid: priya,
+      asker: askerFor(priya),
+      organizationId: null,
+      hasShareCapability: false,
+    });
     client = await connectClient(server.url);
 
     const content = `live server test fact ${randomUUID()}`;
@@ -191,7 +198,13 @@ describe("startMemoryToolServer (live)", () => {
 
     // Rahul's fact must still be intact, unaffected by priya's server ever
     // being asked to touch it.
-    const rahulServer = await startMemoryToolServer(handle.db, rahul);
+    const rahulServer = await startMemoryToolServer({
+      db: handle.db,
+      callerJid: rahul,
+      asker: askerFor(rahul),
+      organizationId: null,
+      hasShareCapability: false,
+    });
     const rahulClient = await connectClient(rahulServer.url);
     const rahulView = await rahulClient.callTool({
       name: "whatdoyouknow",
@@ -212,3 +225,15 @@ describe("startMemoryToolServer (live)", () => {
     await server?.close();
   });
 });
+
+/** The `share` tool needs an `Asker`; these two tests exercise `whatdoyouknow`
+ * and `forget`, neither of which reads it. Empty sets are the honest value: no
+ * group memberships and no role tiers, so no grant could reach anything. */
+function askerFor(jid: Jid) {
+  return {
+    jid,
+    isOrganiser: false,
+    groupJids: new Set<Jid>(),
+    roleTierIds: new Set<string>(),
+  };
+}

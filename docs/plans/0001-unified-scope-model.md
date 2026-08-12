@@ -275,7 +275,7 @@ Each phase is shippable on its own and leaves the tree green.
 | **0 — Reconcile** *(do now)* | ADR 0014 recording the model and the §6 decisions; `AGENTS.md` module table corrected (D8); `memory.md` reconciled with code (D2) | Docs and code agree; no code change |
 | **1 — `scope/` module** ✅ **done** | `TurnScope`, `ResourceScope`, `Grant`, `deriveTurnScope`, `isEntitled`/`roomAllows`/`visibleTo`; pure, no DB, **no call site changed** | ✅ 33 new tests; suite 399 passing / 34 files; typecheck and lint clean |
 | **2 — Group identity** | `group` → `group:<jid>` migration; `defaultScope` takes the group JID; recall takes the turn scope; membership check (D9); `visibleTo` replaces the three hand-written clauses (D7) | S3, S4, S6, S8 blocked in live tests |
-| **3 — Grants and sharing** *(3a, 3b done)* | `grants` table; `memory_promote` implemented as a grant through the confirmation gate (D4); named-people and role-tier shares across memory and archive (D5) | S12–S15 covered; S19 gated |
+| **3 — Grants and sharing** *(3a, 3b, 3c done)* | `grants` table; `memory_promote` implemented as a grant through the confirmation gate (D4); named-people and role-tier shares across memory and archive (D5) | S12–S15 covered; S19 gated |
 | **4 — Capability registry** | Fold the split wiring (D6) into one registry: `CapabilityKey → { mcpServers, skills, primitives, memoryScopes }`; scope becomes an input | Adding a server touches one file |
 | **5 — Primitives** | Per-scope workspace → filesystem, then bash, then browser; credential broker with egress injection | S21–S25 covered; no credential inside any sandbox |
 | **6 — Breadth** | Skills loader (`SKILL.md`), then the MCP-source decision — **design deferred by explicit instruction** (§6 Q2) | A new capability is a file, not a code change |
@@ -346,9 +346,67 @@ failure mode of a broken fragment is silence in the safe-looking direction.
 Also fixed: `countRoomBlocked` now subtracts rows a grant admitted into this room. It would
 otherwise show the row and, in the same breath, tell the model one match could not be shown here.
 
-**Still to do in Phase 3:** the `share_memory` tool through the confirmation gate (3c) — which is
-also how the gate finally gets walked end to end, and needs no `NOTION_TOKEN`; revoking grants when
-a memory is forgotten (3d, S32); the S12–S15/S19 conversational walkthrough (3e).
+**3c (landed)** — the `share` tool, and with it the first end-to-end walk of the
+write-confirmation gate.
+
+`share` takes a memory id and a target named the way a person would say it: a group's label, a
+person's name, a role's slug. **It does not accept a JID or a uuid, and `scope/share.ts` will not
+resolve one.** That is the point of putting resolution behind the tool rather than in its input
+schema — a model that could pass either could address a share to someone who never came up in the
+conversation, and nothing downstream would notice, because a well-formed identifier looks exactly
+like a legitimate one.
+
+Three resolution rules, each chosen against a specific failure:
+
+- **Exact match, case-insensitive; never fuzzy.** Fuzziness is right for recall and wrong here.
+  A loose recall match shows an irrelevant row; a loose share match hands a private fact to the
+  wrong person. "Designs" is one character from a real group.
+- **Zero or two matches both refuse**, with different wording — `target_not_found` is not a
+  refusal (nothing was denied; the name just isn't there) and `target_ambiguous` names the problem,
+  since only the human can resolve it.
+- **People resolve through `directory_profiles` only, never `contacts.pushName`.** A push name is
+  self-set and not unique, so resolving a target by one would let someone rename themselves to a
+  colleague's name and receive shares meant for them. The directory is administered; a push name is
+  a claim.
+
+Failure ordering is also deliberate: `memory_not_found` and `not_visible_to_sharer` are both returned
+*before* the target is resolved. Resolving first would let someone probe whether a name is in the
+directory by attempting shares of row ids they cannot see — the refusal reason would differ, and that
+difference is the leak. A tombstoned row reports as absent rather than refused, because "you may not
+share that" confirms it exists.
+
+**Capability key: `memory_promote`, not a new `share_scope`.** §4.1b names it `share_scope`, but the
+catalog already has `memory_promote` ("widen a memory's scope") and Phase 3's own exit criteria say
+`memory_promote` *is* the grant mechanism. One concept, one key. Note it gates only sharing **someone
+else's** row — rule 1 means sharing your own needs no capability at all, which is why the tool exists
+for everyone with `ask_own_memory` rather than being hidden behind `memory_promote`.
+
+### The gate, finally walked end to end
+
+`src/agent/share-confirmation.live.test.ts`. ADR 0011 §5's gate had only ever been verified in
+pieces — the state machine, the handler, the classifier, each in its own file. Each piece passing says
+nothing about the seam between them, and a gate fails open at the seams. The walk asserts the
+*effect*, not the decision: attempt → denied and a question opened **and no grant row yet** → a real
+human sentence ("yes go ahead, share it with the Design Guild") read by the **real Haiku classifier**
+→ approved → allowed and consumed → the tool runs over a real MCP client → the grant lands → **Rahul,
+who could not see that row a moment earlier, now hears it in the group** → a further attempt with no
+fresh approval is denied again. A declining sentence ("actually don't, I'd rather keep that to
+myself") is classified `declined` and shares nothing.
+
+Stated plainly, because it matters: everything is real except the main model's *decision* to call
+`share` — the tool is invoked directly through MCP. Whether Claude chooses to call a tool given some
+phrasing is a prompting question and nondeterministic; whether the gate holds once it does is a
+safety question, and that is the one worth pinning to a test.
+
+**One latent issue found while walking it, not fixed here.** `permissions.ts` stores the *unqualified*
+tool name in `pending_confirmations`, so an approval is keyed on `share`, not `mcp__memory__share`. No
+bare name is currently duplicated across the three servers (checked: memory, archive, and all of
+Notion's `API-*` names), so nothing collides today — but two servers each exposing a write tool of the
+same bare name would let an approval for one unlock the other. Recording it rather than changing the
+key shape mid-phase.
+
+**Still to do in Phase 3:** revoking grants when a memory is forgotten (3d, S32); the S12–S15/S19
+conversational walkthrough with a model in the loop (3e).
 
 ## 6. Decisions
 

@@ -29,6 +29,7 @@ export {
 } from "./grants.js";
 export {
   parseScope,
+  resourceScopeOf,
   serializeScope,
   type Asker,
   type Grant,
@@ -37,3 +38,11 @@ export {
   type SerializedScope,
   type TurnScope,
 } from "./types.js";
+export {
+  resolveShareTarget,
+  shareMemory,
+  type ShareFailure,
+  type ShareMemoryInput,
+  type ShareOutcome,
+  type ShareTarget,
+} from "./share.js";

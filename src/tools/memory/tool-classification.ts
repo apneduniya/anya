@@ -16,9 +16,19 @@
  * that memory") as a literal instruction. Requiring the model to state what
  * it's about to forget and get an explicit yes catches exactly that
  * misfire, at the cost of one extra round trip for the rare genuine case.
+ *
+ * `share` is "write" for a stronger reason than `forget`. It is the one tool
+ * here that affects somebody other than the caller, and it is the only one whose
+ * effect cannot be undone: revoking a grant stops future reads but cannot
+ * un-deliver what someone has already read (plan 0001, S13). The gate makes Anya
+ * state the fact and the audience and get an explicit yes before any of that
+ * becomes irreversible — which is exactly the "generalized write-confirmation
+ * gate" ADR 0011 §5 was built for, rather than a check bolted on afterwards.
  */
 export type MemoryToolClassification = "read" | "write";
 
+const WRITE_TOOLS = new Set(["forget", "share"]);
+
 export function classifyMemoryTool(toolName: string): MemoryToolClassification {
-  return toolName === "forget" ? "write" : "read";
+  return WRITE_TOOLS.has(toolName) ? "write" : "read";
 }

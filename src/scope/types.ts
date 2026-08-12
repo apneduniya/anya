@@ -147,6 +147,44 @@ export function serializeScope(scope: ResourceScope): SerializedScope {
 }
 
 /**
+ * The three `memories` columns as one `ResourceScope`.
+ *
+ * Added when the first non-SQL consumer appeared (`share.ts`): until then every
+ * caller hand-wrote `and(eq(scope, ...), eq(scopeGroupJid, ...))` inside a query
+ * and never needed the value form. Anything that reasons about a row's audience
+ * in TypeScript should use this rather than re-deriving it, so the column-to-
+ * scope mapping exists once.
+ *
+ * Throws on a contradictory row rather than guessing, matching `grants.ts`'s
+ * `toSubject`: the `memories_group_scope_has_jid` CHECK makes a group row
+ * without a JID unreachable, so reaching it means the constraint was dropped —
+ * precisely when "assume it means nobody" or "assume it means everybody" would
+ * be at its most dangerous.
+ */
+export function resourceScopeOf(row: {
+  readonly scope: string;
+  readonly scopeGroupJid: string | null;
+  readonly subjectJid: string;
+}): ResourceScope {
+  switch (row.scope) {
+    case "private":
+      return { kind: "private", ownerJid: row.subjectJid as Jid };
+    case "organisers":
+      return { kind: "organisers" };
+    case "internal":
+      return { kind: "internal" };
+    case "group":
+      if (row.scopeGroupJid !== null) {
+        return { kind: "group", groupJid: row.scopeGroupJid as Jid };
+      }
+      break;
+  }
+  throw new Error(
+    `memories row has scope="${row.scope}" with scope_group_jid=${String(row.scopeGroupJid)} — the memories_group_scope_has_jid CHECK should make this impossible`,
+  );
+}
+
+/**
  * Returns `null` rather than throwing on anything unrecognised. A scope
  * column is data that outlives the code that wrote it — an old row, a
  * hand-edited value, or a value from a future migration must degrade to
