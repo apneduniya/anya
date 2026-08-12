@@ -64,7 +64,7 @@ import { createLogger, systemClock } from "../src/lib/index.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import {
   mockContacts,
-  mockGroup,
+  mockGroups,
   seedMockEnvironment,
 } from "../src/transport/mock/fixtures.js";
 
@@ -76,7 +76,7 @@ let releaseDb: (() => Promise<void>) | null = null;
 
 function printCast(
   people: ReturnType<typeof mockContacts>,
-  group: ReturnType<typeof mockGroup>,
+  group: ReturnType<typeof mockGroups>[number],
   organiserDmName: string,
 ): void {
   process.stdout.write("\nMock people:\n");
@@ -129,8 +129,14 @@ async function main(): Promise<void> {
   if (!organization) throw new Error("mock organization seed did not take");
 
   const people = mockContacts();
-  const group = mockGroup();
-  const transport = createMockTransport({ contacts: people, groups: [group] });
+  const groups = mockGroups();
+  const group = groups[0];
+  const group2 = groups[1];
+  if (!group || !group2) throw new Error("expected two mock groups");
+  const transport = createMockTransport({
+    contacts: people,
+    groups: [...groups],
+  });
   await transport.start();
 
   // Aditya (last in the cast, per fixtures.ts's own design note) is the
@@ -146,7 +152,9 @@ async function main(): Promise<void> {
   // group-scoped memory is silently invisible in the mock — the environment
   // would have reported "no memory" for a scenario that works in production.
   // Found while walking the scope scenarios end to end, 2026-08-12.
-  await syncGroupParticipants(transport, db, systemClock, group.jid);
+  for (const g of groups) {
+    await syncGroupParticipants(transport, db, systemClock, g.jid);
+  }
 
   const configuredGroups = await getChapterGroups(db, organization.id, log);
   const { rules: groupTriggerRules, volumeTracker } =
@@ -269,7 +277,10 @@ async function main(): Promise<void> {
           );
           break;
         case "chats":
-          process.stdout.write(`  g. ${group.name} (group)\n`);
+          process.stdout.write(`  g. ${group.name} (group, org-wide)\n`);
+          process.stdout.write(
+            `  g2. ${group2.name} (group, domain: design)\n`,
+          );
           process.stdout.write(`  d. DM with ${organiserDm.pushName}\n`);
           break;
         case "as": {
@@ -287,12 +298,16 @@ async function main(): Promise<void> {
           if (arg === "g") {
             activeChatId = group.jid;
             activeChatLabel = group.name;
+          } else if (arg === "g2") {
+            activeChatId = group2.jid;
+            activeChatLabel = group2.name;
           } else if (arg === "d") {
             activeChatId = activePerson.jid;
             activeChatLabel = `DM with ${activePerson.pushName}`;
           } else {
             process.stdout.write(
-              "Usage: :chat g   (group)  or  :chat d   (DM as whoever you're acting as)\n",
+              "Usage: :chat g   (main group)  :chat g2   (Design Guild)  " +
+                "or  :chat d   (DM as whoever you're acting as)\n",
             );
             break;
           }

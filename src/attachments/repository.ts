@@ -69,9 +69,23 @@ export async function recordAttachment(
   return toAttachmentRow(row);
 }
 
-/** `null` if this message never had an attachment captured, or capture
+/**
+ * `null` if this message never had an attachment captured, or capture
  * failed — never thrown, matching the "honest I can't find it" requirement
- * upstream callers build on. */
+ * upstream callers build on.
+ *
+ * ⚠️ **Ungated: takes a bare `messageId` and applies no visibility check.**
+ * Currently reached only from tests, and it must stay that way. Anything on a
+ * tool path wants `archive/repository.ts`'s `getVisibleAttachmentForMessage`,
+ * which takes the asker and the turn's scope and re-checks entitlement before
+ * handing back bytes.
+ *
+ * The distinction is not theoretical: a visibility-skipping read reached from
+ * a tool is exactly how `whatdoyouknow` printed a member's private memory into
+ * the group chat (fixed 2026-08-12, see `agent/turn.ts`). A `messageId` is an
+ * opaque string once a model holds one, and nothing stops it naming one it
+ * never legitimately saw.
+ */
 export async function getAttachmentForMessage(
   db: Db,
   messageId: string,
@@ -103,7 +117,12 @@ export async function loadStoredBefore(
   const rows = await db
     .select()
     .from(attachments)
-    .where(and(eq(attachments.status, "stored"), lt(attachments.capturedAt, olderThan)))
+    .where(
+      and(
+        eq(attachments.status, "stored"),
+        lt(attachments.capturedAt, olderThan),
+      ),
+    )
     .orderBy(asc(attachments.capturedAt));
   return rows.map(toAttachmentRow);
 }

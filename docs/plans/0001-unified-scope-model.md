@@ -686,6 +686,38 @@ its creator's authority at fire time rather than trusting what they held when th
 - A bulk-grant path: refresh participants → resolve tier → filter (R2, R3, R11) → confirm once → one transaction
 - Both new capabilities are write-classified, so they route through the existing confirmation gate
 
+## 6c. Bypass audit — 2026-08-12
+
+Prompted by the leak end-to-end testing found: `whatdoyouknow` reached
+`getOwnRecord`, which is *deliberately* unfiltered, and printed a member's `private` memory into
+the group. Recall was correct; the tool went around it. That is a **class** of bug — a read that
+legitimately skips the visibility path, reachable from a tool — so every read in the tree was swept
+for it rather than assuming that one was the only instance.
+
+| Read | Gate | Verdict |
+|---|---|---|
+| `memory/recallRelevantMemories` | entitlement + room, in SQL | ✅ gated |
+| `archive/searchArchive` | entitlement + room | ✅ gated |
+| `archive/getVisibleAttachmentForMessage` | entitlement + room, re-checked independently | ✅ gated |
+| `memory/getOwnRecord` | **none, by design** | ⚠️ two callers: the memory tool (now DM-only) and `extract.ts`, which feeds the sender's *own* record to the extraction classifier. Acceptable — the data never reaches a room — but it does mean private facts appear in a cheap-model prompt |
+| `memory/forgetMemory` | requires `subjectJid == callerJid` | ✅ the match *is* the safety property |
+| `agent/loadRecentHistory` | filters on `chatId` only | ✅ room-safe by construction: in a group it is that group's messages, in a DM that DM's. No entitlement check needed because being in the room is the entitlement |
+| `attachments/getAttachmentForMessage` | **none** | ⚠️ takes a bare `messageId`. **Test-only today** and must stay so — a warning now sits on the function pointing tool paths at the gated equivalent |
+| `identity/*`, `directory/*`, `db` seeding | not user-facing reads | n/a |
+
+**Conclusion: one instance existed, it is fixed, and no other tool-reachable bypass is present
+today.** Two ungated helpers remain (`getOwnRecord`, `getAttachmentForMessage`); both are reachable
+only from internal or test code, and both now carry a comment saying why they must not move onto a
+tool path.
+
+Also noted: `loadCurrentBySubjectAndKind` has no callers at all — `extract.ts` uses `getOwnRecord`
+instead, despite that function's doc comment claiming otherwise. Dead code with a misleading
+comment, worth deleting or wiring up rather than leaving as a third ungated read.
+
+**The standing rule this produces:** a new tool may not call a repository function that does not take
+an asker and a turn scope. If one is needed, add the gated variant next to it — as `archive/` already
+does with its search-and-recheck pair — rather than reaching for the unfiltered one.
+
 ## 7. What this amends
 
 - **ADR 0011 §3** — the capability→tool mapping is described as living in one place; it now spans
