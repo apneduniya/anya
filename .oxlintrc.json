@@ -143,6 +143,14 @@
     },
     {
       "files": [
+        "src/memory/rerank.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
         "scripts/inspect-mcp-tools.ts"
       ],
       "rules": {

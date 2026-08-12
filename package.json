@@ -31,7 +31,8 @@
     "vendor:rocky-proxy": "bash scripts/vendor-rocky-proxy.sh",
     "inspect:mcp-tools": "tsx scripts/inspect-mcp-tools.ts",
     "mock:whatsapp": "tsx --env-file=.env scripts/mock-whatsapp.ts",
-    "backfill:embeddings": "tsx --env-file=.env scripts/backfill-embeddings.ts"
+    "backfill:embeddings": "tsx --env-file=.env scripts/backfill-embeddings.ts",
+    "seed:retrieval-corpus": "tsx --env-file=.env scripts/seed-retrieval-corpus.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",

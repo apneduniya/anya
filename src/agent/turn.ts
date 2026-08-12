@@ -313,6 +313,14 @@ export async function runTurn(
     // the text (ADR 0014). `null` on any failure, which recall treats as
     // "keyword signals only".
     input.text ? await (deps.embedder?.embed(input.text) ?? null) : null,
+    // Same cheap-model credentials the other classifiers use. Reranking only
+    // fires when recall returned similarity-only rows, so most turns pay
+    // nothing for it.
+    {
+      apiKey: deps.confirmationClassifier.apiKey,
+      model: deps.confirmationClassifier.model,
+      log: deps.log,
+    },
   );
   const prompt = buildTurnPrompt(context, input.text ?? "");
   const sendInput = await buildSendInput(prompt, input.image);

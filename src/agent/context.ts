@@ -20,8 +20,10 @@ import { directoryProfiles, organizations } from "../db/schema.js";
 import type { CapabilityKey } from "../identity/capabilities.js";
 import type { ChapterGroup } from "../identity/groups.js";
 import { recallRelevantMemories } from "../memory/repository.js";
+import { rerankSimilarMatches } from "../memory/rerank.js";
 import type { MemoryRow } from "../memory/types.js";
 import type { TurnScope } from "../scope/index.js";
+import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
 import { buildHistoryBlock, loadRecentHistory } from "./history.js";
 import { anonymousLabel, END_OF_QUOTED_CONTEXT, quoted } from "./untrusted.js";
@@ -100,6 +102,20 @@ export async function assembleContext(
   /** The current message embedded (ADR 0014), or `null` when embeddings are
    * unavailable — recall then uses keyword signals only. */
   queryEmbedding: readonly number[] | null = null,
+  /**
+   * Everything the rerank pass needs (`memory/rerank.ts`), bundled rather than
+   * added as three more positional parameters to an already long list.
+   *
+   * `null` skips reranking, leaving similarity-only rows in context with their
+   * `match: similar` warning — the behaviour before reranking existed. Reuses
+   * the same key and model as the other classifiers; it is the *cheap model*
+   * config, not anything confirmation-specific.
+   */
+  rerank: {
+    readonly apiKey: string;
+    readonly model: string;
+    readonly log: Logger;
+  } | null = null,
 ): Promise<TurnContext> {
   const history = await loadRecentHistory(db, chatId, providerMessageId);
   const recentHistoryBlock = buildHistoryBlock(history);
@@ -128,7 +144,27 @@ export async function assembleContext(
     messageText,
     queryEmbedding,
   );
-  const memoryBlock = buildMemoryBlock(recall.rows, recall.roomBlockedCount);
+  // Judged before the block is built, so a rejected row never reaches the
+  // model at all. Only similarity-only rows are ever sent, so a keyword hit —
+  // or nothing found — costs no call.
+  const reranked = rerank
+    ? await rerankSimilarMatches(
+        { apiKey: rerank.apiKey, model: rerank.model },
+        { log: rerank.log },
+        messageText,
+        recall.rows,
+      )
+    : null;
+  if (reranked && reranked.rejected > 0) {
+    rerank?.log.debug(
+      { rejected: reranked.rejected, kept: reranked.rows.length },
+      "memory: rerank dropped similarity-only rows that did not answer the question",
+    );
+  }
+  const memoryBlock = buildMemoryBlock(
+    reranked?.rows ?? recall.rows,
+    recall.roomBlockedCount,
+  );
 
   const [profile, org] = await Promise.all([
     db.query.directoryProfiles.findFirst({
