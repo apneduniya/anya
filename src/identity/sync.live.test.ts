@@ -34,6 +34,14 @@ afterAll(async () => {
   for (const jid of [memberJid, promotedJid, grantedJid]) {
     await handle.db.delete(contacts).where(eq(contacts.jid, jid));
   }
+  // The organization this file creates has a fixed slug and a UNIQUE index on
+  // it, so leaving it behind made the suite runnable exactly once per
+  // database — the second run collided on insert. Cleaning it up here (its
+  // role_tiers and role_grants cascade with it) is what makes these tests
+  // re-runnable, which a live suite has to be.
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.slug, "sync-live-test"));
   await handle.close();
 });
 

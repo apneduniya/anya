@@ -295,16 +295,18 @@ async function countRoomBlocked(
 ): Promise<number> {
   if (turn.kind === "dm") return 0;
 
-  // Written as the explicit negation rather than `not(and(...))` so it needs
-  // no non-null assertion, and so the two disjuncts read as what they are:
-  // a row belonging to some *other* group, or a row that is not group-scoped
-  // at all (a private or organisers row the asker is entitled to but which
-  // this room forbids). `IS DISTINCT FROM` rather than `<>` because
-  // `scope_group_jid` is NULL for every non-group row, and NULL <> x is NULL.
-  const blockedByRoom = or(
-    ne(memories.scope, "group"),
-    sql`${memories.scopeGroupJid} IS DISTINCT FROM ${turn.groupJid}`,
-  );
+  // Only rows blocked because this room is **broader** than they are — a
+  // private or organisers row whose owner is standing in a group. Rows from
+  // a *sibling* group are deliberately excluded from the count.
+  //
+  // Caught by live testing, and it is a leak rather than a nicety: telling
+  // the Web3 group "3 remembered items match but can't be shown here" when
+  // those items live in the Design group reveals that Design has relevant
+  // activity, to people with no access to it. The marker exists so someone
+  // can be offered their *own* private context in a DM (plan 0001 §4.1);
+  // nothing about another room is ever offerable, so nothing about another
+  // room should be counted.
+  const blockedByRoom = ne(memories.scope, "group");
 
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })

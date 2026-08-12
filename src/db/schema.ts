@@ -315,9 +315,24 @@ export const groupParticipants = pgTable(
      * in a group nobody has configured yet (ADR 0013's discovery mode), and
      * that membership is still a fact worth recording. */
     groupJid: text("group_jid").notNull(),
+    /**
+     * `cascade` on purpose, unlike `role_grants.contactJid` next door.
+     *
+     * Caught by the live suite: with the default `no action`, deleting a
+     * contact started failing wherever a membership row referenced it —
+     * `identity/sync.live.test.ts`'s own cleanup broke the moment this table
+     * existed, which then left rows behind and collided on the next run.
+     *
+     * Cascading is also the right semantics rather than merely the convenient
+     * one: membership is a *synced* fact, re-derivable from the next
+     * `syncGroupParticipants` pass, so nothing auditable is lost with the
+     * contact. That is precisely the opposite of a role grant, where the row
+     * IS the audit record of a human decision — which is why R27 flags that
+     * table's cascade as a bug to fix rather than a pattern to copy.
+     */
     contactJid: text("contact_jid")
       .notNull()
-      .references(() => contacts.jid),
+      .references(() => contacts.jid, { onDelete: "cascade" }),
     /** Last-synced WhatsApp admin flag *for this group specifically* —
      * `contacts.waAdmin` cannot express "admin in A, plain member in B". */
     isAdmin: boolean("is_admin").notNull().default(false),
