@@ -49,6 +49,29 @@ const MEMORY_KINDS = [
  * trusted. */
 const MAX_CANDIDATES_PER_MESSAGE = 3;
 
+/**
+ * How many currently-believed rows the classifier is shown, so it can decide
+ * whether a new statement supersedes one.
+ *
+ * Bounded because this call previously sent a person's **entire** record on
+ * **every turn**, and that cost grows linearly and without limit as their
+ * memories accumulate. Measured 2026-08-12: the system prompt is ~380 tokens,
+ * so at ten remembered facts the call is ~830 input tokens, at a hundred it is
+ * ~4,400, and at five hundred ~20,400 — a 25× cost increase on the same
+ * conversation, for a person who simply used Anya for a year. Prompt caching
+ * cannot rescue it either: Haiku's minimum cacheable prefix is 4,096 tokens,
+ * so these prompts are too small to cache at all and the only lever is sending
+ * less.
+ *
+ * The trade this makes, stated rather than hidden: a statement that
+ * contradicts a fact older than the most recent 20 will be stored as a new row
+ * instead of superseding the old one — `insertMemory` validates
+ * `supersedesId` against the set it was actually shown, so an unshown id is
+ * correctly refused rather than trusted. That is a duplicate, not a wrong
+ * answer, and `validTo`/`supersededBy` are best-effort bookkeeping by design.
+ */
+const SUPERSEDE_CANDIDATE_LIMIT = 20;
+
 const candidateSchema = z.object({
   candidates: z
     .array(
@@ -173,7 +196,13 @@ export async function extractMemoriesFromTurn(
     return;
   }
 
-  const existing = await getOwnRecord(db, input.senderJid);
+  // Most recent first, capped — see SUPERSEDE_CANDIDATE_LIMIT. `getOwnRecord`
+  // already returns newest-first, so slicing keeps the rows most likely to be
+  // contradicted by something said today.
+  const existing = (await getOwnRecord(db, input.senderJid)).slice(
+    0,
+    SUPERSEDE_CANDIDATE_LIMIT,
+  );
   const existingIds = idsOf(existing);
 
   const client = new Anthropic({ apiKey: config.apiKey });
