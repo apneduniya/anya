@@ -1,3 +1,4 @@
+import type { TurnScope } from "../../scope/index.js";
 /**
  * Proves the real thing a session actually does: a real MCP client calling
  * `search_chat_history`/`send_attachment` against a real HTTP server backed
@@ -20,15 +21,24 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ArchiveAsker } from "../../archive/repository.js";
-import { createR2AttachmentStore, type R2Config } from "../../attachments/r2.js";
+import {
+  createR2AttachmentStore,
+  type R2Config,
+} from "../../attachments/r2.js";
 import { recordAttachment } from "../../attachments/repository.js";
 import type { AttachmentStore } from "../../attachments/types.js";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { attachments, contacts, messages } from "../../db/schema.js";
-import { createFakeTransport, type FakeTransport } from "../../transport/fake/index.js";
+import {
+  createFakeTransport,
+  type FakeTransport,
+} from "../../transport/fake/index.js";
 import { toJid } from "../../transport/jid.js";
-import { startArchiveToolServer, type ArchiveToolServerDeps } from "./server.js";
+import {
+  startArchiveToolServer,
+  type ArchiveToolServerDeps,
+} from "./server.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -36,6 +46,13 @@ let store: AttachmentStore;
 
 const priya = toJid("919876500103@s.whatsapp.net");
 const rahul = toJid("919876500104@s.whatsapp.net");
+/** Search from the asker's own DM — the narrowest room, so every assertion
+ * below is about entitlement rather than the room half. */
+const dmTurn: TurnScope = {
+  kind: "dm",
+  peerJid: toJid("919876500999@s.whatsapp.net"),
+};
+
 const groupChatId = toJid("120363000000000103@g.us");
 
 function r2Config(): R2Config {
@@ -63,9 +80,13 @@ afterAll(async () => {
     .from(messages)
     .where(inArray(messages.senderJid, [priya, rahul]));
   for (const row of rows) {
-    await handle.db.delete(attachments).where(eq(attachments.messageId, row.id));
+    await handle.db
+      .delete(attachments)
+      .where(eq(attachments.messageId, row.id));
   }
-  await handle.db.delete(messages).where(inArray(messages.senderJid, [priya, rahul]));
+  await handle.db
+    .delete(messages)
+    .where(inArray(messages.senderJid, [priya, rahul]));
   await handle.db.delete(contacts).where(eq(contacts.jid, priya));
   await handle.db.delete(contacts).where(eq(contacts.jid, rahul));
   await handle.close();
@@ -74,15 +95,19 @@ afterAll(async () => {
 async function connectClient(url: string): Promise<Client> {
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(url));
-  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
+  await client.connect(
+    transport as unknown as Parameters<typeof client.connect>[0],
+  );
   return client;
 }
 
 function textOf(result: unknown): string {
   const content = (result as { content?: unknown }).content;
-  return (content as Array<{ type: string; text?: string }> | undefined)
-    ?.map((c) => c.text ?? "")
-    .join("\n") ?? "";
+  return (
+    (content as Array<{ type: string; text?: string }> | undefined)
+      ?.map((c) => c.text ?? "")
+      .join("\n") ?? ""
+  );
 }
 
 function defaultDeps(
@@ -92,6 +117,7 @@ function defaultDeps(
   return {
     db: handle.db,
     asker,
+    turn: dmTurn,
     currentChatId: groupChatId,
     whatsapp: null,
     attachmentStore: null,
@@ -144,7 +170,10 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
     });
 
     const server = await startArchiveToolServer(
-      defaultDeps({ askerJid: rahul, isOrganiser: false }),
+      defaultDeps({
+        askerJid: rahul,
+        groupJids: new Set([toJid(groupChatId)]),
+      }),
     );
     const client = await connectClient(server.url);
     const result = await client.callTool({
@@ -159,15 +188,22 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
 
   it("the search tool schema has no jid-shaped input at all — just a query string", async () => {
     const server = await startArchiveToolServer(
-      defaultDeps({ askerJid: priya, isOrganiser: false }),
+      defaultDeps({
+        askerJid: priya,
+        groupJids: new Set([toJid(groupChatId)]),
+      }),
     );
     const client = await connectClient(server.url);
     const tools = await client.listTools();
-    const searchTool = tools.tools.find((t) => t.name === "search_chat_history");
-    expect(searchTool).toBeDefined();
-    expect(Object.keys((searchTool?.inputSchema.properties ?? {}) as Record<string, unknown>)).toEqual(
-      ["query"],
+    const searchTool = tools.tools.find(
+      (t) => t.name === "search_chat_history",
     );
+    expect(searchTool).toBeDefined();
+    expect(
+      Object.keys(
+        (searchTool?.inputSchema.properties ?? {}) as Record<string, unknown>,
+      ),
+    ).toEqual(["query"]);
     await client.close();
     await server.close();
   });
@@ -187,7 +223,10 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
 
     // rahul's server — rahul is not the DM participant and not an organiser.
     const server = await startArchiveToolServer(
-      defaultDeps({ askerJid: rahul, isOrganiser: false }),
+      defaultDeps({
+        askerJid: rahul,
+        groupJids: new Set([toJid(groupChatId)]),
+      }),
     );
     const client = await connectClient(server.url);
     const result = await client.callTool({
@@ -205,15 +244,20 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
 describe("startArchiveToolServer — send_attachment (live)", () => {
   it("the send tool schema has no jid-shaped input at all — just a message id", async () => {
     const server = await startArchiveToolServer(
-      defaultDeps({ askerJid: priya, isOrganiser: false }),
+      defaultDeps({
+        askerJid: priya,
+        groupJids: new Set([toJid(groupChatId)]),
+      }),
     );
     const client = await connectClient(server.url);
     const tools = await client.listTools();
     const sendTool = tools.tools.find((t) => t.name === "send_attachment");
     expect(sendTool).toBeDefined();
-    expect(Object.keys((sendTool?.inputSchema.properties ?? {}) as Record<string, unknown>)).toEqual(
-      ["messageId"],
-    );
+    expect(
+      Object.keys(
+        (sendTool?.inputSchema.properties ?? {}) as Record<string, unknown>,
+      ),
+    ).toEqual(["messageId"]);
     await client.close();
     await server.close();
   });
@@ -231,7 +275,7 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
 
     const server = await startArchiveToolServer(
       defaultDeps(
-        { askerJid: rahul, isOrganiser: false },
+        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
         {
           currentChatId: groupChatId,
           whatsapp: fakeTransport,
@@ -248,7 +292,9 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
     expect(fakeTransport.sentAttachments).toHaveLength(1);
     expect(fakeTransport.sentAttachments[0]?.chatId).toBe(groupChatId);
     expect(fakeTransport.sentAttachments[0]?.kind).toBe("image");
-    expect(fakeTransport.sentAttachments[0]?.body.toString()).toBe(bytes.toString());
+    expect(fakeTransport.sentAttachments[0]?.body.toString()).toBe(
+      bytes.toString(),
+    );
 
     await client.close();
     await server.close();
@@ -266,7 +312,7 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
 
     const server = await startArchiveToolServer(
       defaultDeps(
-        { askerJid: rahul, isOrganiser: false },
+        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
         { whatsapp: fakeTransport, attachmentStore: store },
       ),
     );
@@ -291,7 +337,10 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
     });
 
     const server = await startArchiveToolServer(
-      defaultDeps({ askerJid: rahul, isOrganiser: false }, { whatsapp: null }),
+      defaultDeps(
+        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+        { whatsapp: null },
+      ),
     );
     const client = await connectClient(server.url);
     const result = await client.callTool({
@@ -323,7 +372,7 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
 
     const server = await startArchiveToolServer(
       defaultDeps(
-        { askerJid: rahul, isOrganiser: false },
+        { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
         { whatsapp: fakeTransport, attachmentStore: store },
       ),
     );

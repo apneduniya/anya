@@ -21,10 +21,11 @@
  * `db` is a parameter, not an import (agents/conventions/typescript.md),
  * matching every other repository in this codebase.
  */
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { memories } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
+import type { TurnScope } from "../scope/index.js";
 import type { MemoryCandidate, MemoryKind, MemoryRow } from "./types.js";
 
 /** `memory.md`'s own number — "cap the injected set (say 15 rows)". */
@@ -135,86 +136,181 @@ export async function insertMemory(
 export interface RecallAsker {
   readonly askerJid: Jid;
   /** Resolved from `event_admin` (org-wide) — see memory.md, "Who counts as
-   * the organiser role, concretely". */
+   * the organiser role, concretely".
+   *
+   * Gates the `organisers` scope and **nothing else**. It used to also open
+   * every `private` row of every person; that bypass was broader than
+   * `memory.md`'s own scope table ("private: the subject, and Anya") and was
+   * removed by decision on 2026-08-12 (plan 0001 §6 Q1). */
   readonly isOrganiser: boolean;
   readonly hasRapportCapability: boolean;
+  /** Every group the asker is *currently* in (`identity/sync.ts`'s
+   * `loadGroupMemberships`). Empty is normal and means no group-scoped row is
+   * visible — never a reason to fall back to something more permissive. */
+  readonly groupJids: ReadonlySet<Jid>;
+}
+
+export interface RecallResult {
+  readonly rows: readonly MemoryRow[];
+  /**
+   * How many rows the asker **is** entitled to but which cannot be spoken in
+   * this room — always 0 in a DM, since a DM is the narrowest room there is.
+   *
+   * A count, never content: plan 0001 §4.1. Injecting the rows themselves
+   * with an instruction not to repeat them would make a prompt instruction
+   * the security boundary, which rule 9 rejects outright. The model must
+   * never hold what it must not say, so it gets a number and an invitation
+   * to offer to continue in DM.
+   */
+  readonly roomBlockedCount: number;
 }
 
 /**
  * The recall path memory.md actually specifies: relevance (native Postgres
  * full-text, no vector store — "chapter-scale data does not need a vector
- * store on day one") then recency, scope-filtered by the *asker*, never the
- * subject, capped at `RECALL_LIMIT`. Excludes `scope: "internal"`
- * unconditionally (Anya-only notes, never surfaced to anyone) and any
+ * store on day one") then recency, capped at `RECALL_LIMIT`, excluding any
  * tombstoned or superseded row.
  *
+ * Visibility is **two independent questions**, mirroring `scope/visible.ts`
+ * exactly (that module is the pure, unit-tested statement of the rule; this
+ * is its SQL form, and the two must not drift):
+ *
+ * 1. **Entitlement** — is this asker allowed to know it? `private` is the
+ *    subject's alone, `group:<jid>` needs current membership of *that* group,
+ *    `organisers` needs `event_admin`, `internal` is nobody's.
+ * 2. **Room** — may it be said here? In a group, only that group's own rows.
+ *    A DM is the narrowest room, so anything entitled may be said there.
+ *
+ * `internal` is excluded by construction rather than by an explicit `!=`:
+ * it simply appears in no branch of the entitlement clause, so no future edit
+ * to a filter can accidentally admit it.
+ *
  * `queryText` empty/whitespace-only degrades to a plain recency-ordered read
- * (still scope-filtered) rather than a `to_tsquery` call on empty input,
+ * (still filtered both ways) rather than a `to_tsquery` call on empty input,
  * which would throw.
  */
 export async function recallRelevantMemories(
   db: Db,
   asker: RecallAsker,
+  turn: TurnScope,
   queryText: string,
-): Promise<readonly MemoryRow[]> {
-  // Branched in TypeScript rather than templating the JS booleans into the
-  // SQL itself — `asker.isOrganiser`/`hasRapportCapability` are already
-  // known at call time, so there is no reason to make Postgres re-evaluate
-  // them per row, and it keeps every clause here a plain, easily-audited
-  // drizzle condition instead of a hand-built boolean literal.
-  const organisersScope = asker.isOrganiser
-    ? eq(memories.scope, "organisers")
-    : and(
-        eq(memories.scope, "organisers"),
-        eq(memories.subjectJid, asker.askerJid),
-      );
-  const privateScope = asker.isOrganiser
-    ? eq(memories.scope, "private")
-    : and(
-        eq(memories.scope, "private"),
-        eq(memories.subjectJid, asker.askerJid),
-      );
-  const visibility = or(
-    eq(memories.scope, "group"),
-    organisersScope,
-    privateScope,
+): Promise<RecallResult> {
+  // Branched in TypeScript rather than templating booleans into the SQL —
+  // every input here is known at call time, so there is no reason to make
+  // Postgres re-evaluate them per row, and it keeps each clause a plain,
+  // auditable drizzle condition instead of a hand-built literal.
+  const groupJids = [...asker.groupJids];
+  const entitlement = or(
+    and(eq(memories.scope, "private"), eq(memories.subjectJid, asker.askerJid)),
+    // An asker in no groups contributes no clause at all. `inArray` with an
+    // empty list is not portable across drivers, and "member of nothing"
+    // must deny rather than degrade into an always-true comparison.
+    groupJids.length > 0
+      ? and(
+          eq(memories.scope, "group"),
+          inArray(memories.scopeGroupJid, groupJids),
+        )
+      : undefined,
+    asker.isOrganiser
+      ? eq(memories.scope, "organisers")
+      : and(
+          eq(memories.scope, "organisers"),
+          eq(memories.subjectJid, asker.askerJid),
+        ),
   );
+
+  // In a group, the only rows that may be spoken are that same group's. Note
+  // this is deliberately independent of `entitlement` above: a member of two
+  // groups is entitled to both, and may still only hear one of them here.
+  const room =
+    turn.kind === "dm"
+      ? undefined
+      : and(
+          eq(memories.scope, "group"),
+          eq(memories.scopeGroupJid, turn.groupJid),
+        );
 
   const rapportGate = asker.hasRapportCapability
     ? undefined
     : or(ne(memories.kind, "rapport"), eq(memories.subjectJid, asker.askerJid));
 
-  const baseWhere = and(
+  const live = and(
     isNull(memories.validTo),
     isNull(memories.forgottenReason),
-    visibility,
     rapportGate,
   );
 
   const trimmed = queryText.trim();
-  if (trimmed.length === 0) {
-    const rows = await db
-      .select()
-      .from(memories)
-      .where(baseWhere)
-      .orderBy(desc(memories.observedAt))
-      .limit(RECALL_LIMIT);
-    return rows.map(toMemoryRow);
-  }
+  const relevance =
+    trimmed.length === 0
+      ? undefined
+      : sql`to_tsvector('english', ${memories.content}) @@ plainto_tsquery('english', ${trimmed})`;
 
-  const rank = sql<number>`ts_rank(to_tsvector('english', ${memories.content}), plainto_tsquery('english', ${trimmed}))`;
-  const rows = await db
-    .select()
+  const visibleWhere = and(live, entitlement, room, relevance);
+
+  const rows =
+    trimmed.length === 0
+      ? await db
+          .select()
+          .from(memories)
+          .where(visibleWhere)
+          .orderBy(desc(memories.observedAt))
+          .limit(RECALL_LIMIT)
+      : await db
+          .select()
+          .from(memories)
+          .where(visibleWhere)
+          .orderBy(
+            desc(
+              sql`ts_rank(to_tsvector('english', ${memories.content}), plainto_tsquery('english', ${trimmed}))`,
+            ),
+            desc(memories.observedAt),
+          )
+          .limit(RECALL_LIMIT);
+
+  return {
+    rows: rows.map(toMemoryRow),
+    roomBlockedCount: await countRoomBlocked(
+      db,
+      turn,
+      live,
+      entitlement,
+      relevance,
+    ),
+  };
+}
+
+/**
+ * Rows the asker is entitled to but which this room forbids — the number
+ * behind `context.ts`'s "N remembered items match but are scoped to your DM"
+ * marker. Skipped entirely for a DM, where nothing is ever room-blocked, so
+ * the common path costs no extra query.
+ */
+async function countRoomBlocked(
+  db: Db,
+  turn: TurnScope,
+  live: ReturnType<typeof and>,
+  entitlement: ReturnType<typeof or>,
+  relevance: ReturnType<typeof sql> | undefined,
+): Promise<number> {
+  if (turn.kind === "dm") return 0;
+
+  // Written as the explicit negation rather than `not(and(...))` so it needs
+  // no non-null assertion, and so the two disjuncts read as what they are:
+  // a row belonging to some *other* group, or a row that is not group-scoped
+  // at all (a private or organisers row the asker is entitled to but which
+  // this room forbids). `IS DISTINCT FROM` rather than `<>` because
+  // `scope_group_jid` is NULL for every non-group row, and NULL <> x is NULL.
+  const blockedByRoom = or(
+    ne(memories.scope, "group"),
+    sql`${memories.scopeGroupJid} IS DISTINCT FROM ${turn.groupJid}`,
+  );
+
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
     .from(memories)
-    .where(
-      and(
-        baseWhere,
-        sql`to_tsvector('english', ${memories.content}) @@ plainto_tsquery('english', ${trimmed})`,
-      ),
-    )
-    .orderBy(desc(rank), desc(memories.observedAt))
-    .limit(RECALL_LIMIT);
-  return rows.map(toMemoryRow);
+    .where(and(live, entitlement, blockedByRoom, relevance));
+  return row?.count ?? 0;
 }
 
 /**

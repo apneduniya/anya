@@ -16,6 +16,8 @@ import {
   MEMORY_TOOL_NAMES,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
+import { loadGroupMemberships } from "../identity/index.js";
+import { deriveTurnScope } from "../scope/index.js";
 import { assembleContext, buildTurnPrompt } from "./context.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
@@ -66,7 +68,10 @@ export interface RunTurnDeps {
    * sends through — narrowed the same way `agent/handle-message.ts`'s own
    * transport field is. `null` disables that one tool for this turn
    * (`search_chat_history` still works) rather than failing the turn. */
-  readonly whatsapp: Pick<WhatsAppTransport, "sendAttachment" | "capabilities"> | null;
+  readonly whatsapp: Pick<
+    WhatsAppTransport,
+    "sendAttachment" | "capabilities"
+  > | null;
   readonly attachmentStore: AttachmentStore | null;
 }
 
@@ -163,6 +168,19 @@ export async function runTurn(
     );
   }
 
+  // Derived here, not passed in from the transport: the scope of a turn is a
+  // property of the chat it arrived in (`scope/derive.ts`), and memberships
+  // are read fresh every turn rather than cached, so leaving a group takes
+  // effect on the next message rather than whenever a cache expires
+  // (plan 0001, S6). `configuredGroupJids` is only used to mark discovery
+  // mode — an unconfigured group still gets its own distinct scope.
+  const turnScope = deriveTurnScope({
+    chatId: input.chatId,
+    isGroup: input.isGroup,
+    configuredGroupJids: input.group ? new Set([input.group.jid]) : new Set(),
+  });
+  const groupJids = await loadGroupMemberships(deps.db, input.senderJid);
+
   const { mcpServers, allowedTools } = resolveSessionTools(
     input.capabilities,
     deps.notion,
@@ -199,20 +217,17 @@ export async function runTurn(
   // Same fresh-per-turn reasoning as the memory server, for the same
   // safety-critical reason: `archive/repository.ts`'s DM visibility
   // depends on the real asker's identity, closed over here rather than
-  // ever accepted as a tool input. `isOrganiser` reuses the exact rule
-  // `context.ts` already uses for memory recall (`event_admin`, org-wide)
-  // — memory.md, "Who counts as the organiser role, concretely" — rather
-  // than inventing a second notion of "organiser" for this new server.
+  // ever accepted as a tool input. The turn's scope is closed over for the
+  // same reason: neither "who is asking" nor "which room is this" may be
+  // something a tool argument can assert.
   // Same try/catch posture as the memory server above, for the same reason.
   let archiveServer: ArchiveToolServerHandle | null = null;
   if (input.capabilities.has("ask_chat_history")) {
     try {
       archiveServer = await startArchiveToolServer({
         db: deps.db,
-        asker: {
-          askerJid: input.senderJid,
-          isOrganiser: input.capabilities.has("event_admin"),
-        },
+        asker: { askerJid: input.senderJid, groupJids },
+        turn: turnScope,
         currentChatId: input.chatId,
         whatsapp: deps.whatsapp,
         attachmentStore: deps.attachmentStore,
@@ -228,19 +243,33 @@ export async function runTurn(
   const fullMcpServers = {
     ...mcpServers,
     ...(memoryServer
-      ? { [MEMORY_MCP_SERVER_NAME]: { type: "http" as const, url: memoryServer.url } }
+      ? {
+          [MEMORY_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: memoryServer.url,
+          },
+        }
       : {}),
     ...(archiveServer
-      ? { [ARCHIVE_MCP_SERVER_NAME]: { type: "http" as const, url: archiveServer.url } }
+      ? {
+          [ARCHIVE_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: archiveServer.url,
+          },
+        }
       : {}),
   };
   const fullAllowedTools = [
     ...allowedTools,
     ...(memoryServer
-      ? MEMORY_TOOL_NAMES.map((name) => qualifyMcpTool(MEMORY_MCP_SERVER_NAME, name))
+      ? MEMORY_TOOL_NAMES.map((name) =>
+          qualifyMcpTool(MEMORY_MCP_SERVER_NAME, name),
+        )
       : []),
     ...(archiveServer
-      ? ARCHIVE_TOOL_NAMES.map((name) => qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name))
+      ? ARCHIVE_TOOL_NAMES.map((name) =>
+          qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name),
+        )
       : []),
   ];
 
@@ -256,6 +285,8 @@ export async function runTurn(
     input.group,
     input.capabilities,
     input.text ?? "",
+    turnScope,
+    groupJids,
   );
   const prompt = buildTurnPrompt(context, input.text ?? "");
   const sendInput = await buildSendInput(prompt, input.image);

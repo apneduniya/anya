@@ -18,6 +18,7 @@ import {
   searchArchive,
   type ArchiveAsker,
 } from "../../archive/repository.js";
+import type { TurnScope } from "../../scope/index.js";
 import type { ArchiveSearchResult } from "../../archive/types.js";
 import type { AttachmentStore } from "../../attachments/types.js";
 import type { Db } from "../../db/index.js";
@@ -52,6 +53,10 @@ function formatResult(r: ArchiveSearchResult): string {
 export interface ArchiveToolServerDeps {
   readonly db: Db;
   readonly asker: ArchiveAsker;
+  /** Where this turn is running. Closed over for exactly the same reason as
+   * `asker`: the room half of visibility must not be something a tool call
+   * can name, or a model could ask "as if" it were in another group. */
+  readonly turn: TurnScope;
   /** Where `send_attachment` actually posts — the chat this turn is
    * happening in, which may be a different chat than the one the
    * attachment was originally captured in (e.g. found via a DM search,
@@ -61,7 +66,10 @@ export interface ArchiveToolServerDeps {
    * posture as `agent/handle-message.ts`'s own `Pick<WhatsAppTransport, ...>`
    * field. `null` disables `send_attachment` entirely (see that tool's
    * handler) rather than this server failing to construct. */
-  readonly whatsapp: Pick<WhatsAppTransport, "sendAttachment" | "capabilities"> | null;
+  readonly whatsapp: Pick<
+    WhatsAppTransport,
+    "sendAttachment" | "capabilities"
+  > | null;
   /** `null` when R2 isn't configured — same posture as everywhere else this
    * codebase already treats "not configured" as "feature absent," not an
    * error. */
@@ -71,8 +79,11 @@ export interface ArchiveToolServerDeps {
 export async function startArchiveToolServer(
   deps: ArchiveToolServerDeps,
 ): Promise<ArchiveToolServerHandle> {
-  const { db, asker, currentChatId, whatsapp, attachmentStore } = deps;
-  const mcp = new McpServer({ name: ARCHIVE_MCP_SERVER_NAME, version: "1.0.0" });
+  const { db, asker, turn, currentChatId, whatsapp, attachmentStore } = deps;
+  const mcp = new McpServer({
+    name: ARCHIVE_MCP_SERVER_NAME,
+    version: "1.0.0",
+  });
 
   mcp.registerTool(
     "search_chat_history" satisfies (typeof ARCHIVE_TOOL_NAMES)[number],
@@ -87,11 +98,13 @@ export async function startArchiveToolServer(
         query: z
           .string()
           .min(1)
-          .describe("What to search for — a few keywords, e.g. \"event poster\" or \"venue\"."),
+          .describe(
+            'What to search for — a few keywords, e.g. "event poster" or "venue".',
+          ),
       },
     },
     async ({ query }) => {
-      const results = await searchArchive(db, asker, query);
+      const results = await searchArchive(db, asker, turn, query);
       if (results.length === 0) {
         return {
           content: [
@@ -102,7 +115,9 @@ export async function startArchiveToolServer(
           ],
         };
       }
-      return { content: [{ type: "text", text: results.map(formatResult).join("\n") }] };
+      return {
+        content: [{ type: "text", text: results.map(formatResult).join("\n") }],
+      };
     },
   );
 
@@ -112,28 +127,36 @@ export async function startArchiveToolServer(
       description:
         "Sends a previously-shared attachment back into THIS conversation — e.g. after " +
         "search_chat_history found a poster or document someone shared before. Takes the exact " +
-        "message id shown by search_chat_history (the \"[message:...]\" reference next to an " +
+        'message id shown by search_chat_history (the "[message:...]" reference next to an ' +
         "attachment line) — never guess one. Re-checks that the asker is actually entitled to see " +
         "that message before sending anything, independently of search.",
       inputSchema: {
         messageId: z
           .string()
           .min(1)
-          .describe("The exact id from a search_chat_history result's [message:...] reference."),
+          .describe(
+            "The exact id from a search_chat_history result's [message:...] reference.",
+          ),
       },
     },
     async ({ messageId }) => {
       if (whatsapp === null || !whatsapp.capabilities.attachments) {
         return {
           content: [
-            { type: "text", text: "Sending attachments isn't available right now." },
+            {
+              type: "text",
+              text: "Sending attachments isn't available right now.",
+            },
           ],
         };
       }
       if (attachmentStore === null) {
         return {
           content: [
-            { type: "text", text: "Attachment storage isn't configured, so nothing can be sent." },
+            {
+              type: "text",
+              text: "Attachment storage isn't configured, so nothing can be sent.",
+            },
           ],
         };
       }
@@ -143,7 +166,12 @@ export async function startArchiveToolServer(
       // actually saw. See `getVisibleAttachmentForMessage`'s own doc
       // comment for why this can't be skipped as "already proven by
       // search."
-      const attachment = await getVisibleAttachmentForMessage(db, asker, messageId);
+      const attachment = await getVisibleAttachmentForMessage(
+        db,
+        asker,
+        turn,
+        messageId,
+      );
       if (attachment === null) {
         return {
           content: [

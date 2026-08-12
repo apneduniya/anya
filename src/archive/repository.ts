@@ -15,10 +15,11 @@
  * know who a DM belongs to; `chatId` already says so whenever `isGroup`
  * is false.
  */
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { attachments, contacts, messages } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
+import type { TurnScope } from "../scope/index.js";
 import type { ArchiveAttachment, ArchiveSearchResult } from "./types.js";
 
 /** Capped, same reasoning as memory.md's own recall cap — an unbounded
@@ -28,9 +29,52 @@ export const SEARCH_LIMIT = 10;
 
 export interface ArchiveAsker {
   readonly askerJid: Jid;
-  /** Resolved from `event_admin` (org-wide) by the caller — see
-   * memory.md, "Who counts as the organiser role, concretely". */
-  readonly isOrganiser: boolean;
+  /**
+   * Every group the asker is *currently* in (`identity/sync.ts`'s
+   * `loadGroupMemberships`). Empty means no group message is visible.
+   *
+   * Replaces the `isOrganiser` field this interface used to carry. That flag
+   * resolved to `visibility = undefined` — an entirely unfiltered read over
+   * every message ever recorded, including every private DM, verbatim. It was
+   * the largest privacy surface in the system and was recorded in no ADR;
+   * removed by decision on 2026-08-12 (plan 0001 §6 Q1, "personal DMs are
+   * readable by nobody but their participants, no role exception").
+   */
+  readonly groupJids: ReadonlySet<Jid>;
+}
+
+/**
+ * The two-question visibility rule, shared by search and by the retrieval
+ * re-check so they cannot drift — the SQL form of `scope/visible.ts`.
+ *
+ * **Entitlement**: a group message needs current membership of *that* group;
+ * a DM needs the asker to be its participant (a DM's `chatId` IS the peer's
+ * JID, so no extra column is needed to know whose it is).
+ *
+ * **Room**: inside a group, only that same group's messages may surface. A DM
+ * is the narrowest room, so anything entitled may be repeated there — which
+ * is what lets someone ask in their own DM for a poster posted to a group
+ * they belong to (plan 0001, S10).
+ */
+function visibilityFor(asker: ArchiveAsker, turn: TurnScope) {
+  const groupJids = [...asker.groupJids];
+
+  const entitlement = or(
+    // No groups contributes no clause at all: `inArray` with an empty list is
+    // not portable, and "member of nothing" must deny rather than degrade
+    // into an always-true comparison.
+    groupJids.length > 0
+      ? and(eq(messages.isGroup, true), inArray(messages.chatId, groupJids))
+      : undefined,
+    and(eq(messages.isGroup, false), eq(messages.chatId, asker.askerJid)),
+  );
+
+  const room =
+    turn.kind === "dm"
+      ? undefined
+      : and(eq(messages.isGroup, true), eq(messages.chatId, turn.groupJid));
+
+  return and(entitlement, room);
 }
 
 interface SearchRow {
@@ -90,13 +134,10 @@ function toResult(row: SearchRow): ArchiveSearchResult {
 export async function searchArchive(
   db: Db,
   asker: ArchiveAsker,
+  turn: TurnScope,
   queryText: string,
 ): Promise<readonly ArchiveSearchResult[]> {
-  const visibility = asker.isOrganiser
-    ? undefined
-    : or(eq(messages.isGroup, true), eq(messages.chatId, asker.askerJid));
-
-  const baseWhere = and(visibility);
+  const baseWhere = visibilityFor(asker, turn);
 
   const selection = {
     messageId: messages.id,
@@ -170,11 +211,10 @@ export async function searchArchive(
 export async function getVisibleAttachmentForMessage(
   db: Db,
   asker: ArchiveAsker,
+  turn: TurnScope,
   messageId: string,
 ): Promise<ArchiveAttachment | null> {
-  const visibility = asker.isOrganiser
-    ? undefined
-    : or(eq(messages.isGroup, true), eq(messages.chatId, asker.askerJid));
+  const visibility = visibilityFor(asker, turn);
 
   const row = await db
     .select({

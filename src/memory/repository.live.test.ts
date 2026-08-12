@@ -14,6 +14,7 @@ import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
 import { contacts, memories, messages } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
+import type { TurnScope } from "../scope/index.js";
 import type { Jid } from "../transport/types.js";
 import {
   forgetMemory,
@@ -37,6 +38,13 @@ const rahul = toJid("919876500092@s.whatsapp.net");
 const member = toJid("919876500093@s.whatsapp.net");
 const chatId = "120363000000000091@g.us";
 let sourceMessageId: string;
+
+/** Recall in the asker's own DM — the narrowest room, so `roomAllows` admits
+ * everything and each assertion below is purely about entitlement. The
+ * room half is covered separately at the end of this file. */
+function dmTurnFor(peerJid: Jid): TurnScope {
+  return { kind: "dm", peerJid };
+}
 
 async function makeCandidate(overrides: {
   subjectJid: Jid;
@@ -186,10 +194,16 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
     );
     const rows = await recallRelevantMemories(
       handle.db,
-      { askerJid: rahul, isOrganiser: false, hasRapportCapability: false },
+      {
+        askerJid: rahul,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(rahul),
       "venue",
     );
-    expect(idsOf(rows).has(row.id)).toBe(true);
+    expect(idsOf(rows.rows).has(row.id)).toBe(true);
   });
 
   it("hides an organisers-scope memory from a non-organiser who isn't the subject", async () => {
@@ -204,10 +218,16 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
     );
     const rows = await recallRelevantMemories(
       handle.db,
-      { askerJid: rahul, isOrganiser: false, hasRapportCapability: false },
+      {
+        askerJid: rahul,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(rahul),
       "budgets",
     );
-    expect(idsOf(rows).has(row.id)).toBe(false);
+    expect(idsOf(rows.rows).has(row.id)).toBe(false);
   });
 
   it("shows an organisers-scope memory to an asker who holds the organiser role", async () => {
@@ -222,13 +242,22 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
     );
     const rows = await recallRelevantMemories(
       handle.db,
-      { askerJid: rahul, isOrganiser: true, hasRapportCapability: false },
+      {
+        askerJid: rahul,
+        isOrganiser: true,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(rahul),
       "scheduling",
     );
-    expect(idsOf(rows).has(row.id)).toBe(true);
+    expect(idsOf(rows.rows).has(row.id)).toBe(true);
   });
 
-  it("hides a private-scope memory from anyone but the subject or an organiser", async () => {
+  // Retitled and extended 2026-08-12 (plan 0001 §6 Q1): the organiser
+  // carve-out this name implied never matched `memory.md`'s own scope table
+  // ("private: the subject, and Anya"), and the code that granted it is gone.
+  it("hides a private-scope memory from everyone but the subject, organiser included", async () => {
     const row = await insertMemory(
       handle.db,
       await makeCandidate({
@@ -240,17 +269,112 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
     );
     const asOther = await recallRelevantMemories(
       handle.db,
-      { askerJid: rahul, isOrganiser: false, hasRapportCapability: false },
+      {
+        askerJid: rahul,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(rahul),
       "allergies",
     );
-    expect(idsOf(asOther).has(row.id)).toBe(false);
+    expect(idsOf(asOther.rows).has(row.id)).toBe(false);
 
     const asSelf = await recallRelevantMemories(
       handle.db,
-      { askerJid: priya, isOrganiser: false, hasRapportCapability: false },
+      {
+        askerJid: priya,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(priya),
       "allergies",
     );
-    expect(idsOf(asSelf).has(row.id)).toBe(true);
+    expect(idsOf(asSelf.rows).has(row.id)).toBe(true);
+
+    const asOrganiser = await recallRelevantMemories(
+      handle.db,
+      {
+        askerJid: rahul,
+        isOrganiser: true,
+        hasRapportCapability: true,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(rahul),
+      "allergies",
+    );
+    expect(idsOf(asOrganiser.rows).has(row.id)).toBe(false);
+  });
+
+  it("keeps a group memory out of a different group's room", async () => {
+    const marker = randomUUID();
+    const row = await insertMemory(
+      handle.db,
+      await makeCandidate({
+        subjectJid: priya,
+        scope: "group",
+        scopeGroupJid: toJid(chatId),
+        content: `venue detail ${marker}`,
+      }),
+    );
+    const otherGroup = toJid("120363000000000199@g.us");
+
+    // Entitled (a member of both groups) but standing in the wrong room.
+    const elsewhere = await recallRelevantMemories(
+      handle.db,
+      {
+        askerJid: priya,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId), otherGroup]),
+      },
+      { kind: "group", groupJid: otherGroup, configured: true },
+      marker,
+    );
+    expect(idsOf(elsewhere.rows).has(row.id)).toBe(false);
+    expect(elsewhere.roomBlockedCount).toBe(0);
+
+    // And in its own room it surfaces normally.
+    const here = await recallRelevantMemories(
+      handle.db,
+      {
+        askerJid: priya,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId), otherGroup]),
+      },
+      { kind: "group", groupJid: toJid(chatId), configured: true },
+      marker,
+    );
+    expect(idsOf(here.rows).has(row.id)).toBe(true);
+  });
+
+  it("counts, but never returns, a private memory while its owner is in a group", async () => {
+    const marker = randomUUID();
+    await insertMemory(
+      handle.db,
+      await makeCandidate({
+        subjectJid: priya,
+        scope: "private",
+        scopeGroupJid: null,
+        content: `dietary note ${marker}`,
+      }),
+    );
+
+    const inGroup = await recallRelevantMemories(
+      handle.db,
+      {
+        askerJid: priya,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      { kind: "group", groupJid: toJid(chatId), configured: true },
+      marker,
+    );
+    expect(inGroup.rows).toHaveLength(0);
+    expect(inGroup.roomBlockedCount).toBeGreaterThan(0);
   });
 
   it("never surfaces an internal-scope memory to anyone via recall", async () => {
@@ -265,10 +389,16 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
     );
     const asSubject = await recallRelevantMemories(
       handle.db,
-      { askerJid: priya, isOrganiser: true, hasRapportCapability: true },
+      {
+        askerJid: priya,
+        isOrganiser: true,
+        hasRapportCapability: true,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(priya),
       "message volume",
     );
-    expect(idsOf(asSubject).has(row.id)).toBe(false);
+    expect(idsOf(asSubject.rows).has(row.id)).toBe(false);
   });
 
   it("hides a rapport-kind memory from an asker without the capability, unless they are the subject", async () => {
@@ -284,24 +414,42 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
     );
     const asOther = await recallRelevantMemories(
       handle.db,
-      { askerJid: member, isOrganiser: false, hasRapportCapability: false },
+      {
+        askerJid: member,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(member),
       "communication style",
     );
-    expect(idsOf(asOther).has(row.id)).toBe(false);
+    expect(idsOf(asOther.rows).has(row.id)).toBe(false);
 
     const asCapable = await recallRelevantMemories(
       handle.db,
-      { askerJid: member, isOrganiser: false, hasRapportCapability: true },
+      {
+        askerJid: member,
+        isOrganiser: false,
+        hasRapportCapability: true,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(member),
       "communication style",
     );
-    expect(idsOf(asCapable).has(row.id)).toBe(true);
+    expect(idsOf(asCapable.rows).has(row.id)).toBe(true);
 
     const asSelf = await recallRelevantMemories(
       handle.db,
-      { askerJid: priya, isOrganiser: false, hasRapportCapability: false },
+      {
+        askerJid: priya,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(priya),
       "communication style",
     );
-    expect(idsOf(asSelf).has(row.id)).toBe(true);
+    expect(idsOf(asSelf.rows).has(row.id)).toBe(true);
   });
 
   it("ranks a content-matching row via full-text search", async () => {
@@ -317,10 +465,16 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
     );
     const rows = await recallRelevantMemories(
       handle.db,
-      { askerJid: rahul, isOrganiser: false, hasRapportCapability: false },
+      {
+        askerJid: rahul,
+        isOrganiser: false,
+        hasRapportCapability: false,
+        groupJids: new Set([toJid(chatId)]),
+      },
+      dmTurnFor(rahul),
       `distinctivekeyword${marker}`,
     );
-    expect(idsOf(rows).has(row.id)).toBe(true);
+    expect(idsOf(rows.rows).has(row.id)).toBe(true);
   });
 });
 

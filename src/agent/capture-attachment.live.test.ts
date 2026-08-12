@@ -92,7 +92,9 @@ afterAll(async () => {
     .from(messages)
     .where(eq(messages.chatId, chatId));
   for (const row of rows) {
-    await handle.db.delete(attachments).where(eq(attachments.messageId, row.id));
+    await handle.db
+      .delete(attachments)
+      .where(eq(attachments.messageId, row.id));
   }
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
   await handle.db.delete(contacts).where(eq(contacts.jid, senderJid));
@@ -113,7 +115,11 @@ describe("captureAttachment (live)", () => {
       },
     });
 
-    await captureAttachment({ db: handle.db, log, attachmentStore: store }, message, messageId);
+    await captureAttachment(
+      { db: handle.db, log, attachmentStore: store },
+      message,
+      messageId,
+    );
 
     const recorded = await getAttachmentForMessage(handle.db, messageId);
     expect(recorded).not.toBeNull();
@@ -132,7 +138,11 @@ describe("captureAttachment (live)", () => {
     const messageId = await makeMessageRow();
     const message = fakeMessage({ attachment: null });
 
-    await captureAttachment({ db: handle.db, log, attachmentStore: store }, message, messageId);
+    await captureAttachment(
+      { db: handle.db, log, attachmentStore: store },
+      message,
+      messageId,
+    );
 
     expect(await getAttachmentForMessage(handle.db, messageId)).toBeNull();
   });
@@ -151,7 +161,11 @@ describe("captureAttachment (live)", () => {
       },
     });
 
-    await captureAttachment({ db: handle.db, log, attachmentStore: null }, message, messageId);
+    await captureAttachment(
+      { db: handle.db, log, attachmentStore: null },
+      message,
+      messageId,
+    );
 
     expect(await getAttachmentForMessage(handle.db, messageId)).toBeNull();
   });
@@ -171,7 +185,11 @@ describe("captureAttachment (live)", () => {
       },
     });
 
-    await captureAttachment({ db: handle.db, log, attachmentStore: store }, message, null);
+    await captureAttachment(
+      { db: handle.db, log, attachmentStore: store },
+      message,
+      null,
+    );
 
     expect(called).toBe(false);
   });
@@ -191,7 +209,11 @@ describe("captureAttachment (live)", () => {
     });
 
     await expect(
-      captureAttachment({ db: handle.db, log, attachmentStore: store }, message, messageId),
+      captureAttachment(
+        { db: handle.db, log, attachmentStore: store },
+        message,
+        messageId,
+      ),
     ).resolves.toBeUndefined();
     expect(await getAttachmentForMessage(handle.db, messageId)).toBeNull();
   });

@@ -1,3 +1,4 @@
+import type { TurnScope } from "../scope/index.js";
 /**
  * Proves the archive's safety-critical property against a real Postgres:
  * a DM message is visible only to its own participant or an asker who
@@ -22,6 +23,13 @@ let handle: DbHandle;
 
 const priya = toJid("919876500101@s.whatsapp.net");
 const rahul = toJid("919876500102@s.whatsapp.net");
+/** Search from the asker's own DM — the narrowest room, so every assertion
+ * below is about entitlement rather than the room half. */
+const dmTurn: TurnScope = {
+  kind: "dm",
+  peerJid: toJid("919876500999@s.whatsapp.net"),
+};
+
 const groupChatId = "120363000000000101@g.us";
 const priyaDmChatId = priya; // WhatsApp: a DM's chatId IS the peer's own jid
 
@@ -61,9 +69,13 @@ afterAll(async () => {
     .from(messages)
     .where(inArray(messages.senderJid, [priya, rahul]));
   for (const row of rows) {
-    await handle.db.delete(attachments).where(eq(attachments.messageId, row.id));
+    await handle.db
+      .delete(attachments)
+      .where(eq(attachments.messageId, row.id));
   }
-  await handle.db.delete(messages).where(inArray(messages.senderJid, [priya, rahul]));
+  await handle.db
+    .delete(messages)
+    .where(inArray(messages.senderJid, [priya, rahul]));
   await handle.db.delete(contacts).where(eq(contacts.jid, priya));
   await handle.db.delete(contacts).where(eq(contacts.jid, rahul));
   await handle.close();
@@ -81,7 +93,8 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: rahul, isOrganiser: false },
+      { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+      dmTurn,
       marker,
     );
     expect(results.some((r) => r.body.includes(marker))).toBe(true);
@@ -98,7 +111,8 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: rahul, isOrganiser: false },
+      { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+      dmTurn,
       marker,
     );
     expect(results.some((r) => r.body.includes(marker))).toBe(false);
@@ -115,27 +129,60 @@ describe("searchArchive — group vs DM visibility (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, isOrganiser: false },
+      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      dmTurn,
       marker,
     );
     expect(results.some((r) => r.body.includes(marker))).toBe(true);
   });
 
-  it("shows a DM message to an asker who counts as the organiser role", async () => {
+  // Inverted 2026-08-12 (plan 0001 §6 Q1). This asserted the opposite: that
+  // holding the organiser role made every private DM in the archive
+  // searchable, verbatim. That bypass was the largest privacy surface in the
+  // system, appeared in no ADR, and is now gone — there is no role, Creator
+  // included, that reads a conversation it was not part of.
+  it("hides a DM message from everyone but its own participant, including an organiser", async () => {
     const marker = randomUUID();
     await insertMessage({
       chatId: priyaDmChatId,
       isGroup: false,
       senderJid: priya,
-      body: `dm visible to organisers ${marker}`,
+      body: `private dm ${marker}`,
     });
 
-    const results = await searchArchive(
+    const asOrganiser = await searchArchive(
       handle.db,
-      { askerJid: rahul, isOrganiser: true },
+      { askerJid: rahul, groupJids: new Set([toJid(groupChatId)]) },
+      dmTurn,
       marker,
     );
-    expect(results.some((r) => r.body.includes(marker))).toBe(true);
+    expect(asOrganiser.some((r) => r.body.includes(marker))).toBe(false);
+
+    const asParticipant = await searchArchive(
+      handle.db,
+      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      { kind: "dm", peerJid: priya },
+      marker,
+    );
+    expect(asParticipant.some((r) => r.body.includes(marker))).toBe(true);
+  });
+
+  it("hides a group message from someone who is not in that group", async () => {
+    const marker = randomUUID();
+    await insertMessage({
+      chatId: groupChatId,
+      isGroup: true,
+      senderJid: priya,
+      body: `group only ${marker}`,
+    });
+
+    const outsider = await searchArchive(
+      handle.db,
+      { askerJid: rahul, groupJids: new Set() },
+      dmTurn,
+      marker,
+    );
+    expect(outsider.some((r) => r.body.includes(marker))).toBe(false);
   });
 });
 
@@ -151,7 +198,8 @@ describe("searchArchive — full-text matching (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, isOrganiser: false },
+      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      dmTurn,
       `distinctivekeyword${marker}`,
     );
     expect(results.length).toBeGreaterThan(0);
@@ -179,18 +227,22 @@ describe("searchArchive — full-text matching (live)", () => {
 
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, isOrganiser: false },
+      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      dmTurn,
       `eventposter${marker}`,
     );
-    expect(results.some((r) => r.attachment?.fileName === `eventposter${marker}.pdf`)).toBe(
-      true,
-    );
+    expect(
+      results.some(
+        (r) => r.attachment?.fileName === `eventposter${marker}.pdf`,
+      ),
+    ).toBe(true);
   });
 
   it("degrades to a plain recency read on blank query text, rather than throwing", async () => {
     const results = await searchArchive(
       handle.db,
-      { askerJid: priya, isOrganiser: false },
+      { askerJid: priya, groupJids: new Set([toJid(groupChatId)]) },
+      dmTurn,
       "   ",
     );
     expect(Array.isArray(results)).toBe(true);

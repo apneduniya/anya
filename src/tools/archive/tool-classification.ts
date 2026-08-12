@@ -9,6 +9,8 @@
  */
 export type ArchiveToolClassification = "read" | "write";
 
-export function classifyArchiveTool(_toolName: string): ArchiveToolClassification {
+export function classifyArchiveTool(
+  _toolName: string,
+): ArchiveToolClassification {
   return "read";
 }
