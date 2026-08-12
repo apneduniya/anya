@@ -225,6 +225,11 @@ const schema = z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
     cheap: defaulted("claude-haiku-4-5-20251001"),
+    /** ADR 0014 — embeddings only, never inference. Empty is a supported
+     * state: recall degrades to full-text plus trigram, which is exactly the
+     * pre-embedding behaviour, so this is a relevance setting rather than a
+     * required credential. */
+    openaiApiKey: z.string().default(""),
   }),
 
   /**
@@ -323,6 +328,7 @@ function read(env: NodeJS.ProcessEnv) {
       anthropicApiKey: env.ANTHROPIC_API_KEY,
       main: env.ANYA_MODEL_MAIN,
       cheap: env.ANYA_MODEL_CHEAP,
+      openaiApiKey: env.OPENAI_API_KEY,
     },
     directorySync: {
       spreadsheetId: env.DIRECTORY_SHEET_ID,
