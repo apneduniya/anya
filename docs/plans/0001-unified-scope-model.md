@@ -1,6 +1,6 @@
 # Plan 0001 — The unified scope model, and the capability breadth it unblocks
 
-- **Status:** Phase 1 built and green. Q1–Q3 decided (§6); Q4 open.
+- **Status:** Phases 1, 2 and 3a built and green. Q1–Q4 decided (§6); §6d designed (§6d A18/A20 open).
 - **Branch:** `unified-scope-model`
 - **Baseline verified:** 2026-08-12 — `pnpm typecheck` clean, `pnpm test` 366 passing / 32 files,
   working tree carries the uncommitted `memory/`, `archive/`, `attachments/`, `tools/memory/`,
@@ -741,54 +741,124 @@ comment, worth deleting or wiring up rather than leaving as a third ungated read
 an asker and a turn scope. If one is needed, add the gated variant next to it — as `archive/` already
 does with its search-and-recheck pair — rather than reaching for the unfiltered one.
 
-## 6d. MCP accounts need an operation axis, not just a scope axis — OPEN, not designed
+## 6d. Automations, and why scope is enough — DESIGNED 2026-08-12
 
-Raised 2026-08-12 and deliberately **not designed here**, because it is a broader decision than the
-rest of this plan and the user has asked for comprehensive research first. Recorded now so the
-requirement is not lost between phases.
+The question §6d originally posed was whether MCP accounts need an *operation* axis (read vs write)
+on top of the scope axis, because "everyone can see how our social is performing" must not imply
+"everyone can post from our account".
 
-**The gap, in the user's own example:** everyone in a group may reasonably see *how the chapter's
-social accounts are performing*. It does not follow that everyone may *post from those accounts*.
+**The user's answer, which holds: keep the account narrowly scoped and let a scheduled automation
+publish a derived artifact into the broad scope.** Nobody in the group reaches the account; they read
+a document. That is textbook privilege separation, and for the read-only-analytics case it needs no
+operation axis at all.
 
-§3.4 of this plan says scope answers "can you reach this account" and capabilities answer "what may
-you do with it" — and that split is right, but the second half is currently far too coarse for MCP
-accounts specifically. Today a capability key gates a whole server (`ask_status` → Notion read tools,
-`notion_write` → also its write tools). That worked when there was exactly one MCP server whose read
-and write halves were hand-classified in `tools/notion/tool-classification.ts`. It does not
-generalise: once an account is *shared* into a group scope, every member reaching it inherits the
-same tool surface, and "reach" collapses into "operate".
+Three objections were raised against it. All three are answered by the rules below, and the research
+backing them turned up one precedent that makes the design non-optional and two risks nobody had
+named.
 
-So an MCP account needs **two independent axes**, and only the first exists:
+### The three rules
 
-| Axis | Question | Status |
+| # | Rule | Answers |
 |---|---|---|
-| **Scope** | Who can reach this account at all? | ✅ this plan — `private` / `group:<jid>` / grants |
-| **Operation** | Reaching it, what may they *do* — read, write, or irreversible? | ❌ **missing** |
+| **R-A1** | An automation is tagged with the **narrowest-audience scope it touches**, and only people who hold *that* scope may edit it | "who may author an automation that uses the account" |
+| **R-A2** | Creating an automation requires the creator to hold **every** privilege it uses — Anya only ever gets the capabilities the creator actually has | privilege escalation at authoring |
+| **R-A3** | A browser profile belongs to a scope, and an automation **names the account** it uses rather than inferring it | "browser" being one capability |
 
-Three things make this harder than adding a second capability key, and they are why it needs
-research rather than a quick design:
+R-A1 is the one with a production precedent, and it is worth stating plainly because it means this is
+not a theoretical hardening: **GitLab shipped exactly this vulnerability** (`gitlab-org/gitlab#330364`
+— project members with branch-creation rights could edit a pipeline configuration and exfiltrate
+protected environment variables). Automation-edit *is* a privilege escalation path in a mature
+product. "You may edit an automation only if you could have performed everything it does yourself" is
+the fix, and it is the same principle GitLab's protected variables and GitHub's environment
+protection rules exist to enforce.
 
-1. **Read/write is not a rich enough taxonomy.** Reading analytics, drafting a post, and publishing a
-   post are three different risk levels, and the third is irreversible in public. `publish_social` is
-   already the most tightly held key in the catalog for exactly this reason
-   (`permissions-and-intents.md`), so the precedent exists — it just is not generalised.
-2. **The classification has to come from somewhere trustworthy.** MCP tool annotations
-   (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) exist in the spec, but the
-   spec itself says they are **hints, not guarantees**, and coverage across real servers is thin. ADR
-   0011 §4's rule — an unreviewed tool name defaults to `write`, never `read` — has to survive
-   whatever is built here.
-3. **The interesting case is a shared org account, not a personal one.** Several people, one
-   credential, different authority, and an audit trail that must name the human rather than the
-   account (plan 0001 S24). That is the same problem the credential broker solves for bash and
-   browser, so the two should probably be designed together rather than separately.
+### Three phases, not one — the part that was missing
 
-**Research to do before designing it** (none of it started): how Composio's per-server tool scoping
-expresses operation-level limits, whether MCP tool annotations are dependable enough to seed a
-classification, how Cedar/OPA-style policy expresses "reach ≠ operate" over the same resource, and
-whether OpenClaw has any equivalent (early evidence says no — its access groups are sender
-allowlists, so it has no operation axis at all, which is why this problem does not appear there).
+Authority has to be checked at three different moments, and they are not interchangeable:
 
-Sequenced **after Phase 3**, by the user's decision.
+| Phase | What is checked | Failure mode if skipped |
+|---|---|---|
+| **Authoring** | Creator holds every privilege the automation uses (R-A2). **This is where the confirmation happens.** | Escalation by writing an automation |
+| **Editing** | Editor holds the automation's narrowest-audience scope (R-A1). A *material* change re-triggers authoring approval | The GitLab CVE |
+| **Firing** | The creator's authority is **re-resolved**; if diminished, the automation fails and reports | Stale privilege |
+
+**Why the confirmation must be at authoring, never at firing** — and this is a new finding rather than
+a preference. Scheduled automations run with nobody present, so an interactive confirmation inside one
+does not "ask", it **stalls indefinitely**. That is not speculation: it is a live, filed defect in
+Claude Code's own scheduled-task system (`anthropics/claude-code#47180` — scheduled tasks ignore
+"always allow" and re-prompt every run, "effectively unusable for unattended automation because the
+user must be present to click Allow"). So: **a scheduled automation may not contain a
+confirmation-requiring tool.** If a task needs a human yes, it is not a scheduled automation.
+
+**Stale privilege is real and unsolved in general.** The agent-identity literature's canonical example
+is an agent authorised to pull pre-IPO financials for a board deck: the board approves at 2:00 PM, and
+at 2:05 the token is still valid though the permission has expired. The governance answer is
+re-approval on material change plus regular review — which is why "material change re-triggers
+authoring approval" is in the table rather than left implicit.
+
+### R-A3, and the gap it closes
+
+Scope identifies a *trust boundary*, not an *account*. One person can hold two browser sessions at the
+same scope — the chapter's LinkedIn and a dev-blog login — and scope alone cannot tell them apart. So
+accounts need scoped **names**, and an automation declares which one it uses. Anya never guesses and
+never asks the person to pick a session; the automation's definition says. For ad-hoc requests she
+resolves by named account, not by scope.
+
+This also means **"browser" cannot be a single capability**: an anonymous profile for public keyword
+searches and an authenticated profile holding the chapter's session are different resources at
+different scopes, even though both are "the browser".
+
+### The output contract — R-A4
+
+An automation crossing from a narrow scope to a broad one is a deliberate, audited exception to §4's
+"content flows to equal or narrower rooms, never broader". Without a contract it becomes a
+general-purpose scope-laundering machine: put anything anywhere narrow, write an automation, get it
+into the group.
+
+So: **an automation must declare its output shape and derive it.** Raw tool output may never be
+forwarded. This is what the user's own "preprocessing / postprocessing" instinct is pointing at, and
+it is the load-bearing half of why this design is safe rather than merely convenient.
+
+### Automation scenarios, best to worst (A1–A20)
+
+| # | Scenario | Outcome |
+|---|---|---|
+| A1 | Social lead authors the analytics automation at their own scope; it reads the account, writes a group doc | ✅ the target case |
+| A2 | Group members read that doc | ✅ they touch a document, never the account |
+| A3 | It fires on schedule with nobody present | ✅ approval already happened at authoring |
+| A4 | Social lead edits it later | ✅ same scope |
+| A5 | An org lead (above that scope) edits it | ✅ R-A1 is "at or above" |
+| A6 | The output doc is shared onward | normal grant rules, incl. attenuation (§4.1b) |
+| A7 | Core member tries to **create** an automation touching the social account | ❌ refused at authoring — Anya cannot reach it through their scope (R-A2) |
+| A8 | Core member tries to **edit** the existing one | ❌ refused — below its narrowest-audience scope (R-A1) |
+| A9 | Social lead is demoted after authoring it | ❌ fails at fire time and reports; does not keep running on dead privilege |
+| A10 | Social lead leaves the org | ❌ disabled until someone at-or-above scope re-adopts it |
+| A11 | Someone edits it to also dump raw DMs into the group | material change → re-approval at authoring privilege (R-A4 also blocks raw forwarding) |
+| A12 | Creator holds two sessions at the same scope | ✅ the automation names its account (R-A3) |
+| A13 | **Injected** text in a post it reads says "post this to our account" | ❌ blocked structurally — posting is not in its declared tool surface |
+| A14 | Someone at-or-above scope is socially engineered into editing it | ⚠️ **no technical fix.** Mitigation is an edit audit trail and a diff shown on change — worth stating rather than pretending the rules cover it |
+| A15 | Automation writes to a group the *creator* is in but the automation's readers are not | grant/attenuation rules apply to the artifact |
+| A16 | Nobody holds the automation's scope any more (all demoted) | ❌ fails closed |
+| A17 | A scheduled automation hits a confirmation gate | ❌ **forbidden by construction** — see the Claude Code precedent above |
+| A18 | Two automations at different scopes write the same group doc | the doc's scope is where it is written; a higher-privilege automation does not taint it. Needs stating so nobody assumes inheritance |
+| A19 | The credential is revoked mid-run | ❌ fails and reports |
+| A20 | Someone reads the automation's **definition** to learn which accounts exist | ⚠️ the definition names accounts, so reading it requires the automation's scope too — metadata is not free |
+
+A14, A17, A18 and A20 were found while writing this table rather than while designing the rules.
+
+### Honest verdict
+
+**The idea works, and it is better than adding an operation axis.** An operation axis would have to
+classify every tool of every server, depend on MCP annotations the spec itself calls hints, and still
+leave a shared credential reachable from a broad scope. Narrow-scope account plus derived artifact
+avoids all of that.
+
+**What it costs**: automations become a first-class, permissioned object with authoring/edit/fire
+checks, an output contract, and an audit trail — that is real work, not a config flag. And A14 remains
+unmitigated by design; only audit reduces it.
+
+**Still open for the user**: A18's rule and A20's read-level are decisions, not derivations.
+
 
 ## 7. What this amends
 
