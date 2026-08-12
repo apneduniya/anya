@@ -40,7 +40,9 @@ export interface MemoryToolServerHandle {
   close(): Promise<void>;
 }
 
-function formatOwnRecord(rows: Awaited<ReturnType<typeof getOwnRecord>>): string {
+function formatOwnRecord(
+  rows: Awaited<ReturnType<typeof getOwnRecord>>,
+): string {
   if (rows.length === 0) {
     return "Nothing is currently remembered about you.";
   }
@@ -85,11 +87,19 @@ export async function startMemoryToolServer(
           .describe("The exact memory id, as shown by whatdoyouknow."),
         reason: z
           .string()
-          .describe("A short note on why this is being forgotten, kept for the audit trail."),
+          .describe(
+            "A short note on why this is being forgotten, kept for the audit trail.",
+          ),
       },
     },
     async ({ memoryId, reason }) => {
-      const result = await forgetMemory(db, callerJid, memoryId, reason, new Date());
+      const result = await forgetMemory(
+        db,
+        callerJid,
+        memoryId,
+        reason,
+        new Date(),
+      );
       const text =
         result === "forgotten"
           ? "Done — that's been forgotten."

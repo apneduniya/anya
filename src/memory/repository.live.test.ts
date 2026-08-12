@@ -41,6 +41,7 @@ let sourceMessageId: string;
 async function makeCandidate(overrides: {
   subjectJid: Jid;
   scope?: "private" | "organisers" | "group" | "internal";
+  scopeGroupJid?: Jid | null;
   kind?:
     | "preference"
     | "skill"
@@ -51,9 +52,15 @@ async function makeCandidate(overrides: {
   content: string;
   authoredByJid?: Jid;
 }) {
+  const scope = overrides.scope ?? "group";
   return {
     subjectJid: overrides.subjectJid,
-    scope: overrides.scope ?? "group",
+    scope,
+    // Mirrors the database CHECK constraint so a fixture cannot express the
+    // impossible state the schema rejects: a group row always carries a JID,
+    // every other scope never does.
+    scopeGroupJid:
+      overrides.scopeGroupJid ?? (scope === "group" ? toJid(chatId) : null),
     kind: overrides.kind ?? "fact",
     content: overrides.content,
     sourceMessageId,
@@ -142,12 +149,18 @@ describe("insertMemory + supersession (live)", () => {
   it("refuses to supersede an id that wasn't in the allowed set", async () => {
     const real = await insertMemory(
       handle.db,
-      await makeCandidate({ subjectJid: priya, content: `real row ${randomUUID()}` }),
+      await makeCandidate({
+        subjectJid: priya,
+        content: `real row ${randomUUID()}`,
+      }),
     );
     await expect(
       insertMemory(
         handle.db,
-        await makeCandidate({ subjectJid: priya, content: `attempted supersede ${randomUUID()}` }),
+        await makeCandidate({
+          subjectJid: priya,
+          content: `attempted supersede ${randomUUID()}`,
+        }),
         { id: real.id, allowedSupersedeIds: new Set(["not-actually-allowed"]) },
       ),
     ).rejects.toThrow(/refusing to supersede/);
@@ -167,6 +180,7 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
       await makeCandidate({
         subjectJid: priya,
         scope: "group",
+        scopeGroupJid: toJid(chatId),
         content: `group fact ${randomUUID()} about the venue`,
       }),
     );
@@ -184,6 +198,7 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
       await makeCandidate({
         subjectJid: priya,
         scope: "organisers",
+        scopeGroupJid: null,
         content: `organiser-only fact ${randomUUID()} about budgets`,
       }),
     );
@@ -201,6 +216,7 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
       await makeCandidate({
         subjectJid: priya,
         scope: "organisers",
+        scopeGroupJid: null,
         content: `organiser-visible fact ${randomUUID()} about scheduling`,
       }),
     );
@@ -218,6 +234,7 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
       await makeCandidate({
         subjectJid: priya,
         scope: "private",
+        scopeGroupJid: null,
         content: `private fact ${randomUUID()} about allergies`,
       }),
     );
@@ -242,6 +259,7 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
       await makeCandidate({
         subjectJid: priya,
         scope: "internal",
+        scopeGroupJid: null,
         content: `internal note ${randomUUID()} about message volume`,
       }),
     );
@@ -259,6 +277,7 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
       await makeCandidate({
         subjectJid: priya,
         scope: "group",
+        scopeGroupJid: toJid(chatId),
         kind: "rapport",
         content: `rapport note ${randomUUID()} about communication style`,
       }),
@@ -292,6 +311,7 @@ describe("recallRelevantMemories — asker-role filtering (live)", () => {
       await makeCandidate({
         subjectJid: priya,
         scope: "group",
+        scopeGroupJid: toJid(chatId),
         content: `distinctivekeyword${marker} appears here`,
       }),
     );
@@ -311,6 +331,7 @@ describe("getOwnRecord excludes internal scope (live)", () => {
       await makeCandidate({
         subjectJid: rahul,
         scope: "internal",
+        scopeGroupJid: null,
         content: `internal ${randomUUID()}`,
       }),
     );
@@ -323,7 +344,10 @@ describe("forgetMemory is subject-scoped (live)", () => {
   it("tombstones the caller's own row", async () => {
     const row = await insertMemory(
       handle.db,
-      await makeCandidate({ subjectJid: member, content: `forget me ${randomUUID()}` }),
+      await makeCandidate({
+        subjectJid: member,
+        content: `forget me ${randomUUID()}`,
+      }),
     );
     const result = await forgetMemory(
       handle.db,
@@ -340,7 +364,10 @@ describe("forgetMemory is subject-scoped (live)", () => {
   it("refuses to tombstone a row belonging to someone else", async () => {
     const row = await insertMemory(
       handle.db,
-      await makeCandidate({ subjectJid: priya, content: `not yours ${randomUUID()}` }),
+      await makeCandidate({
+        subjectJid: priya,
+        content: `not yours ${randomUUID()}`,
+      }),
     );
     const result = await forgetMemory(
       handle.db,

@@ -631,6 +631,39 @@ transparency is the right default — and `pending_confirmations` being scoped t
 means a bystander replying "yes" in that same group still cannot approve it. Only the holder who
 raised it can.
 
+### Solving R10 — authority is resolved against the action's target, not the chat
+
+R10 ("holds `manage_roles` in domain A, grants in domain B") is not solved by the existing
+per-turn capability resolution, and this is worth stating because it looks like it is.
+
+`resolveAccess` resolves capabilities once per turn, using the **chat's** domain — for a group, its
+`chapter_groups.domainId` (ADR 0013). That is correct for deciding *which tools exist*. It is not
+sufficient the moment an action **names its own target**: a Web3 domain lead, speaking in the Web3
+group, saying "make everyone in the **Design** group core" gets a capability set resolved for Web3
+while the action lands on Design.
+
+**The rule:** for any action that names a target, authority is re-resolved against *that target*
+before it executes — never inherited from the ambient turn.
+
+```
+turn capability set   → decides the tool is exposed at all   (layer 1)
+target-resolved set   → decides this specific call may run   (layer N)
+```
+
+Concretely, the bulk-grant path calls `resolveCapabilities(db, orgId, actorJid, targetDomainId)`
+again with the *target* domain and requires `manage_roles` in that result; `role_tiers.rank` is
+compared using the actor's best rank **in the target domain** (R29), not their best rank anywhere.
+
+This is not a new pattern in this codebase — `archive/repository.ts`'s
+`getVisibleAttachmentForMessage` already re-enforces visibility independently at retrieval, on the
+reasoning that "a `messageId` is just an opaque string once it leaves `searchArchive`'s own output."
+Same argument: a domain id supplied by a tool call is an opaque string, and the capability set that
+justified exposing the tool says nothing about the target the model eventually chose.
+
+It generalises beyond roles. Any tool whose arguments select a scope, a domain, or a group needs the
+same re-resolution — including the Phase 3 sharing path and, per P5, a scheduled job re-resolving
+its creator's authority at fire time rather than trusting what they held when they created it.
+
 ### Role creation and ranking scenarios (R23–R32)
 
 | # | Scenario | Handling |

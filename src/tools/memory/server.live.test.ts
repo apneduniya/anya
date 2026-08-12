@@ -18,7 +18,10 @@ import { connect, type DbHandle } from "../../db/index.js";
 import { contacts, memories, messages } from "../../db/schema.js";
 import { insertMemory } from "../../memory/repository.js";
 import { toJid } from "../../transport/jid.js";
-import { startMemoryToolServer, type MemoryToolServerHandle } from "./server.js";
+import {
+  startMemoryToolServer,
+  type MemoryToolServerHandle,
+} from "./server.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -67,7 +70,9 @@ async function connectClient(url: string): Promise<Client> {
   // own connect call — the SDK's `Transport` interface and this concrete
   // class's property types don't quite line up under this project's
   // strict setting, unrelated to anything being tested here.
-  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
+  await client.connect(
+    transport as unknown as Parameters<typeof client.connect>[0],
+  );
   return client;
 }
 
@@ -83,6 +88,7 @@ describe("startMemoryToolServer (live)", () => {
     await insertMemory(handle.db, {
       subjectJid: priya,
       scope: "group",
+      scopeGroupJid: toJid(chatId),
       kind: "fact",
       content,
       sourceMessageId,
@@ -90,7 +96,10 @@ describe("startMemoryToolServer (live)", () => {
       observedAt: new Date(),
     });
 
-    const result = await client.callTool({ name: "whatdoyouknow", arguments: {} });
+    const result = await client.callTool({
+      name: "whatdoyouknow",
+      arguments: {},
+    });
     const text = (result.content as Array<{ type: string; text?: string }>)
       .map((c) => c.text ?? "")
       .join("\n");
@@ -101,6 +110,7 @@ describe("startMemoryToolServer (live)", () => {
     const row = await insertMemory(handle.db, {
       subjectJid: priya,
       scope: "group",
+      scopeGroupJid: toJid(chatId),
       kind: "fact",
       content: `to be forgotten ${randomUUID()}`,
       sourceMessageId,
@@ -143,6 +153,7 @@ describe("startMemoryToolServer (live)", () => {
     const rahulRow = await insertMemory(handle.db, {
       subjectJid: rahul,
       scope: "group",
+      scopeGroupJid: toJid(chatId),
       kind: "fact",
       content: `rahul's own fact ${randomUUID()}`,
       sourceMessageId,
@@ -153,7 +164,10 @@ describe("startMemoryToolServer (live)", () => {
     // priya's own server/client from the earlier tests — asking it for
     // "whatdoyouknow" must never surface rahul's fact, and "forget" against
     // rahul's memory id (even though it's a real, valid id) must no-op.
-    const priyaView = await client.callTool({ name: "whatdoyouknow", arguments: {} });
+    const priyaView = await client.callTool({
+      name: "whatdoyouknow",
+      arguments: {},
+    });
     const priyaText = (
       priyaView.content as Array<{ type: string; text?: string }>
     )
@@ -163,7 +177,10 @@ describe("startMemoryToolServer (live)", () => {
 
     const attempt = await client.callTool({
       name: "forget",
-      arguments: { memoryId: rahulRow.id, reason: "attempted cross-account forget" },
+      arguments: {
+        memoryId: rahulRow.id,
+        reason: "attempted cross-account forget",
+      },
     });
     const attemptText = (
       attempt.content as Array<{ type: string; text?: string }>

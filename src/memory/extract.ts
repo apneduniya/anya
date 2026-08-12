@@ -97,17 +97,58 @@ export interface ExtractionClassifierConfig {
 export interface ExtractTurnInput {
   readonly senderJid: Jid;
   readonly isGroup: boolean;
+  /** The group's JID for a group message, the peer's JID for a DM — the same
+   * `messages.chatId` every other module keys on. Needed so a group-scoped
+   * memory records *which* group it belongs to. */
+  readonly chatId: Jid;
   readonly sourceMessageId: string;
   readonly messageText: string;
   readonly observedAt: Date;
 }
 
-/** `group` for a message said in the chapter group, `private` for a DM —
- * memory.md's own default: "something said in the group starts at group,
- * something said in a DM starts at private." Deterministic, never the
- * model's call. */
-function defaultScope(isGroup: boolean): MemoryScope {
-  return isGroup ? "group" : "private";
+/**
+ * `group:<jid>` for a message said in a group, `private` for a DM —
+ * memory.md's own default ("something said in the group starts at group,
+ * something said in a DM starts at private"), now carrying *which* group.
+ * Deterministic, never the model's call.
+ *
+ * The pair is returned together rather than as two independent values
+ * because they are one fact: the database's CHECK constraint rejects a
+ * `group` scope without a JID and a non-`group` scope with one, so a caller
+ * cannot get half of this right (plan 0001 finding D1).
+ */
+function defaultScope(
+  isGroup: boolean,
+  chatId: Jid,
+): { scope: MemoryScope; scopeGroupJid: Jid | null } {
+  return isGroup
+    ? { scope: "group", scopeGroupJid: chatId }
+    : { scope: "private", scopeGroupJid: null };
+}
+
+/**
+ * Messages that look like they carry a credential, which are skipped entirely
+ * — plan 0001 §4.2, and a gap that is live today: extraction runs on every
+ * message, so a pasted password in a DM becomes a plaintext `memories` row
+ * that recall can later surface.
+ *
+ * Deliberately a blunt, deterministic pattern rather than a classifier call.
+ * Asking a model "is this a secret?" adds latency and cost to every message
+ * and turns a safety property into a probabilistic one; a regex that
+ * over-skips costs at most one forgotten preference, which this module's own
+ * doc comment already accepts as the cheaper error ("under-extracting loses a
+ * fact that can be stated again").
+ *
+ * **This reduces exposure; it does not eliminate it.** A credential phrased
+ * without any of these words sails through. The real fix is the intake flow
+ * (Anya declining secrets in-room and taking them via the broker) plus
+ * redaction — this is the floor under both, not a substitute for them.
+ */
+const SECRET_INDICATORS =
+  /\b(password|passwd|passcode|api[\s_-]?key|secret[\s_-]?key|access[\s_-]?token|bearer|credential|otp|one[\s-]?time[\s-]?(?:code|password)|private[\s_-]?key|-----BEGIN)\b/i;
+
+export function looksSecretBearing(text: string): boolean {
+  return SECRET_INDICATORS.test(text);
 }
 
 /**
@@ -124,6 +165,13 @@ export async function extractMemoriesFromTurn(
 ): Promise<void> {
   if (config.apiKey.length === 0) return;
   if (input.messageText.trim().length === 0) return;
+  if (looksSecretBearing(input.messageText)) {
+    deps.log.info(
+      { sourceMessageId: input.sourceMessageId },
+      "memory: message looks credential-bearing — extracting nothing from it",
+    );
+    return;
+  }
 
   const existing = await getOwnRecord(db, input.senderJid);
   const existingIds = idsOf(existing);
@@ -167,6 +215,8 @@ export async function extractMemoriesFromTurn(
     return;
   }
 
+  const { scope, scopeGroupJid } = defaultScope(input.isGroup, input.chatId);
+
   for (const candidate of message.parsed_output.candidates) {
     const supersede =
       candidate.supersedesId !== null && existingIds.has(candidate.supersedesId)
@@ -178,7 +228,8 @@ export async function extractMemoriesFromTurn(
         db,
         {
           subjectJid: input.senderJid,
-          scope: defaultScope(input.isGroup),
+          scope,
+          scopeGroupJid,
           kind: candidate.kind,
           content: candidate.content,
           sourceMessageId: input.sourceMessageId,

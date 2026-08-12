@@ -35,6 +35,7 @@ function toMemoryRow(row: typeof memories.$inferSelect): MemoryRow {
     id: row.id,
     subjectJid: row.subjectJid as Jid,
     scope: row.scope,
+    scopeGroupJid: row.scopeGroupJid as Jid | null,
     kind: row.kind,
     content: row.content,
     sourceMessageId: row.sourceMessageId,
@@ -89,7 +90,10 @@ export async function loadCurrentBySubjectAndKind(
 export async function insertMemory(
   db: Db,
   candidate: MemoryCandidate,
-  supersede?: { readonly id: string; readonly allowedSupersedeIds: ReadonlySet<string> },
+  supersede?: {
+    readonly id: string;
+    readonly allowedSupersedeIds: ReadonlySet<string>;
+  },
 ): Promise<MemoryRow> {
   if (supersede && !supersede.allowedSupersedeIds.has(supersede.id)) {
     throw new Error(
@@ -103,6 +107,7 @@ export async function insertMemory(
       .values({
         subjectJid: candidate.subjectJid,
         scope: candidate.scope,
+        scopeGroupJid: candidate.scopeGroupJid,
         kind: candidate.kind,
         content: candidate.content,
         sourceMessageId: candidate.sourceMessageId,
@@ -169,7 +174,11 @@ export async function recallRelevantMemories(
         eq(memories.scope, "private"),
         eq(memories.subjectJid, asker.askerJid),
       );
-  const visibility = or(eq(memories.scope, "group"), organisersScope, privateScope);
+  const visibility = or(
+    eq(memories.scope, "group"),
+    organisersScope,
+    privateScope,
+  );
 
   const rapportGate = asker.hasRapportCapability
     ? undefined

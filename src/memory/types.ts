@@ -27,6 +27,11 @@ export interface MemoryRow {
   readonly id: string;
   readonly subjectJid: Jid;
   readonly scope: MemoryScope;
+  /** WHICH group, when `scope === "group"`; `null` for every other scope —
+   * the database enforces that pairing in both directions (plan 0001 finding
+   * D1). Before this existed, `scope: "group"` meant "some group", so a fact
+   * stated in one group was recalled in all of them. */
+  readonly scopeGroupJid: Jid | null;
   readonly kind: MemoryKind;
   readonly content: string;
   readonly sourceMessageId: string;
@@ -44,6 +49,10 @@ export interface MemoryRow {
 export interface MemoryCandidate {
   readonly subjectJid: Jid;
   readonly scope: MemoryScope;
+  /** Required, not optional, and not defaulted anywhere: a `group` candidate
+   * without a JID is rejected by the database's CHECK constraint rather than
+   * silently stored as visible-everywhere. */
+  readonly scopeGroupJid: Jid | null;
   readonly kind: MemoryKind;
   readonly content: string;
   readonly sourceMessageId: string;

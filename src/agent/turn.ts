@@ -342,6 +342,7 @@ export async function runTurn(
       {
         senderJid: input.senderJid,
         isGroup: input.isGroup,
+        chatId: input.chatId,
         sourceMessageId: input.sourceMessageId,
         messageText: input.text,
         observedAt: input.sentAt,
