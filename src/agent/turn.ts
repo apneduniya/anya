@@ -30,6 +30,10 @@ import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
 import type { SessionFactory } from "./rocky/index.js";
 import {
+  buildRetractInstruction,
+  extractRetractMarker,
+} from "./retract-marker.js";
+import {
   extractStickerMarker,
   buildStickerInstruction,
 } from "./sticker-marker.js";
@@ -368,7 +372,11 @@ export async function runTurn(
   ];
 
   const persona = await loadPersona();
-  const systemPrompt = `${buildSystemPrompt(persona, "chat")}\n\n${buildStickerInstruction()}`;
+  const systemPrompt = [
+    buildSystemPrompt(persona, "chat"),
+    buildStickerInstruction(),
+    buildRetractInstruction(),
+  ].join("\n\n");
   const context = await assembleContext(
     deps.db,
     deps.organizationId,
@@ -469,7 +477,11 @@ export async function runTurn(
     });
   }
 
-  const { text, sticker } = extractStickerMarker(state.text);
+  // Both markers stripped from the same raw text. Order does not matter — each
+  // matches its own pattern — but they must both run, or an unstripped marker
+  // reaches the chat as literal `[[...]]` noise.
+  const { text: stickerStripped, sticker } = extractStickerMarker(state.text);
+  const { text, retract } = extractRetractMarker(stickerStripped);
 
   // Fired after the reply is already assembled, never before and never
   // gating it — memory.md's write path is explicitly "not latency-
@@ -502,6 +514,7 @@ export async function runTurn(
   return {
     replyText: text.length > 0 ? text : null,
     sticker,
+    retract,
     isError: state.isError,
   };
 }

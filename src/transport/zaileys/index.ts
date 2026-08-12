@@ -223,6 +223,7 @@ export function createZaileysTransport(
       groupAdminFlags: true,
       stickers: true,
       attachments: true,
+      deleteForEveryone: true,
     },
 
     async start() {
@@ -277,6 +278,40 @@ export function createZaileysTransport(
         return { providerMessageId: key.id ?? null };
       } catch (cause) {
         throw toVendorError(cause, { event: "send", chatId });
+      }
+    },
+
+    async deleteMessage(chatId, providerMessageId) {
+      if (state.status !== "connected") {
+        // Thrown, unlike a refusal below: "not connected" is a transport fault
+        // the caller should see, not WhatsApp declining an old unsend.
+        throw toVendorError(
+          new Error(`cannot delete while transport is ${state.status}`),
+          { event: "deleteMessage", chatId, status: state.status },
+        );
+      }
+      try {
+        // `fromMe: true` is what makes the key reconstructible from a bare id at
+        // all. The neighbouring `send` note explains why *replies* cannot be
+        // rebuilt this way — quoting an inbound group message needs
+        // `participant`, identifying which member sent it. Anya's own message
+        // has no such ambiguity: she is the sender, so `remoteJid` + `fromMe` +
+        // `id` fully identify it.
+        await client.delete(
+          { remoteJid: chatId, fromMe: true, id: providerMessageId },
+          { forEveryone: true },
+        );
+        return true;
+      } catch (cause) {
+        // Reported, never thrown. The overwhelmingly likely cause is WhatsApp
+        // refusing an unsend past its window, which is an ordinary outcome
+        // rather than a transport fault — and the caller has a real fallback
+        // (saying she could not unsend it) that a thrown error would skip.
+        log.warn(
+          { err: toVendorError(cause, { event: "deleteMessage", chatId }) },
+          "transport: delete-for-everyone was refused — the message stays visible",
+        );
+        return false;
       }
     },
 

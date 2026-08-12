@@ -86,6 +86,7 @@ const MOCK_CAPABILITIES: TransportCapabilities = {
   groupAdminFlags: true,
   stickers: true,
   attachments: true,
+  deleteForEveryone: true,
 };
 
 function displayNameFor(seed: MockTransportSeed, jid: Jid): string {
@@ -103,6 +104,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const sent: { chatId: Jid; text: string }[] = [];
   const sentStickers: { chatId: Jid; source: Buffer }[] = [];
+  const deletedMessages: { chatId: Jid; providerMessageId: string }[] = [];
   const sentAttachments: {
     chatId: Jid;
     kind: AttachmentKind;
@@ -158,6 +160,16 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         `\n[Anya → ${chatNameFor(seed, chatId)}]: ${text}\n> `,
       );
       return { providerMessageId: randomUUID() };
+    },
+
+    async deleteMessage(chatId: Jid, providerMessageId: string) {
+      process.stdout.write(
+        `\n[Anya deleted a message for everyone in ${chatId}]\n`,
+      );
+
+      deletedMessages.push({ chatId, providerMessageId });
+
+      return true;
     },
 
     async sendSticker(

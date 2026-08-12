@@ -25,6 +25,8 @@ import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import {
+  loadLastOutboundRun,
+  markRetracted,
   recordInboundMessage,
   recordOutboundMessage,
   type InboundMessage,
@@ -54,7 +56,7 @@ export interface MessageHandlerDeps {
    * same "exactly what this module's dependency surface uses" posture. */
   readonly transport: Pick<
     WhatsAppTransport,
-    "send" | "sendSticker" | "sendAttachment" | "capabilities"
+    "send" | "sendSticker" | "sendAttachment" | "deleteMessage" | "capabilities"
   >;
   /** `messages.sourceVendor` — "zaileys" in production, "mock" for the local
    * testing environment (`scripts/mock-whatsapp.ts`). */
@@ -406,6 +408,23 @@ export function handleIncomingMessage(
       return;
     }
 
+    // Retraction runs BEFORE the new reply is sent, and that ordering is the
+    // point: the leaked message should stop being visible at the earliest
+    // possible moment, not after Anya has finished composing an apology about
+    // it.
+    //
+    // Its outcome then changes what she says. Her reply was written before the
+    // delete was attempted, so it may promise something that did not happen —
+    // and "I've removed that" when the message is still on everyone's screen is
+    // a worse failure than the leak itself, because the person stops worrying
+    // about it. So a failure appends one deterministic sentence rather than
+    // leaving her prose to speak for a result it could not know (core rule 2:
+    // the persona wraps prose, facts are copied verbatim).
+    let retractionNote = "";
+    if (result.retract) {
+      retractionNote = await retractPreviousTurn(deps, message);
+    }
+
     // Guarded for the same reason the sticker send below is: `transport.send`
     // throws a VendorError whenever the socket isn't `connected`, which is a
     // routine condition during a reconnect, not a programming error. Left
@@ -414,10 +433,8 @@ export function handleIncomingMessage(
     // logged only as the generic "agent turn failed".
     if (result.replyText !== null) {
       try {
-        const sent = await deps.transport.send(
-          message.chatId,
-          result.replyText,
-        );
+        const replyText = result.replyText + retractionNote;
+        const sent = await deps.transport.send(message.chatId, replyText);
         // Recorded only after a successful send, and only what was actually
         // delivered — a message that failed to send is not part of the
         // conversation and must not appear in the next turn's history as
@@ -425,7 +442,7 @@ export function handleIncomingMessage(
         await recordOutboundMessage(deps.db, deps.clock, {
           chatId: message.chatId,
           isGroup: message.isGroup,
-          body: result.replyText,
+          body: replyText,
           kind: "text",
           providerMessageId: sent.providerMessageId,
           sourceVendor: deps.sourceVendor,
@@ -463,7 +480,30 @@ export function handleIncomingMessage(
         } else {
           try {
             const bytes = await readFile(entry.path);
-            await deps.transport.sendSticker(message.chatId, bytes);
+            const sentSticker = await deps.transport.sendSticker(
+              message.chatId,
+              bytes,
+            );
+            // Recorded like any other outbound message, which it had not been.
+            // Without a row there is no `providerMessageId`, so
+            // `loadLastOutboundRun` cannot see it and a `[[retract]]` deletes
+            // the text while leaving the sticker sitting in the group pointing
+            // at a message that no longer exists — a partial retraction that
+            // looks complete. Observed in the mock: one delete for a two-message
+            // turn.
+            await recordOutboundMessage(deps.db, deps.clock, {
+              chatId: message.chatId,
+              isGroup: message.isGroup,
+              body: `[sticker: ${result.sticker}]`,
+              kind: "sticker",
+              providerMessageId: sentSticker.providerMessageId,
+              sourceVendor: deps.sourceVendor,
+            }).catch((err: unknown) => {
+              deps.log.error(
+                { err, chatId: message.chatId },
+                "failed to record the outbound sticker — it was sent, but can't be retracted later",
+              );
+            });
           } catch (err: unknown) {
             deps.log.error(
               { err, chatId: message.chatId, sticker: result.sticker },
@@ -476,4 +516,73 @@ export function handleIncomingMessage(
   })().catch((err: unknown) => {
     deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
   });
+}
+
+/**
+ * Unsends Anya's previous turn in this chat, returning a sentence to append to
+ * her reply when it did not fully work (empty string when it did).
+ *
+ * Every outcome is reported rather than any of them being silent. Nothing to
+ * retract is itself worth saying: the model asked to take something back and
+ * there was nothing there, so staying quiet would let her imply a deletion that
+ * never happened.
+ */
+async function retractPreviousTurn(
+  deps: MessageHandlerDeps,
+  message: InboundMessage,
+): Promise<string> {
+  if (!deps.transport.capabilities.deleteForEveryone) {
+    deps.log.warn(
+      { chatId: message.chatId },
+      "agent: [[retract]] requested but this transport cannot delete for everyone",
+    );
+    return " (Anya can't unsend messages here, so please disregard the message above.)";
+  }
+
+  const run = await loadLastOutboundRun(deps.db, deps.clock, message.chatId);
+  if (run.length === 0) {
+    deps.log.info(
+      { chatId: message.chatId },
+      "agent: [[retract]] requested but there was nothing of Anya's left to delete",
+    );
+    return "";
+  }
+
+  const deleted: string[] = [];
+  for (const row of run) {
+    try {
+      const ok = await deps.transport.deleteMessage(
+        message.chatId,
+        row.providerMessageId,
+      );
+      if (ok) deleted.push(row.id);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, chatId: message.chatId },
+        "agent: failed to delete one of Anya's messages during a retraction",
+      );
+    }
+  }
+
+  // Only what actually disappeared is marked. A row marked retracted while the
+  // message is still on screen would make the audit trail say the opposite of
+  // what the room can see.
+  await markRetracted(
+    deps.db,
+    deps.clock,
+    deleted,
+    // The requester's own words are deliberately NOT stored here. This reason is
+    // written by this codebase; the message that prompted it is already in
+    // `messages` with its own row, so nothing is lost and no untrusted text
+    // enters a column that later gets rendered.
+    "retracted at a participant's request",
+  ).catch((err: unknown) => {
+    deps.log.error(
+      { err, chatId: message.chatId },
+      "agent: deleted the messages but failed to mark them retracted",
+    );
+  });
+
+  if (deleted.length === run.length) return "";
+  return " (Anya couldn't unsend all of that — WhatsApp only allows it for a short while after sending — so please disregard anything of hers still above.)";
 }

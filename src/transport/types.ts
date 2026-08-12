@@ -204,6 +204,11 @@ export interface TransportCapabilities {
   readonly stickers: boolean;
   /** Can `sendAttachment` actually deliver one? */
   readonly attachments: boolean;
+  /** Can `deleteMessage` actually unsend for everyone? A `false` here is not a
+   * degraded mode to work around — `handle-message.ts` says out loud that it
+   * could not unsend, because silently failing to retract a leak is worse than
+   * admitting it. */
+  readonly deleteForEveryone: boolean;
 }
 
 /** Options for `sendAttachment` — a `caption` is meaningful for
@@ -267,6 +272,23 @@ export interface WhatsAppTransport {
    * every adapter supports it (rule 4, same as every other capability
    * here). Rejects fast, same posture as `send()`, if not connected.
    */
+  /**
+   * Deletes one of Anya's **own** previously-sent messages for everyone in the
+   * chat, backing the `[[retract]]` marker (`agent/retract-marker.ts`).
+   *
+   * `providerMessageId` is the id `send`/`sendSticker` returned, which is why
+   * `SendResult` carries one at all. The adapter reconstructs whatever key shape
+   * its vendor needs; no vendor type crosses this boundary (rule 11).
+   *
+   * Resolves `false` rather than throwing when the platform refuses — most often
+   * because the message is older than WhatsApp's unsend window. That window is
+   * deliberately **not** modelled here: published figures disagree (48h / 60h /
+   * 68h across sources, none authoritative) and it is WhatsApp's to change, so
+   * this attempts the delete and reports what happened instead of pre-judging it
+   * against a constant this codebase would have guessed.
+   */
+  deleteMessage(chatId: Jid, providerMessageId: string): Promise<boolean>;
+
   sendSticker(
     chatId: Jid,
     source: Buffer,

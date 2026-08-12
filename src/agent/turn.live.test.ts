@@ -120,6 +120,7 @@ describe("runTurn", () => {
     expect(result).toEqual({
       replyText: "Anya found three tasks.",
       sticker: null,
+      retract: false,
       isError: false,
     });
     expect(recorder.closed).toEqual([true]);

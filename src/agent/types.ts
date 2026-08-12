@@ -56,5 +56,11 @@ export interface AgentTurnResult {
    * with `isStickerMood` before setting this, never passes an unvalidated
    * string through. */
   readonly sticker: StickerMood | null;
+  /** True when the model ended its reply with `[[retract]]` — someone objected
+   * that what she just said should not have been said here, and her previous
+   * turn's messages in this chat should be unsent for everyone
+   * (`agent/retract-marker.ts`). Never contains the marker itself; `turn.ts`
+   * strips it before this is set. */
+  readonly retract: boolean;
   readonly isError: boolean;
 }

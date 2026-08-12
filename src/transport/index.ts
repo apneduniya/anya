@@ -9,5 +9,7 @@ export {
   ANYA_CONTACT_JID,
   recordInboundMessage,
   recordOutboundMessage,
+  loadLastOutboundRun,
+  markRetracted,
 } from "./repository.js";
 export { createZaileysTransport } from "./zaileys/index.js";

@@ -5,6 +5,7 @@
  * transport (`transport/fake/`) and fake rocky-proxy session
  * (`agent/fake/`) — no real WhatsApp socket, no real `claude` CLI.
  */
+import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RockyEvent } from "@rocky-proxy/sdk";
@@ -93,7 +94,13 @@ function baseDeps(
 
 function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
   return {
-    id: "msg-1",
+    // Unique per call. A constant id collides with
+    // `messages_chat_provider_key`, so only the first inbound message in a chat
+    // was ever stored and every later one was silently treated as a redelivery
+    // — which left this chat looking like an unbroken run of Anya's own
+    // messages, and made the retraction tests below sweep five turns instead of
+    // one.
+    id: randomUUID(),
     chatId: groupJid,
     senderJid,
     senderName: "Test Sender",
@@ -557,5 +564,112 @@ describe("handleIncomingMessage", () => {
         expect(recorder.permissionExchanges[0]?.decision.behavior).toBe("deny");
       }
     }, 20_000);
+  });
+});
+
+describe("[[retract]] — unsending a leak", () => {
+  /** Says something, then retracts it on the next turn. Returns a marker unique
+   * to this call, so an assertion can find *this* test's leak — these tests
+   * share one chat and retracted rows accumulate across them. */
+  async function leakThenRetract(
+    transport: ReturnType<typeof createFakeTransport>,
+    marker = randomUUID().slice(0, 8),
+  ) {
+    const leak = createFakeRockySession({
+      events: [
+        {
+          type: "text_delta",
+          text: `Rahul is vegetarian and avoids dairy ${marker}.`,
+        },
+        { type: "result", subtype: "success", isError: false },
+      ],
+    });
+    handleIncomingMessage(baseDeps(transport, leak.factory), groupMessage());
+    await flush();
+
+    const retract = createFakeRockySession({
+      events: [
+        {
+          type: "text_delta",
+          text: "You're right, that wasn't mine to say here. [[retract]]",
+        },
+        { type: "result", subtype: "success", isError: false },
+      ],
+    });
+    handleIncomingMessage(baseDeps(transport, retract.factory), groupMessage());
+    await flush();
+    return marker;
+  }
+
+  it("deletes the leaked message and strips the marker from what it says", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    await leakThenRetract(transport);
+
+    // The leak is gone from the chat...
+    expect(transport.deletedMessages).toHaveLength(1);
+    expect(transport.deletedMessages[0]?.chatId).toBe(groupJid);
+    expect(transport.deletedMessages[0]?.providerMessageId).toBeTruthy();
+
+    // ...and the marker never reaches the group as literal text.
+    const reply = transport.sentMessages[1]?.text ?? "";
+    expect(reply).not.toContain("[[");
+    expect(reply).toContain("wasn't mine to say here");
+  });
+
+  it("marks the row retracted but keeps its body, so the record outlives the message", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    const marker = await leakThenRetract(transport);
+
+    const rows = await handle.db
+      .select({
+        body: messages.body,
+        retractedAt: messages.retractedAt,
+      })
+      .from(messages)
+      .where(eq(messages.chatId, groupJid));
+
+    const retracted = rows.filter(
+      (r) => r.retractedAt !== null && (r.body ?? "").includes(marker),
+    );
+    expect(retracted).toHaveLength(1);
+    // Deliberately still readable: retraction removes it from WhatsApp, not
+    // from the record, or "delete that" becomes a way to erase what Anya
+    // disclosed.
+    expect(retracted[0]?.body).toContain("vegetarian");
+  });
+
+  it("says it could not unsend when WhatsApp refuses, instead of implying it worked", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    transport.failNextDelete();
+    await leakThenRetract(transport);
+
+    expect(transport.deletedMessages).toHaveLength(0);
+    // "I've removed that" while the message is still on everyone's screen is a
+    // worse failure than the leak, because the person stops worrying about it.
+    expect(transport.sentMessages[1]?.text ?? "").toMatch(/couldn't unsend/i);
+  });
+
+  it("never reaches back past the last human message", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+
+    // An older exchange of Anya's, then a human message, then the leak.
+    const older = createFakeRockySession({
+      events: [
+        { type: "text_delta", text: "An earlier, unrelated answer." },
+        { type: "result", subtype: "success", isError: false },
+      ],
+    });
+    handleIncomingMessage(baseDeps(transport, older.factory), groupMessage());
+    await flush();
+
+    await leakThenRetract(transport);
+
+    // Only the leak. Retraction is for what she just said — not a way to sweep
+    // a conversation.
+    expect(transport.deletedMessages).toHaveLength(1);
   });
 });

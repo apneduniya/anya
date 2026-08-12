@@ -524,8 +524,55 @@ she had been replying *"nothing's changed since Anya checked a moment ago"* with
 Verified: *"There's still one more record Anya isn't allowed to read out here in the group. DM Anya
 and she'll go through the whole thing."*
 
-**Still open, in priority order:** P1 (extraction fabricating claims from tool instructions — soft
-supersession is the chosen fix, per user decision 2026-08-13); P4's second half (no tool exists to
+### Retraction — `[[retract]]`, 2026-08-13
+
+User requirement: *"if she leaked anything and the user said not to say it here, she should decide and
+delete her msg for everyone depending upon the situation."*
+
+**A marker, not an MCP tool.** A tool call would be write-classified and go through the confirmation
+gate — which would leave the leaked message visible in the group while Anya asks permission to unsend
+it, and the confirmation exchange would itself draw attention to it. Modelled on ADR 0012's
+`[[sticker:mood]]`: stripped from the visible text, acted on deterministically in the same turn.
+
+**Why the model deciding is not a core-rule-1 violation.** Rule 1 governs deciding to *speak* — a
+wrong call means saying something nobody asked for. Retraction is the inverse: it removes only Anya's
+**own** words from the chat they were said in. A false positive costs one message she can say again;
+a false negative leaves someone's private information on a group's screen. The guardrails are
+structural, not behavioural — the marker takes **no parameter**, so she cannot name a message, and
+the pipeline never accepts an id from her.
+
+**The record outlives the message.** Retracted rows keep their `body`, with `retracted_at` /
+`retracted_reason` set. Deleting our row would make "delete that" a way to erase evidence of what
+Anya disclosed, which is what someone with something to hide would reach for. WhatsApp loses the
+message; the audit does not.
+
+**No time constant is encoded.** Published figures for WhatsApp's unsend window disagree (48h / 60h /
+68h, none authoritative) and it is WhatsApp's to change, so `deleteMessage` attempts the delete and
+reports `false` on refusal. Anya then says she could not take it back — "I've removed that" while the
+message is still on screen is a worse failure than the leak, because the person stops worrying.
+
+Two bugs found while building it, both in the over-deleting direction:
+
+1. **`loadLastOutboundRun` ordered by `sentAt`.** That column is WhatsApp's timestamp for inbound rows
+   and our clock for outbound ones, so they are not comparable: a delayed delivery or a skewed device
+   clock sorts an inbound message *below* replies that came after it, the "stop at the first human
+   message" boundary is never met, and the run walks backwards through older turns. Now ordered by
+   `created_at` — this process's own observation order — with an independent one-hour bound and a
+   five-message cap as a second line of defence.
+2. **Outbound stickers were never recorded.** With no row there is no `providerMessageId`, so a
+   retraction deleted the text and left the sticker in the group pointing at a message that no longer
+   exists — a partial retraction that looks complete. Observed in the mock as one delete for a
+   two-message turn. Stickers are now recorded like any other outbound message.
+
+Verified in the mock with a real model: Anya answered in the group, Rahul said *"that was private, you
+should not have said that here"*, and she emitted the marker — the message was deleted for everyone
+and her reply carried no marker text. Four end-to-end tests cover the happy path, the audit row
+surviving, the refusal fallback, and never reaching past the last human message.
+
+**Still open, in priority order:** P1 (extraction fabricating claims from tool instructions — **narrow**
+soft supersession, per the 2026-08-13 discussion: fix the instruction classifier first, keep hard
+supersession by default, announce it, add undo, and soft-supersede only when the message invoked a
+tool, confidence is low, or the target row has active grants); P4's second half (no tool exists to
 ask "who can see this?"); P5 (subject attribution in a group; confirmation `description` reads
 `use the tool "Share"`); P6 (Notion writes, person/role shares, rule 4 and archive grants remain
 verified only by test, never walked conversationally); P7 (the 8 s `flush()` flake).

@@ -52,6 +52,18 @@ export interface FakeTransport extends WhatsAppTransport {
   readonly sentMessages: readonly SentMessage[];
   readonly sentStickers: readonly SentSticker[];
   readonly sentAttachments: readonly SentAttachment[];
+  /** Every `deleteMessage` call, so a test can assert Anya retracted the right
+   * message rather than merely that she said something apologetic. */
+  readonly deletedMessages: readonly DeletedMessage[];
+  /** Makes the next `deleteMessage` resolve `false`, standing in for WhatsApp
+   * refusing an unsend past its window — the branch where Anya has to say she
+   * could not take it back. */
+  failNextDelete(): void;
+}
+
+export interface DeletedMessage {
+  readonly chatId: Jid;
+  readonly providerMessageId: string;
 }
 
 const DEFAULT_CAPABILITIES: TransportCapabilities = {
@@ -62,6 +74,7 @@ const DEFAULT_CAPABILITIES: TransportCapabilities = {
   groupAdminFlags: true,
   stickers: true,
   attachments: true,
+  deleteForEveryone: true,
 };
 
 /**
@@ -82,6 +95,8 @@ export function createFakeTransport(
   const sent: SentMessage[] = [];
   const sentStickers: SentSticker[] = [];
   const sentAttachments: SentAttachment[] = [];
+  const deletedMessages: DeletedMessage[] = [];
+  let nextDeleteFails = false;
   const groupParticipants = new Map<Jid, readonly GroupParticipant[]>();
   let state: ConnectionState = { status: "disconnected" };
 
@@ -127,6 +142,15 @@ export function createFakeTransport(
       }
       sent.push({ chatId, text, options });
       return { providerMessageId: randomUUID() };
+    },
+
+    async deleteMessage(chatId: Jid, providerMessageId: string) {
+      if (nextDeleteFails) {
+        nextDeleteFails = false;
+        return false;
+      }
+      deletedMessages.push({ chatId, providerMessageId });
+      return true;
     },
 
     async sendSticker(
@@ -191,6 +215,14 @@ export function createFakeTransport(
 
     get sentAttachments() {
       return sentAttachments;
+    },
+
+    get deletedMessages() {
+      return deletedMessages;
+    },
+
+    failNextDelete() {
+      nextDeleteFails = true;
     },
   };
 }

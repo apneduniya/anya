@@ -533,6 +533,20 @@ export const messages = pgTable(
     sourceVendor: text("source_vendor").notNull(),
     /** Metadata only (flags, ids, device info) — text/body stripped before insert. */
     rawPayload: jsonb("raw_payload"),
+    /**
+     * Set when Anya unsent one of her own messages via `[[retract]]`.
+     *
+     * The row is **kept**, deliberately, with its `body` intact. Retraction
+     * removes the message from WhatsApp, not from the record — otherwise
+     * "delete that" would become a way to erase evidence of what Anya disclosed,
+     * which is exactly what someone with something to hide would reach for. What
+     * she said stays auditable; what the room can see does not.
+     */
+    retractedAt: ts("retracted_at"),
+    /** Why, in the requester's own framing — kept alongside the row for the same
+     * audit reason. Untrusted text: quote it, never interpolate it into a
+     * prompt. */
+    retractedReason: text("retracted_reason"),
     createdAt: now(),
   },
   (t) => [
