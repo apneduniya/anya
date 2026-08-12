@@ -220,9 +220,19 @@ describe("toInboundAttachment", () => {
   const download = async () => Buffer.from("fake-bytes");
 
   it("maps every attachment kind, not just image", () => {
-    for (const kind of ["image", "video", "audio", "document", "sticker"] as const) {
+    for (const kind of [
+      "image",
+      "video",
+      "audio",
+      "document",
+      "sticker",
+    ] as const) {
       const attachment = toInboundAttachment({
-        media: { type: kind, mimetype: "application/octet-stream", buffer: download },
+        media: {
+          type: kind,
+          mimetype: "application/octet-stream",
+          buffer: download,
+        },
       });
       expect(attachment?.kind, kind).toBe(kind);
     }
@@ -230,7 +240,11 @@ describe("toInboundAttachment", () => {
 
   it("accepts any non-blank mimetype, not a fixed allowlist (unlike toInboundImage)", () => {
     const attachment = toInboundAttachment({
-      media: { type: "document", mimetype: "application/pdf", buffer: download },
+      media: {
+        type: "document",
+        mimetype: "application/pdf",
+        buffer: download,
+      },
     });
     expect(attachment?.mimeType).toBe("application/pdf");
   });
@@ -309,7 +323,11 @@ describe("toInboundAttachment", () => {
   it("the returned download() calls through to the vendor's buffer(), independently of any InboundImage on the same raw payload", async () => {
     const bytes = Buffer.from("attachment bytes");
     const raw = {
-      media: { type: "image" as const, mimetype: "image/jpeg", buffer: async () => bytes },
+      media: {
+        type: "image" as const,
+        mimetype: "image/jpeg",
+        buffer: async () => bytes,
+      },
     };
     const attachment = toInboundAttachment(raw);
     const image = toInboundImage("image", raw);

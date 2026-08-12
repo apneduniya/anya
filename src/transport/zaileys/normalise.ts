@@ -149,8 +149,10 @@ function extractMediaAttachment(raw: unknown): {
   return {
     kind: candidate.type,
     mimetype: candidate.mimetype,
-    fileName: typeof candidate.fileName === "string" ? candidate.fileName : null,
-    fileSize: typeof candidate.fileSize === "number" ? candidate.fileSize : null,
+    fileName:
+      typeof candidate.fileName === "string" ? candidate.fileName : null,
+    fileSize:
+      typeof candidate.fileSize === "number" ? candidate.fileSize : null,
     buffer: candidate.buffer.bind(media) as () => Promise<Buffer>,
   };
 }
@@ -164,9 +166,7 @@ function extractMediaAttachment(raw: unknown): {
  * archive without knowing the content type), but any non-blank string is
  * accepted, not filtered against a fixed list.
  */
-export function toInboundAttachment(
-  raw: unknown,
-): InboundAttachment | null {
+export function toInboundAttachment(raw: unknown): InboundAttachment | null {
   const media = extractMediaAttachment(raw);
   if (!media || media.mimetype === null || media.mimetype.length === 0) {
     return null;

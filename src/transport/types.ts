@@ -88,7 +88,12 @@ export interface InboundImage {
  * carries (verified against `node_modules/zaileys/dist/events/context.d.ts`
  * while building the chat archive — `type: 'image' | 'video' | 'audio' |
  * 'document' | 'sticker'`), not assumed from documentation. */
-export type AttachmentKind = "image" | "video" | "audio" | "document" | "sticker";
+export type AttachmentKind =
+  | "image"
+  | "video"
+  | "audio"
+  | "document"
+  | "sticker";
 
 /**
  * The generalized inbound attachment — every media kind, for archival
