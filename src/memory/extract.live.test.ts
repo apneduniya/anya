@@ -57,6 +57,7 @@ async function extract(messageText: string): Promise<void> {
       sourceMessageId,
       messageText,
       observedAt: new Date(),
+      turn: { kind: "dm", peerJid: sender },
     },
   );
 }
@@ -244,6 +245,7 @@ async function extractWithOutcome(messageText: string) {
       sourceMessageId,
       messageText,
       observedAt: new Date(),
+      turn: { kind: "dm", peerJid: sender },
     },
   );
   return outcome;
@@ -347,5 +349,52 @@ describe("undo is bounded, since it is ungated", () => {
     expect(inWindow.result).toBe("restored");
     const live = (await getOwnRecord(handle.db, sender)).rows.map((r) => r.id);
     expect(live).toContain(original.id);
+  });
+});
+
+describe("extraction cannot echo a private row into a group (review finding, HIGH)", () => {
+  it("does not offer a private row as a supersede target for a group message", async () => {
+    const token = `westmere ${randomUUID().slice(0, 8)}`;
+    const groupJid = toJid("120363000000000301@g.us");
+    const priv = await insertMemory(handle.db, {
+      subjectJid: sender,
+      scope: "private",
+      scopeGroupJid: null,
+      kind: "fact",
+      content: `is quietly job hunting ${token}`,
+      sourceMessageId,
+      authoredByJid: sender,
+      observedAt: new Date(),
+    });
+
+    const outcome = await extractMemoriesFromTurn(
+      handle.db,
+      classifier(),
+      { log, embedder: null },
+      {
+        senderJid: sender,
+        isGroup: true,
+        chatId: groupJid,
+        sourceMessageId,
+        messageText: `actually I am staying put, not job hunting any more ${token}`,
+        observedAt: new Date(),
+        turn: { kind: "group", groupJid, configured: true },
+      },
+    );
+
+    // The leak was second-order and easy to miss: superseding the private row
+    // put its *content* into `previousContent`, which `describeExtraction`
+    // appends verbatim to the reply — so a private confidence would have been
+    // read out to the whole group as "now replaces what I had before: …".
+    for (const r of outcome.replaced) {
+      expect(r.previousContent).not.toContain("job hunting");
+    }
+    for (const k of outcome.kept) {
+      expect(k.keptContent).not.toContain("job hunting");
+    }
+
+    // And the private row is untouched — a group message must not reach it.
+    const { rows } = await getOwnRecord(handle.db, sender);
+    expect(rows.map((r) => r.id)).toContain(priv.id);
   });
 });

@@ -229,23 +229,6 @@ export async function runTurn(
   // follows this same log-and-continue posture; this one didn't, and it
   // should have from the start.
   //
-  // DM-only, and this was found the hard way. `whatdoyouknow` calls
-  // `getOwnRecord`, whose whole point is that it is absolute — it returns a
-  // person every row where they are the subject with no capability or scope
-  // check at all, because "if a person cannot inspect their own record, the
-  // record should not exist" (memory.md). That is right for the *record* and
-  // wrong for the *room*: exposed as a tool in a group, it printed a
-  // member's `private` rows into the group chat verbatim.
-  //
-  // Observed end to end on 2026-08-12: asked "remind me what you know about
-  // my dietary preferences" in the group, Anya answered "you're vegetarian
-  // and avoid dairy" to forty people, from a memory recorded in a DM. Recall
-  // itself was correctly filtered (plan 0001 §4.1's room half) — the tool
-  // path simply bypassed it, so no unit or repository test could have caught
-  // this. Self-inspection is inherently a private act; in a group Anya has
-  // no tool for it and must offer to continue in DM instead.
-  let memoryServer: MemoryToolServerHandle | null = null;
-  //
   // Started for everyone, in every chat, and no longer gated on
   // `ask_own_memory`. Self-inspection is a right rather than a capability —
   // memory.md's own words, "if a person cannot inspect their own record, the
@@ -264,32 +247,31 @@ export async function runTurn(
   // `ask_own_memory` is left in the catalog rather than deleted — removing a
   // capability key is a migration for every deployed org profile, and this
   // decision belongs in an ADR before it becomes a schema change.
-  {
-    try {
-      memoryServer = await startMemoryToolServer({
-        db: deps.db,
-        callerJid: input.senderJid,
-        asker: {
-          jid: input.senderJid,
-          isOrganiser: input.capabilities.has("event_admin"),
-          groupJids,
-          roleTierIds,
-        },
-        organizationId: deps.organizationId,
-        turn: turnScope,
-        // `memory_promote` is the catalog key for "may widen a memory's
-        // audience" — plan 0001 §4.1b calls the same thing `share_scope`, and
-        // Phase 3's own exit criteria say `memory_promote` *is* the grant
-        // mechanism, so this reuses that key rather than minting a second one
-        // for one concept.
-        hasShareCapability: input.capabilities.has("memory_promote"),
-      });
-    } catch (err: unknown) {
-      deps.log.error(
-        { err, senderJid: input.senderJid },
-        "agent: failed to start the per-turn memory tool server — continuing without it",
-      );
-    }
+  let memoryServer: MemoryToolServerHandle | null = null;
+  try {
+    memoryServer = await startMemoryToolServer({
+      db: deps.db,
+      callerJid: input.senderJid,
+      asker: {
+        jid: input.senderJid,
+        isOrganiser: input.capabilities.has("event_admin"),
+        groupJids,
+        roleTierIds,
+      },
+      organizationId: deps.organizationId,
+      turn: turnScope,
+      // `memory_promote` is the catalog key for "may widen a memory's
+      // audience" — plan 0001 §4.1b calls the same thing `share_scope`, and
+      // Phase 3's own exit criteria say `memory_promote` *is* the grant
+      // mechanism, so this reuses that key rather than minting a second one
+      // for one concept.
+      hasShareCapability: input.capabilities.has("memory_promote"),
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, senderJid: input.senderJid },
+      "agent: failed to start the per-turn memory tool server — continuing without it",
+    );
   }
 
   // Same fresh-per-turn reasoning as the memory server, for the same
@@ -508,6 +490,7 @@ export async function runTurn(
         sourceMessageId: input.sourceMessageId,
         messageText: input.text,
         observedAt: input.sentAt,
+        turn: turnScope,
       },
     ).catch((err: unknown) => {
       deps.log.error(

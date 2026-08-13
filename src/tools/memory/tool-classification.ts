@@ -27,7 +27,18 @@
  */
 export type MemoryToolClassification = "read" | "write" | "immediate";
 
-const WRITE_TOOLS = new Set(["forget", "share"]);
+/**
+ * Explicit read list, because the fallback below is `"write"`.
+ *
+ * It used to be the other way round — a `WRITE_TOOLS` set with everything else
+ * falling through to `"read"` — and two comments elsewhere (`turn.ts`,
+ * `permissions.ts`) claimed that arrangement "fails closed". It did the exact
+ * opposite: an unclassified name became a read, went into `preApprovedTools`, and
+ * was therefore pre-approved by the CLI with the permission handler never
+ * invoked. That is precisely the hole the `permittedTools`/`preApprovedTools`
+ * split was written to close, left open by the thing feeding it.
+ */
+const READ_TOOLS = new Set(["whatdoyouknow", "who_can_see"]);
 
 /**
  * Mutating, but deliberately **not** gated — the same judgement `[[retract]]`
@@ -56,5 +67,5 @@ const IMMEDIATE_TOOLS = new Set(["undo_last_change"]);
 
 export function classifyMemoryTool(toolName: string): MemoryToolClassification {
   if (IMMEDIATE_TOOLS.has(toolName)) return "immediate";
-  return WRITE_TOOLS.has(toolName) ? "write" : "read";
+  return READ_TOOLS.has(toolName) ? "read" : "write";
 }

@@ -33,6 +33,7 @@ import type { Embedder } from "../embeddings/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
 import { loadGrantsFor } from "../scope/index.js";
+import type { TurnScope } from "../scope/index.js";
 import { getOwnRecord, insertMemory, idsOf } from "./repository.js";
 import type { MemoryKind, MemoryScope } from "./types.js";
 
@@ -156,6 +157,26 @@ export interface ExtractTurnInput {
   readonly sourceMessageId: string;
   readonly messageText: string;
   readonly observedAt: Date;
+  /**
+   * Where this turn is running, threaded through so the supersede-candidate set
+   * is **room-filtered**.
+   *
+   * Without it this called `getOwnRecord(db, senderJid)` with no turn, taking the
+   * unfiltered DM default — so a message in the group could supersede a `private`
+   * row, and `describeExtraction` then echoed that row's content back into the
+   * group verbatim as "now replaces what I had before: …". A person who told Anya
+   * something privately and later mentioned the topic in the group would have had
+   * the private wording read out to everyone. That is the room axis violated by
+   * the announcement feature, through the very default that `getOwnRecord`'s
+   * `turn` parameter was added to remove.
+   *
+   * Filtering the candidates rather than filtering the echo fixes it at the root:
+   * a row that cannot be spoken here is never a supersede target here, so there
+   * is nothing to leak. The cost is that a group message no longer corrects a
+   * private fact — which is the correct reading of the room rule, and the
+   * correction still works in a DM.
+   */
+  readonly turn: TurnScope;
 }
 
 /**
@@ -228,10 +249,9 @@ export async function extractMemoriesFromTurn(
   // Most recent first, capped — see SUPERSEDE_CANDIDATE_LIMIT. `getOwnRecord`
   // already returns newest-first, so slicing keeps the rows most likely to be
   // contradicted by something said today.
-  const existing = (await getOwnRecord(db, input.senderJid)).rows.slice(
-    0,
-    SUPERSEDE_CANDIDATE_LIMIT,
-  );
+  const existing = (
+    await getOwnRecord(db, input.senderJid, input.turn)
+  ).rows.slice(0, SUPERSEDE_CANDIDATE_LIMIT);
   const existingIds = idsOf(existing);
 
   const client = new Anthropic({ apiKey: config.apiKey });

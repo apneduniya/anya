@@ -249,6 +249,30 @@ Match the sibling `rocky` repo so the team moves between them without friction:
     flag that only affects future writes leaves the existing profile readable.
   - **Scope still governs.** A profile is subject to the same two-axis rule as everything else;
     profiling changes what is *known*, never who may hear it.
+  - **Outside research is link-anchored, never name-anchored** (operator decision, 2026-08-13).
+    Anya does not search for a person by name. She follows a link *someone shared*, and attributes
+    what she finds to that person only once ownership is actually established — not assumed from
+    the fact they posted it.
+
+    This is not a softening of the profiling decision, it is what makes it survivable, and the
+    reason is measured rather than cautious. Name-based person research fails in one dominant way:
+    right fact, wrong person. Published entity-matching baselines put same-name false positives as
+    the primary error mode, biographical claim precision for people without a Wikipedia page is
+    poor (FActScore measured ~42% of atomic biographical claims unsupported across 183 subjects),
+    and UIDAI's own published position is that Indian names do not discriminate well enough to
+    deduplicate on demographics alone — which describes this chapter's members exactly. A shared
+    link removes the disambiguation step entirely: there is no candidate set to pick wrongly from.
+
+    It also happens to be the one shape India's DPDP Act exempts. §3(c)(ii)(A) covers data "made
+    or caused to be made publicly available by … the Data Principal to whom such personal data
+    relates" — a person's own link, shared by them. A conference bio, an employer page, or a third
+    party's post about them is **not** covered, and there is no legitimate-interests basis in DPDP
+    to fall back on (consent under §6, or the closed §7 list, and nothing in §7 fits).
+
+    So: an `identity_match` record is required alongside every externally-sourced claim, carrying
+    the evidence that tied the link to the person and a confidence. A claim inherits the *minimum*
+    of match confidence and claim confidence, and an unverified match yields no attributed claim at
+    all — the page can be read, it just is not recorded as being about anyone.
 
 ## Further Reading
 

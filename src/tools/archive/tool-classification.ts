@@ -9,8 +9,22 @@
  */
 export type ArchiveToolClassification = "read" | "write";
 
+/**
+ * Explicit read list, `"write"` for everything else — including any tool added
+ * later without being classified here.
+ *
+ * This function used to `return "read"` unconditionally, with its own comment
+ * anticipating that "send this attachment back" *"would* be a real write" and
+ * would need "an obvious place to land". It landed, and nothing classified it:
+ * `send_attachment` posts a stored file into a live WhatsApp chat and was being
+ * pre-approved, so it ran with no confirmation. Sending someone's attachment
+ * into a room is exactly the irreversible, other-people-affecting act the gate
+ * exists for.
+ */
+const READ_TOOLS = new Set(["search_chat_history"]);
+
 export function classifyArchiveTool(
-  _toolName: string,
+  toolName: string,
 ): ArchiveToolClassification {
-  return "read";
+  return READ_TOOLS.has(toolName) ? "read" : "write";
 }

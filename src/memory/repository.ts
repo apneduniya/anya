@@ -365,9 +365,9 @@ export interface RecallResult {
  * 2. **Room** — may it be said here? In a group, only that group's own rows.
  *    A DM is the narrowest room, so anything entitled may be said there.
  *
- * `internal` is excluded by construction rather than by an explicit `!=`:
- * it simply appears in no branch of the entitlement clause, so no future edit
- * to a filter can accidentally admit it.
+ * `internal` is excluded by an explicit `!=` in the `live` clause. It used to be
+ * described as excluded "by construction" — that was wrong once grants arrived,
+ * since the grant branch matches on subject and never looks at `scope`.
  *
  * `queryText` empty/whitespace-only degrades to a plain recency-ordered read
  * (still filtered both ways) rather than a `to_tsquery` call on empty input,
@@ -467,6 +467,16 @@ export async function recallRelevantMemories(
   const live = and(
     isNull(memories.validTo),
     isNull(memories.forgottenReason),
+    // Explicit, because the claim that `internal` is excluded "by construction"
+    // was not true. `grantedToAsker` is a branch of the entitlement clause and
+    // matches on grant subject alone — it never looks at `scope` — so one
+    // `scope_grants` row against an internal note would make it recallable and
+    // injectable, while `visible.ts` hard-refuses internal to everyone. The
+    // property was only holding because `shareMemory` happens to reject internal,
+    // i.e. it lived in a different module from the one asserting it. An
+    // Anya-only operational note must never reach a prompt as recalled context,
+    // whatever any grant says.
+    ne(memories.scope, "internal"),
     rapportGate,
   );
 
