@@ -6,6 +6,7 @@
  * directory plus one line here.
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
+import { runSchedulerTick } from "./scheduler/tick.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import {
@@ -46,6 +47,10 @@ const GROUP_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
 /** Force-exit if graceful shutdown hasn't completed within this long. */
 const SHUTDOWN_WATCHDOG_MS = 10_000;
+
+/** How often the scheduler checks for due automations (plan 0004) — cron
+ * granularity is minute-level, so anything finer buys nothing. */
+const AUTOMATION_SCHEDULER_INTERVAL_MS = 60 * 1000;
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -334,6 +339,32 @@ async function start({
     runGroupSync();
     const syncTimer = setInterval(runGroupSync, GROUP_SYNC_INTERVAL_MS);
     syncTimer.unref();
+  }
+
+  // Needs a resolved organization (`automations.organization_id` is NOT
+  // NULL) — absent that, there is nowhere for a `create_automation` call to
+  // have stored anything yet, so there is nothing to poll for.
+  if (organization) {
+    const orgId = organization.id;
+    const runTick = (): void => {
+      void runSchedulerTick({
+        db,
+        clock: systemClock,
+        log,
+        sessionFactory,
+        mainModel: config.model.main,
+        provider,
+        whatsapp: transport,
+        organizationId: orgId,
+      }).catch((err: unknown) => {
+        log.error({ err }, "scheduler tick failed");
+      });
+    };
+    const schedulerTimer = setInterval(
+      runTick,
+      AUTOMATION_SCHEDULER_INTERVAL_MS,
+    );
+    schedulerTimer.unref();
   }
 
   let shuttingDown = false;

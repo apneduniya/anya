@@ -24,6 +24,14 @@ import {
   CONNECTIONS_TOOL_NAMES,
 } from "../tools/connections/server.js";
 import {
+  AUTOMATIONS_MCP_SERVER_NAME,
+  AUTOMATIONS_TOOL_NAMES,
+} from "../tools/automations/server.js";
+import {
+  AUTOMATION_OUTPUT_MCP_SERVER_NAME,
+  AUTOMATION_OUTPUT_TOOL_NAMES,
+} from "../tools/automations/output-server.js";
+import {
   connectionIdFromServerName,
   externalUserIdFor,
   pipedreamServerName,
@@ -50,6 +58,8 @@ const KNOWN_MCP_SERVER_NAMES = [
   ARCHIVE_MCP_SERVER_NAME,
   ROLES_MCP_SERVER_NAME,
   CONNECTIONS_MCP_SERVER_NAME,
+  AUTOMATIONS_MCP_SERVER_NAME,
+  AUTOMATION_OUTPUT_MCP_SERVER_NAME,
 ] as const;
 
 export {
@@ -57,6 +67,8 @@ export {
   ARCHIVE_TOOL_NAMES,
   ROLES_TOOL_NAMES,
   CONNECTIONS_TOOL_NAMES,
+  AUTOMATIONS_TOOL_NAMES,
+  AUTOMATION_OUTPUT_TOOL_NAMES,
 };
 
 /**

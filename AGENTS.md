@@ -18,9 +18,11 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > multi-group `chapter_groups` — ADR 0013, chat-driven role management — plan 0001 §6b),
 > `agent/` + `tools/pipedream/` + `tools/roles/` + `tools/connections/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
-> images + `transport/mock/` (ADR 0012), and an extensible trigger-rule pipeline
+> images + `transport/mock/` (ADR 0012), an extensible trigger-rule pipeline
 > (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
-> ADR 0013) exist; everything above them does not yet. Paths marked *planned*
+> ADR 0013), and `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
+> (plan 0004 — standing, chat-created automations: a schedule/event trigger, a narrow-tool-surface
+> agent firing, deterministic post-firing sharing) exist; everything above them does not yet. Paths marked *planned*
 > below describe the agreed target, not the current tree — **verify a path exists before
 > referencing it.**
 
@@ -195,6 +197,27 @@ Application layout — **built** vs *planned*:
   `organisers`) through the same `resolveGroupTargetByLabel` roles already uses and the same
   `canWidenConnectionScope` attenuation rule `tools/pipedream/scope.ts` already enforces at read time —
   widening to a group you're not currently in is refused.
+- **`src/tools/automations/`** (plan 0004) - `create_automation`/`list_automations`/
+  `revoke_automation`, mounted for everyone like `tools/connections/` (no capability gate — a
+  firing is bounded by its owner's own real, freshly-resolved capabilities, never elevated).
+  `create_automation` is write-classified — the single confirmation this whole feature has, since
+  every firing after it runs with none (operator decision, 2026-08-14: "automation should run by its
+  own otherwise it makes no sense to call it automated"). `output-server.ts`'s `create_document` is
+  the one tool mounted *inside* a firing (`agent/automation-turn.ts`), classified `"immediate"` —
+  ungated, since nobody is present to ask — and it is the only tool a firing has: no memory `share`
+  tool, no Pipedream tools, on purpose. Who a firing's output gets shared with is
+  `automations.share_targets`, fixed at creation and applied by code after the model finishes via
+  the same `insertGrant` every other share already uses — never re-derived from what the model
+  produced, which is the property that survives even a fully autonomous run (core rule 2). Verified
+  live: a spoofed/injected attempt to widen sharing mid-firing has zero effect
+  (`scheduler/tick.live.test.ts`'s "never grants a group outside the automation's own pre-approved
+  targets").
+- **`src/agent/automation-turn.ts`** (plan 0004) - `runAutomationTurn`, deliberately not `turn.ts`'s
+  `runTurn` reused — a firing gets its own minimal session (persona system prompt on the `"report"`
+  surface + the automation's fixed instructions + the trigger payload quoted as untrusted data),
+  never the full capability-resolved tool surface a real chat turn mounts. Records one synthetic
+  `messages` row per firing as every created memory's required provenance, then applies
+  `share_targets` via `scope/grants.ts`'s `insertGrant` after the session closes.
 - **`src/transport/mock/`** - `createMockTransport` (ADR 0012) — a `WhatsAppTransport` adapter
   driven by a human via `scripts/mock-whatsapp.ts`'s terminal REPL, not by test code (`fake/`'s
   role). `fixtures.ts` seeds a self-contained mock organization (`slug: "anya-mock"`) with six
@@ -203,8 +226,15 @@ Application layout — **built** vs *planned*:
 - *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
 - *`src/social/listen/`* - Listening adapters behind the `ListeningProvider` port.
 - *`src/insights/`* - Handle extraction, aggregation, sentiment, baselines.
-- *`src/scheduler/`* - Tick, rule evaluation, the speak gate.
-- *`src/rules/`* - One file per proactive rule.
+- **`src/scheduler/`** (plan 0004, partially built) - `tick.ts`'s `runSchedulerTick` polls
+  `automations` for due schedule-triggered rows (`croner`'s pure `nextRun` calculator, never its own
+  live timer per automation) and `automation_events` for pending event-triggered ones, both claimed
+  via a guarded conditional update so two overlapping ticks can't double-fire the same thing. *Still
+  planned*: evaluating the hardcoded proactive rules below and the speak gate for them — a
+  conceptually adjacent but distinct concern from user-created automations, plausibly unified into
+  the same tick later rather than a second poller.
+- *`src/rules/`* - One file per proactive rule (still unbuilt — not the same thing as an
+  operator-created `automations` row; see `src/scheduler/`'s note).
 
 **Dependency direction is one-way downward.** `rules/` may use `insights/` and `db/`; `insights/`
 may use `db/` and `lib/`; `lib/` depends on nothing internal. `src/index.ts` is the composition

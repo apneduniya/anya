@@ -49,6 +49,7 @@ import {
   resolveDefaultProvider,
 } from "../src/agent/rocky/index.js";
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
+import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
@@ -93,7 +94,9 @@ function printCast(
     `  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`,
   );
   process.stdout.write(
-    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :help  :quit\n" +
+    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :help  :quit\n" +
+      "  :tick runs one scheduler pass now (plan 0004 — due/pending automations fire immediately,\n" +
+      "  instead of waiting for the real interval).\n" +
       "Anything else is sent as a message from whoever you're acting as.\n" +
       'Include "@anya" in your message to address her (isMentioned) — a\n' +
       "message that doesn't address her is correctly ignored, same as real chat.\n\n",
@@ -336,6 +339,23 @@ async function main(): Promise<void> {
           }
           activePerson = chosen;
           process.stdout.write(`Now acting as ${activePerson.pushName}.\n`);
+          break;
+        }
+        case "tick": {
+          process.stdout.write("Running one scheduler tick...\n");
+          await runSchedulerTick({
+            db,
+            clock: systemClock,
+            log,
+            sessionFactory,
+            mainModel: config.model.main,
+            provider,
+            whatsapp: transport,
+            organizationId: organization.id,
+          }).catch((err: unknown) => {
+            process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
+          });
+          process.stdout.write("Tick done — check automation_runs / list_automations.\n");
           break;
         }
         case "chat": {

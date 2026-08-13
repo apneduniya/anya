@@ -31,6 +31,12 @@ import { ROLES_MCP_SERVER_NAME } from "../tools/roles/server.js";
 import { classifyRolesTool } from "../tools/roles/tool-classification.js";
 import { CONNECTIONS_MCP_SERVER_NAME } from "../tools/connections/server.js";
 import { classifyConnectionsTool } from "../tools/connections/tool-classification.js";
+import { AUTOMATIONS_MCP_SERVER_NAME } from "../tools/automations/server.js";
+import { AUTOMATION_OUTPUT_MCP_SERVER_NAME } from "../tools/automations/output-server.js";
+import {
+  classifyAutomationOutputTool,
+  classifyAutomationsTool,
+} from "../tools/automations/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
@@ -200,11 +206,15 @@ async function decide(
             ? classifyRolesTool(bareToolName)
             : serverName === CONNECTIONS_MCP_SERVER_NAME
               ? classifyConnectionsTool(bareToolName)
-              : await classifyPipedreamRequest(
-                  deps.db,
-                  request.toolName,
-                  bareToolName,
-                );
+              : serverName === AUTOMATIONS_MCP_SERVER_NAME
+                ? classifyAutomationsTool(bareToolName)
+                : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
+                  ? classifyAutomationOutputTool(bareToolName)
+                  : await classifyPipedreamRequest(
+                      deps.db,
+                      request.toolName,
+                      bareToolName,
+                    );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through

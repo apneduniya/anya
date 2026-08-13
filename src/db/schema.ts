@@ -1186,3 +1186,156 @@ export const pipedreamToolCache = pgTable(
     uniqueIndex("pipedream_tool_cache_app_tool_key").on(t.appSlug, t.toolName),
   ],
 );
+
+/** `"schedule"` fires by cron expression; `"event"` fires when a matching row
+ * lands in `automation_events`. Deliberately just these two — plan 0004's own
+ * research found neither Pipedream nor OpenClaw exposes a safe way to let an
+ * LLM author new automation *logic* from scratch, only to parameterize a
+ * fixed shape, so the fixed shapes an automation can be *triggered by* are a
+ * closed set here too, extended by adding a case, never by user input. */
+export const automationTriggerKindEnum = pgEnum("automation_trigger_kind", [
+  "schedule",
+  "event",
+]);
+
+/**
+ * One person's standing automation (plan 0004, operator decision
+ * 2026-08-14: "automation should run by its own otherwise it makes no sense
+ * to call it automated"). Everything about *whether this may act at all* is
+ * decided once, here, at creation — `agent/automation-turn.ts` never asks
+ * again per firing, which is the whole point and the whole risk, so the two
+ * columns that bound that risk are load-bearing:
+ *
+ * - `instructions` is fixed at creation. A firing's trigger payload (an
+ *   event's content, or just "you were scheduled") is untrusted data handed
+ *   to the model *alongside* this fixed task, exactly like any other
+ *   untrusted text in this codebase (`agent/untrusted.ts`) — the payload can
+ *   never rewrite what the automation was approved to do.
+ * - `shareTargets` is fixed at creation and applied by code after the model
+ *   finishes, never re-derived from what the model produced. This is the
+ *   one guarantee that survives even a fully autonomous run: the model
+ *   writes content, it never decides who sees it (core rule 2).
+ */
+export const automations = pgTable(
+  "automations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Whose capabilities a firing resolves — fresh, every firing, the same
+     * "never cache access" rule `identity/sync.ts` already follows. Not
+     * necessarily who typed `create_automation`: an admin could set one up
+     * for someone else, though `tools/automations/server.ts` doesn't do
+     * that yet. */
+    ownerJid: text("owner_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    label: text("label").notNull(),
+    triggerKind: automationTriggerKindEnum("trigger_kind").notNull(),
+    /** `{cron: string}` for `"schedule"`; `{source: string}` for `"event"` —
+     * the tag `automation_events.source` is matched against. Not a fixed
+     * column pair because the two trigger kinds share nothing else. */
+    triggerConfig: jsonb("trigger_config")
+      .$type<{ cron: string } | { source: string }>()
+      .notNull(),
+    instructions: text("instructions").notNull(),
+    /** `GrantSubject[]` (`scope/types.ts`), serialized. Applied via
+     * `insertGrant` after every firing that produces a memory — never read
+     * by the model, never mounted as a tool the automation turn could call
+     * itself (see this table's own header note). */
+    shareTargets: jsonb("share_targets")
+      .$type<
+        readonly (
+          | { readonly kind: "person"; readonly jid: string }
+          | { readonly kind: "role"; readonly roleTierId: string }
+          | { readonly kind: "group"; readonly groupJid: string }
+        )[]
+      >()
+      .notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => contacts.jid),
+    createdAt: now(),
+    /** Non-null once revoked — tombstone, same posture as
+     * `pipedream_connections.revokedAt`. */
+    revokedAt: ts("revoked_at"),
+    /** Null until the first firing. The scheduler's own due-check for
+     * `"schedule"` automations (`croner`'s `nextRun(lastRunAt ?? createdAt)`);
+     * unused for `"event"` automations, which are driven by
+     * `automation_events.processedAt` instead. */
+    lastRunAt: ts("last_run_at"),
+  },
+  (t) => [
+    index("automations_org_active_idx").on(t.organizationId, t.revokedAt),
+    index("automations_owner_idx").on(t.ownerJid),
+  ],
+);
+
+/**
+ * The generic inbound queue for `"event"`-triggered automations. Nothing in
+ * this codebase writes to this table yet except tests — the real writer is
+ * external (e.g. a hand-built Pipedream workflow watching a Gmail inbox,
+ * doing a plain `pg` insert as its last step). That's deliberate: plan
+ * 0004's research found Pipedream's own Workflows REST API needs a
+ * `template_id` from a workflow a human already built in their visual
+ * editor, and its official SDK exposes only `invoke`/`invokeForExternalUser`
+ * — there is no verified way for Anya to author a new workflow's *logic*
+ * herself. So the boundary is exactly here: whatever detects "an email
+ * arrived" is built once, by a human, outside this codebase; this table is
+ * the one thing it needs to know how to write to.
+ */
+export const automationEvents = pgTable(
+  "automation_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Matched against `automations.trigger_config->>'source'` — a free tag
+     * the external writer and the automation's own creator agree on out of
+     * band (e.g. "sponsor-inbox"), not a table this schema enumerates. */
+    source: text("source").notNull(),
+    payload: jsonb("payload").notNull(),
+    receivedAt: ts("received_at").notNull().defaultNow(),
+    /** Null means still pending. Consumed at most once — the scheduler
+     * claims a row with a guarded conditional UPDATE before acting on it,
+     * the same race-safety `confirmation.ts`'s `resolveConfirmation`
+     * already relies on for the identical reason (two ticks must not both
+     * process the same event). */
+    processedAt: ts("processed_at"),
+  },
+  (t) => [
+    index("automation_events_pending_idx")
+      .on(t.organizationId, t.source, t.receivedAt)
+      .where(sql`${t.processedAt} IS NULL`),
+  ],
+);
+
+/**
+ * The audit log every firing writes to, success or failure — "why did my
+ * automation not run" and "what did it actually do" both have to be
+ * answerable after the fact, since nobody is watching a firing happen live
+ * the way a chat turn is watched by the person who sent the message.
+ */
+export const automationRuns = pgTable(
+  "automation_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    automationId: uuid("automation_id")
+      .notNull()
+      .references(() => automations.id, { onDelete: "cascade" }),
+    /** Which pending event this firing consumed, if this was an
+     * `"event"`-triggered run. Null for `"schedule"` firings. */
+    eventId: uuid("event_id").references(() => automationEvents.id),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    completedAt: ts("completed_at"),
+    outcome: text("outcome").$type<"success" | "error">(),
+    /** The memory this firing produced and shared, if any — a firing that
+     * calls `create_document` zero times (the model decided nothing was
+     * worth recording) is a legitimate, non-error outcome. */
+    memoryId: uuid("memory_id").references(() => memories.id),
+    errorDetail: text("error_detail"),
+  },
+  (t) => [index("automation_runs_automation_idx").on(t.automationId)],
+);

@@ -67,6 +67,12 @@ import {
 } from "../tools/connections/server.js";
 import { classifyConnectionsTool } from "../tools/connections/tool-classification.js";
 import {
+  AUTOMATIONS_MCP_SERVER_NAME,
+  AUTOMATIONS_TOOL_NAMES,
+  startAutomationsToolServer,
+} from "../tools/automations/server.js";
+import { classifyAutomationsTool } from "../tools/automations/tool-classification.js";
+import {
   buildPipedreamMcpServerConfig,
   type PipedreamConfig,
 } from "../tools/pipedream/index.js";
@@ -152,7 +158,7 @@ export interface RunTurnDeps {
  * CLI-backed turn failed in `pnpm mock:whatsapp` with nothing to debug from).
  * `??=` keeps the *first* error if more than one arrives before "done".
  */
-function consumeEvent(
+export function consumeEvent(
   event: RockyEvent,
   state: { text: string; isError: boolean; errorDetail: string | null },
 ): "continue" | "done" {
@@ -469,6 +475,31 @@ export async function runTurn(
     }
   }
 
+  // Mounted for everyone, no capability gate — plan 0004's own model:
+  // setting up a standing automation needs no special privilege beyond
+  // whatever the automation's own firing will later be bounded by (its
+  // owner's real, freshly-resolved capabilities at firing time, never
+  // elevated). The one real gate is `create_automation`'s own write
+  // classification — the single confirmation this whole feature has.
+  let automationsServer: Awaited<
+    ReturnType<typeof startAutomationsToolServer>
+  > | null = null;
+  if (deps.organizationId !== null) {
+    try {
+      automationsServer = await startAutomationsToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        organizationId: deps.organizationId,
+        groupJids,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn automations tool server — continuing without it",
+      );
+    }
+  }
+
   const fullMcpServers = {
     ...mcpServers,
     ...(memoryServer
@@ -500,6 +531,14 @@ export async function runTurn(
           [CONNECTIONS_MCP_SERVER_NAME]: {
             type: "http" as const,
             url: connectionsServer.url,
+          },
+        }
+      : {}),
+    ...(automationsServer
+      ? {
+          [AUTOMATIONS_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: automationsServer.url,
           },
         }
       : {}),
@@ -537,11 +576,18 @@ export async function runTurn(
         classification: classifyConnectionsTool(name),
       }))
     : [];
+  const automationsTools = automationsServer
+    ? AUTOMATIONS_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(AUTOMATIONS_MCP_SERVER_NAME, name),
+        classification: classifyAutomationsTool(name),
+      }))
+    : [];
   const selfHostedTools = [
     ...memoryTools,
     ...archiveTools,
     ...rolesTools,
     ...connectionsTools,
+    ...automationsTools,
   ];
 
   const fullPermittedTools = [
@@ -674,6 +720,12 @@ export async function runTurn(
       deps.log.error(
         { err, senderJid: input.senderJid },
         "agent: failed to close the per-turn connections tool server",
+      );
+    });
+    await automationsServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn automations tool server",
       );
     });
   }
