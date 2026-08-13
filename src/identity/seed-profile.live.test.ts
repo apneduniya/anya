@@ -234,6 +234,26 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
     expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID, WEB3_JID].sort());
   });
 
+  it("rolls back the upserts too when a later group fails validation", async () => {
+    // Atomicity, not just ordering. Without one transaction around the whole
+    // seed, the valid group ahead of the bad one would already have committed
+    // its own row — leaving a half-applied profile behind a `fatal:` message,
+    // i.e. the operator believing nothing changed while routing had.
+    await expect(
+      seedOrganizationProfile(
+        handle.db,
+        profile([
+          { jid: LEADERSHIP_JID, label: "Leadership" },
+          { jid: MEMBERS_JID, label: "Members (new, valid)" },
+          { jid: WEB3_JID, label: "Ghost", domainSlug: "no-such-domain" },
+        ]),
+      ),
+    ).rejects.toThrow(/unknown domain slug/);
+
+    expect(await storedRow(MEMBERS_JID)).toBeUndefined();
+    expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID, WEB3_JID].sort());
+  });
+
   it("refuses an unknown domain slug without deleting anything", async () => {
     await expect(
       seedOrganizationProfile(

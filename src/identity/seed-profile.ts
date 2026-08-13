@@ -52,12 +52,35 @@ export interface SeedResult {
   readonly removedGroups: readonly RemovedGroup[];
 }
 
+/** The transaction handle drizzle hands `db.transaction`'s callback. Derived
+ * from `Db` rather than named directly so it cannot drift from it. */
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/**
+ * One transaction for the whole seed, because the group half both writes and
+ * *deletes*: without it, each statement commits on its own, and a connection
+ * dropped between the upserts and the delete would leave the new rows applied
+ * and the stale ones still live — a seed that printed `fatal:` but had
+ * silently changed where Anya answers. All-or-nothing means a failed seed is
+ * always a no-op, and the fix is re-running the same command.
+ *
+ * The org/domain/tier upserts are inside it too. They were individually
+ * idempotent before, so this is not a behaviour change for them so much as
+ * one honest boundary instead of four independent ones.
+ */
 export async function seedOrganizationProfile(
   db: Db,
   profile: OrganizationProfile,
 ): Promise<SeedResult> {
+  return db.transaction((tx) => seedWithinTransaction(tx, profile));
+}
+
+async function seedWithinTransaction(
+  tx: Tx,
+  profile: OrganizationProfile,
+): Promise<SeedResult> {
   const creatorContacts = [...(profile.creatorContacts ?? [])];
-  const [org] = await db
+  const [org] = await tx
     .insert(organizations)
     .values({
       slug: profile.slug,
@@ -73,7 +96,7 @@ export async function seedOrganizationProfile(
   if (!org) throw new Error("organization upsert returned no row");
 
   for (const domain of profile.domains) {
-    await db
+    await tx
       .insert(domains)
       .values({
         organizationId: org.id,
@@ -94,7 +117,7 @@ export async function seedOrganizationProfile(
   }
 
   for (const tier of profile.roleTiers) {
-    await db
+    await tx
       .insert(roleTiers)
       .values({
         organizationId: org.id,
@@ -144,7 +167,7 @@ export async function seedOrganizationProfile(
   for (const group of desired) {
     let domainId: string | null = null;
     if (group.domainSlug) {
-      const domainRow = await db.query.domains.findFirst({
+      const domainRow = await tx.query.domains.findFirst({
         where: and(
           eq(domains.organizationId, org.id),
           eq(domains.slug, group.domainSlug),
@@ -159,7 +182,7 @@ export async function seedOrganizationProfile(
     }
 
     const audienceTiers = [...(group.audienceTiers ?? [])];
-    await db
+    await tx
       .insert(chapterGroups)
       .values({
         organizationId: org.id,
@@ -177,16 +200,15 @@ export async function seedOrganizationProfile(
 
   // Delete-what's-missing, after the upserts so a JID *edit* reads as a move
   // (new row written, old row dropped) rather than a delete-then-recreate that
-  // would briefly leave the organization with no groups at all. It is also the
-  // only irreversible step in this function, so it deliberately sits after
-  // every throwing path above (bad JID, unknown domain slug): a profile that
-  // fails validation removes nothing at all, and re-running after the fix
-  // converges normally.
+  // would briefly leave the organization with no groups at all. Ordering it
+  // last also keeps the destructive step behind every throwing path above
+  // (bad JID, unknown domain slug) — belt and braces with the surrounding
+  // transaction, which would roll it back anyway.
   //
   // The empty-set branch exists because `notInArray(col, [])` is not a
   // universally-true predicate in drizzle — an empty `IN ()` list is invalid
   // SQL, so the condition has to be dropped rather than passed through.
-  const removedGroups = await db
+  const removedGroups = await tx
     .delete(chapterGroups)
     .where(
       desiredJids.size > 0
