@@ -366,8 +366,13 @@ export async function runTurn(
   ];
   const fullPreApprovedTools = [
     ...preApprovedTools,
+    // `immediate` joins the reads: it is deliberately ungated, so making the CLI
+    // ask about it would only add a round trip to an action whose whole point is
+    // not waiting.
     ...selfHostedTools
-      .filter((t) => t.classification === "read")
+      .filter(
+        (t) => t.classification === "read" || t.classification === "immediate",
+      )
       .map((t) => t.qualified),
   ];
 

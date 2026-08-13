@@ -146,7 +146,16 @@ async function decide(
         : serverName === ARCHIVE_MCP_SERVER_NAME
           ? classifyArchiveTool(bareToolName)
           : classifyTool(bareToolName);
-    if (classification === "read") {
+    if (classification === "read" || classification === "immediate") {
+      // `immediate` is mutating but ungated on purpose — see
+      // `tools/memory/tool-classification.ts`. Logged rather than waved through
+      // silently, so an ungated write still leaves a trace someone can audit.
+      if (classification === "immediate") {
+        deps.log.info(
+          { toolName: bareToolName, senderJid: deps.senderJid },
+          "agent: allowing an immediate (ungated) mutating tool — delay would be the harm here",
+        );
+      }
       return { behavior: "allow" };
     }
 

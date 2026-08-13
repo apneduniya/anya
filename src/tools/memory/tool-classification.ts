@@ -25,16 +25,36 @@
  * becomes irreversible — which is exactly the "generalized write-confirmation
  * gate" ADR 0011 §5 was built for, rather than a check bolted on afterwards.
  */
-export type MemoryToolClassification = "read" | "write";
+export type MemoryToolClassification = "read" | "write" | "immediate";
 
-// `undo_last_change` is a write, so it is gated like any other. That is
-// deliberate even though it is a *corrective* action: it tombstones a row and
-// resurrects another, and the model reaching for it on a vague "that's wrong"
-// would quietly rewrite history. Unlike `[[retract]]` — where delay is the harm,
-// because a leak stays visible while she asks — nothing gets worse in the second
-// it takes to confirm an undo.
-const WRITE_TOOLS = new Set(["forget", "share", "undo_last_change"]);
+const WRITE_TOOLS = new Set(["forget", "share"]);
+
+/**
+ * Mutating, but deliberately **not** gated — the same judgement `[[retract]]`
+ * makes, applied to a tool.
+ *
+ * `undo_last_change` reverses a replacement in the caller's **own** record and
+ * touches nothing else and nobody else. Gating it gets the trade backwards: the
+ * thing being undone is, by assumption, a claim the person says they never made,
+ * so it sits live in their record — recallable, quotable — for as long as the
+ * confirmation round trip takes. Delay is the harm, exactly as with a leaked
+ * message.
+ *
+ * The control is visibility rather than permission: the tool reports what it put
+ * back and what it removed, so a wrong undo is objectable in the next breath.
+ * That is the same mechanism that makes an unannounced supersession safe, and it
+ * is what an earlier version of this comment traded away for a confirmation
+ * prompt that bought nothing.
+ *
+ * The criterion for putting something here, so this does not become a hole:
+ * the action affects only the caller's own record, its harm-of-delay exceeds its
+ * harm-of-mistake, and its effect is stated plainly to the person in the same
+ * turn. `forget` fails the second test (nothing gets worse while she asks) and
+ * `share` fails the first (it affects other people), so both stay gated.
+ */
+const IMMEDIATE_TOOLS = new Set(["undo_last_change"]);
 
 export function classifyMemoryTool(toolName: string): MemoryToolClassification {
+  if (IMMEDIATE_TOOLS.has(toolName)) return "immediate";
   return WRITE_TOOLS.has(toolName) ? "write" : "read";
 }

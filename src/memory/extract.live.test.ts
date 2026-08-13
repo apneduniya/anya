@@ -309,3 +309,43 @@ describe("undo restores what a supersession replaced", () => {
     await handle.db.delete(contacts).where(eq(contacts.jid, other));
   });
 });
+
+describe("undo is bounded, since it is ungated", () => {
+  it("will not reach back past its recency window", async () => {
+    const token = `oldhaven ${randomUUID().slice(0, 8)}`;
+    const original = await insertMemory(handle.db, {
+      subjectJid: sender,
+      scope: "private",
+      scopeGroupJid: null,
+      kind: "preference",
+      content: `I prefer morning sessions ${token}`,
+      sourceMessageId,
+      authoredByJid: sender,
+      observedAt: new Date(),
+    });
+    await extractWithOutcome(`I prefer evening sessions now ${token}`);
+
+    // A zero-length window stands in for "that supersession was months ago".
+    // Restoring something the person superseded long ago is not an undo, it is a
+    // surprise they have no reason to connect to what they just said — and with
+    // no confirmation prompt in the way, this bound is what stops it.
+    const tooOld = await restoreSupersededMemory(
+      handle.db,
+      sender,
+      () => new Date(),
+      0,
+    );
+    expect(tooOld.result).toBe("nothing_to_restore");
+
+    // Within the window it still works, so the bound is what refused, not a
+    // broken query.
+    const inWindow = await restoreSupersededMemory(
+      handle.db,
+      sender,
+      () => new Date(),
+    );
+    expect(inWindow.result).toBe("restored");
+    const live = (await getOwnRecord(handle.db, sender)).rows.map((r) => r.id);
+    expect(live).toContain(original.id);
+  });
+});

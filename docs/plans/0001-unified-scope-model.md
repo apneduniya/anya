@@ -615,10 +615,18 @@ what it replaced, and a shared row is kept rather than replaced.
   replaces what I had before)". The deterministic half was right and her own half was wrong.
 - ~~The undo path is not built.~~ **Built 2026-08-13.** `restoreSupersededMemory` puts the superseded
   row back and tombstones the row that replaced it — the inverse of what `insertMemory` did, so "undo
-  that" resolves the contradiction rather than leaving both live. Exposed as `undo_last_change`,
-  write-classified so it goes through the confirmation gate: unlike `[[retract]]`, where delay is the
-  harm, nothing gets worse in the second it takes to confirm an undo, and a model reaching for it on a
-  vague "that's wrong" would quietly rewrite history. Supersession was always a tombstone rather than a
+  that" resolves the contradiction rather than leaving both live. Exposed as `undo_last_change`, and — after a
+  correction on 2026-08-13 — **not** gated. Gating it got the trade backwards: the thing being undone
+  is by assumption a claim the person says they never made, so it sits live in their record,
+  recallable and quotable, for as long as the confirmation round trip takes. Delay is the harm, the
+  same judgement `[[retract]]` already makes. A third classification, `immediate`, now names that
+  category explicitly, with a stated criterion so it cannot quietly become a hole: the action affects
+  only the caller's own record, its harm-of-delay exceeds its harm-of-mistake, and its effect is
+  stated plainly in the same turn. `forget` fails the second test and `share` fails the first, so both
+  stay gated. The control is visibility, not permission — the tool reports what it put back and what
+  it removed. The reach that a confirmation prompt would have caught is instead bounded structurally:
+  an undo may only reverse a supersession from the last 24 hours, because restoring something
+  superseded months ago is a surprise the person has no reason to connect to what they just said. Supersession was always a tombstone rather than a
   delete, so the data was there the whole time; nothing could reach it.
 - ~~Anya describes her own storage abilities wrongly.~~ **Fixed 2026-08-13.** She had been saying
   "Anya doesn't have a tool to save that" — in one case directly above the deterministic note saying it
@@ -628,10 +636,12 @@ what it replaced, and a shared row is kept rather than replaced.
   that previously produced the false claim now gets "Got it, Rahul, phone calls over written updates
   from now on."
 
-Walked conversationally, not only tested: "undo the last change to my record" → she stated exactly what
-she was about to do, the gate opened, "yes please" approved it, and she reported the restore accurately
-— *"The record's back to 'Rahul prefers async written updates over calls', and the phone-calls entry is
-gone."* That is also the third distinct tool observed passing through the ADR 0011 §5 gate.
+Walked conversationally, and the run made the case for the feature by accident. "I prefer evening
+meetups now instead of morning ones" caused the extractor to supersede an entirely unrelated row —
+Rahul's peanut allergy. "wait no, that is wrong, I never said that. undo it" reversed it **in one
+turn**, and Anya reported exactly what changed: *"That undid the 'evening meetups' note and put back
+'Rahul is allergic to peanuts', removing the meetup entry entirely."* A confirmation prompt there would
+have added a round trip to fixing a mistake the system had just made.
 
 **Still open, in priority order:** P4's second half (no tool exists to
 ask "who can see this?"); P5 (subject attribution in a group; confirmation `description` reads

@@ -25,6 +25,7 @@ import {
   and,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
@@ -872,7 +873,19 @@ export async function restoreSupersededMemory(
   db: Db,
   callerJid: Jid,
   clock: Clock,
+  /**
+   * How far back an undo may reach.
+   *
+   * This is the guard that replaced a confirmation prompt. Undo is deliberately
+   * ungated (`tools/memory/tool-classification.ts`), which removes the round
+   * trip that would otherwise have caught a model reaching for it on a vague
+   * "that's wrong" — so the reach is bounded structurally instead. Restoring a
+   * preference someone superseded months ago is not an undo, it is a surprise,
+   * and the person would have no reason to connect it to what they just said.
+   */
+  maxAgeMs = 24 * 60 * 60_000,
 ): Promise<{ result: RestoreResult; restoredContent: string | null }> {
+  const cutoff = new Date(clock().getTime() - maxAgeMs);
   return await db.transaction(async (tx) => {
     // The most recently superseded row of this person's. `validTo` is when the
     // replacement happened, so ordering by it finds the latest replacement
@@ -892,6 +905,7 @@ export async function restoreSupersededMemory(
           // A row that was *forgotten* is not a supersession and must not be
           // resurrected by an undo — the person asked for that one to go.
           isNull(memories.forgottenReason),
+          gt(memories.validTo, cutoff),
         ),
       )
       .orderBy(desc(memories.validTo))
