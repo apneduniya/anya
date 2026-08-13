@@ -146,6 +146,20 @@ export function canShare(asker: Asker, request: ShareRequest): ShareDecision {
     return { allowed: false, refusal: "target_group_not_joined" };
   }
 
+  // **There is deliberately no equivalent rule for `role`, and the asymmetry is
+  // load-bearing rather than an omission.**
+  //
+  // Rule 3 above exists because a group *is a room*: sharing into one makes the
+  // content speakable there, which is a wider disclosure surface than a
+  // non-member has, so it would be a way to leak into a room you cannot see.
+  // A role is not a room. A role grant widens *entitlement only* — provably, not
+  // by convention: `grantedIntoGroup` matches `subject_kind = 'group'` and
+  // nothing else, so no role grant can make anything speakable anywhere new.
+  //
+  // And a "you may only share with a role you hold" rule would block the obvious
+  // legitimate case — an ordinary member handing something to the organisers.
+  // Requiring them to be an organiser first gets the direction exactly backwards.
+
   // Rule 1 — the subject may always share their own record. Consent, not
   // permission: gating this would contradict the project's non-negotiable that
   // a person's record is theirs.

@@ -633,7 +633,12 @@ describe("[[retract]] — unsending a leak", () => {
       ],
     });
     handleIncomingMessage(baseDeps(transport, leak.factory), groupMessage());
-    await flushQuiet();
+    // Poll for the leak's own send rather than sleeping past it: the retract turn
+    // below can only find a run to delete once this message is recorded.
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "the leak to be sent",
+    );
 
     const retract = createFakeRockySession({
       events: [
@@ -645,7 +650,22 @@ describe("[[retract]] — unsending a leak", () => {
       ],
     });
     handleIncomingMessage(baseDeps(transport, retract.factory), groupMessage());
-    await flushQuiet();
+    // Wait for the retract turn's own reply, which `handle-message.ts` sends
+    // *after* the delete attempt and the `markRetracted` that follows it — so its
+    // arrival is the signal that the whole retraction path has run, in both the
+    // succeeded and the refused case.
+    //
+    // Both of the callers that read the database rather than the transport were
+    // failing before this. They ran their query the moment the helper returned,
+    // and the helper's fixed 8s wait was not enough for the retract turn's chain
+    // to reach `markRetracted` — so "no retracted row" and "no couldn't-unsend
+    // note" were both just reads that arrived early. The sibling test that polls
+    // `deletedMessages` passed throughout, which is what made this look like a
+    // product bug rather than a racing assertion.
+    await flushUntil(
+      () => transport.sentMessages.length >= 2,
+      "the retract turn's reply",
+    );
     return marker;
   }
 

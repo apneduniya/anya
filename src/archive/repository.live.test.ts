@@ -1,4 +1,5 @@
 import type { TurnScope } from "../scope/index.js";
+import { insertGrant, revokeGrantsForResource } from "../scope/index.js";
 /**
  * Proves the archive's safety-critical property against a real Postgres:
  * a DM message is visible only to its own participant or an asker who
@@ -11,12 +12,19 @@ import type { TurnScope } from "../scope/index.js";
 import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { attachments, contacts, messages } from "../db/schema.js";
+import {
+  attachments,
+  contacts,
+  messages,
+  organizations,
+  roleTiers,
+  scopeGrants,
+} from "../db/schema.js";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
 import { toJid } from "../transport/jid.js";
 import type { Jid } from "../transport/types.js";
-import { searchArchive } from "./repository.js";
+import { searchArchive, type ArchiveAsker } from "./repository.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -55,12 +63,42 @@ async function insertMessage(overrides: {
   return row.id;
 }
 
+/** A real tier, not a random uuid: `scope_grants.subject_role_tier_id` is a
+ * foreign key to `role_tiers`, which the first version of the role test learned
+ * the hard way. Worth keeping as a fixture rather than working around — the
+ * constraint is correct, and a grant naming a tier that does not exist should be
+ * impossible to write. */
+let organizationId: string | null = null;
+let roleTierId: string | null = null;
+
 beforeAll(async () => {
   handle = connect(config.databaseUrl);
   await handle.db
     .insert(contacts)
     .values([{ jid: priya }, { jid: rahul }])
     .onConflictDoNothing({ target: contacts.jid });
+
+  const [org] = await handle.db
+    .insert(organizations)
+    .values({
+      slug: `archive-grants-${randomUUID().slice(0, 8)}`,
+      name: "Archive Grants Fixture",
+    })
+    .returning({ id: organizations.id });
+  if (!org) throw new Error("fixture organization insert returned no row");
+  organizationId = org.id;
+
+  const [tier] = await handle.db
+    .insert(roleTiers)
+    .values({
+      organizationId: org.id,
+      slug: "core",
+      name: "Core Member",
+      rank: 10,
+    })
+    .returning({ id: roleTiers.id });
+  if (!tier) throw new Error("fixture role tier insert returned no row");
+  roleTierId = tier.id;
 });
 
 afterAll(async () => {
@@ -73,9 +111,24 @@ afterAll(async () => {
       .delete(attachments)
       .where(eq(attachments.messageId, row.id));
   }
+  // Before the contacts: `scope_grants.granted_by_jid` is a foreign key to
+  // `contacts`, so leaving a grant behind makes the contact delete fail and takes
+  // the whole file's teardown down with it. Added when this file started
+  // inserting grants.
+  await handle.db
+    .delete(scopeGrants)
+    .where(inArray(scopeGrants.grantedByJid, [priya, rahul]));
   await handle.db
     .delete(messages)
     .where(inArray(messages.senderJid, [priya, rahul]));
+  if (roleTierId !== null) {
+    await handle.db.delete(roleTiers).where(eq(roleTiers.id, roleTierId));
+  }
+  if (organizationId !== null) {
+    await handle.db
+      .delete(organizations)
+      .where(eq(organizations.id, organizationId));
+  }
   await handle.db.delete(contacts).where(eq(contacts.jid, priya));
   await handle.db.delete(contacts).where(eq(contacts.jid, rahul));
   await handle.close();
@@ -278,5 +331,248 @@ describe("searchArchive — full-text matching (live)", () => {
       "   ",
     );
     expect(Array.isArray(results)).toBe(true);
+  });
+});
+
+/**
+ * Archive **grants**, which had no coverage in this file at all — not one
+ * `insertGrant`. `archive/repository.ts` splices two fragments into its
+ * visibility clause and only one of them was exercised anywhere in the repo (a
+ * person-subject grant, in `scope/grants.live.test.ts`); `grantedIntoGroup` for
+ * the `message` resource kind was tested by nothing.
+ *
+ * That is the room half of archive search, on a branch where a hand-written
+ * `= ANY(${array})` once rendered `ANY(())` and took down every recall query. An
+ * untested visibility predicate is exactly the shape of defect this project keeps
+ * finding late.
+ *
+ * Ordered best case to worst deliberately: base scope, then each grant subject
+ * kind, then the cases where a grant must *not* help.
+ */
+describe("searchArchive — grants (live)", () => {
+  const sibling = "120363000000000102@g.us";
+  const inGroup = (groupJid: string): TurnScope => ({
+    kind: "group",
+    groupJid: toJid(groupJid),
+    configured: true,
+  });
+  function asker(overrides: Partial<ArchiveAsker> = {}): ArchiveAsker {
+    return {
+      askerJid: rahul,
+      groupJids: new Set<Jid>(),
+      roleTierIds: new Set<string>(),
+      ...overrides,
+    };
+  }
+  const idsOf = (rows: Awaited<ReturnType<typeof searchArchive>>) =>
+    rows.map((r) => r.messageId);
+
+  it("admits a message granted to a GROUP the asker is in", async () => {
+    const token = `orrinvale${randomUUID().slice(0, 6)}`;
+    const id = await insertMessage({
+      chatId: priyaDmChatId,
+      isGroup: false,
+      senderJid: priya,
+      body: `venue note ${token}`,
+    });
+    expect(
+      idsOf(
+        await searchArchive(
+          handle.db,
+          asker({ groupJids: new Set([toJid(groupChatId)]) }),
+          dmTurn,
+          token,
+        ),
+      ),
+    ).not.toContain(id);
+
+    await insertGrant(handle.db, {
+      resourceKind: "message",
+      resourceId: id,
+      subject: { kind: "group", groupJid: toJid(groupChatId) },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+
+    expect(
+      idsOf(
+        await searchArchive(
+          handle.db,
+          asker({ groupJids: new Set([toJid(groupChatId)]) }),
+          dmTurn,
+          token,
+        ),
+      ),
+    ).toContain(id);
+  });
+
+  it("admits a message granted to a ROLE the asker holds, and not to one they don't", async () => {
+    const token = `sedgewick${randomUUID().slice(0, 6)}`;
+    const id = await insertMessage({
+      chatId: priyaDmChatId,
+      isGroup: false,
+      senderJid: priya,
+      body: `role note ${token}`,
+    });
+    // A real tier id — see the fixture note above on why a random uuid cannot be
+    // used here.
+    const tierId = roleTierId;
+    if (tierId === null) throw new Error("expected a seeded role tier");
+    await insertGrant(handle.db, {
+      resourceKind: "message",
+      resourceId: id,
+      subject: { kind: "role", roleTierId: tierId },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+
+    expect(
+      idsOf(
+        await searchArchive(
+          handle.db,
+          asker({ roleTierIds: new Set([tierId]) }),
+          dmTurn,
+          token,
+        ),
+      ),
+    ).toContain(id);
+
+    expect(
+      idsOf(
+        await searchArchive(
+          handle.db,
+          // Holding *a* tier, just not the granted one.
+          asker({ roleTierIds: new Set([randomUUID()]) }),
+          dmTurn,
+          token,
+        ),
+      ),
+    ).not.toContain(id);
+  });
+
+  it("still admits a grant when the asker is in NO groups", async () => {
+    // The empty-set case, which is where this class of bug has actually bitten.
+    // `visibilityFor` omits the group branch entirely when `groupJids` is empty,
+    // and `grantedToAsker` drops its own group and role branches the same way —
+    // so an asker who belongs to nothing exercises the narrowest possible
+    // predicate. If any of those omissions renders as always-false, or worse as
+    // a syntax error, this is the test that sees it.
+    const token = `quillon${randomUUID().slice(0, 6)}`;
+    const id = await insertMessage({
+      chatId: priyaDmChatId,
+      isGroup: false,
+      senderJid: priya,
+      body: `lonely note ${token}`,
+    });
+    await insertGrant(handle.db, {
+      resourceKind: "message",
+      resourceId: id,
+      subject: { kind: "person", jid: rahul },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+
+    expect(
+      idsOf(await searchArchive(handle.db, asker(), dmTurn, token)),
+    ).toEqual([id]);
+  });
+
+  it("makes a granted message speakable IN the group it was shared into", async () => {
+    // `grantedIntoGroup("message", …)` — untested by anything before this.
+    const token = `harrowmere${randomUUID().slice(0, 6)}`;
+    const id = await insertMessage({
+      chatId: priyaDmChatId,
+      isGroup: false,
+      senderJid: priya,
+      body: `shared into the room ${token}`,
+    });
+    await insertGrant(handle.db, {
+      resourceKind: "message",
+      resourceId: id,
+      subject: { kind: "group", groupJid: toJid(groupChatId) },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+
+    const member = asker({ groupJids: new Set([toJid(groupChatId)]) });
+    // Speakable in the group it was shared into...
+    expect(
+      idsOf(
+        await searchArchive(handle.db, member, inGroup(groupChatId), token),
+      ),
+    ).toContain(id);
+    // ...and not in a sibling group, even to the same person.
+    expect(
+      idsOf(
+        await searchArchive(
+          handle.db,
+          asker({
+            groupJids: new Set([toJid(groupChatId), toJid(sibling)]),
+          }),
+          inGroup(sibling),
+          token,
+        ),
+      ),
+    ).not.toContain(id);
+  });
+
+  it("does NOT let a person-grant widen the room", async () => {
+    // The asymmetry that matters, and the same one `memory/repository.ts` makes:
+    // being allowed to know something is not permission to say it in front of
+    // everyone. A person grant must pass entitlement and fail the room.
+    const token = `bellwater${randomUUID().slice(0, 6)}`;
+    const id = await insertMessage({
+      chatId: priyaDmChatId,
+      isGroup: false,
+      senderJid: priya,
+      body: `for rahul only ${token}`,
+    });
+    await insertGrant(handle.db, {
+      resourceKind: "message",
+      resourceId: id,
+      subject: { kind: "person", jid: rahul },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+
+    const member = asker({ groupJids: new Set([toJid(groupChatId)]) });
+    // Readable in his own DM — entitlement passed...
+    expect(
+      idsOf(await searchArchive(handle.db, member, dmTurn, token)),
+    ).toContain(id);
+    // ...and refused in the group — the room did not widen.
+    expect(
+      idsOf(
+        await searchArchive(handle.db, member, inGroup(groupChatId), token),
+      ),
+    ).not.toContain(id);
+  });
+
+  it("stops admitting a message once its grant is revoked", async () => {
+    const token = `thistledown${randomUUID().slice(0, 6)}`;
+    const id = await insertMessage({
+      chatId: priyaDmChatId,
+      isGroup: false,
+      senderJid: priya,
+      body: `temporary ${token}`,
+    });
+    await insertGrant(handle.db, {
+      resourceKind: "message",
+      resourceId: id,
+      subject: { kind: "person", jid: rahul },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+    expect(
+      idsOf(await searchArchive(handle.db, asker(), dmTurn, token)),
+    ).toContain(id);
+
+    await revokeGrantsForResource(handle.db, () => new Date(), "message", id);
+
+    // Revocation stops future reads. It cannot un-read what someone already saw
+    // (plan 0001, S13) — but it must stop this.
+    expect(
+      idsOf(await searchArchive(handle.db, asker(), dmTurn, token)),
+    ).not.toContain(id);
   });
 });

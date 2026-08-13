@@ -1061,3 +1061,222 @@ describe("describeAudience — who can see this (live, S32)", () => {
     expect(notYours.ok).toBe(false);
   });
 });
+
+/**
+ * `shareMemory` with a **role** target, which had no end-to-end coverage at all.
+ * `resolveShareTarget` was tested (it resolves a slug) and `insertGrant` was
+ * tested (it accepts a role subject), but the full path through `canShare` —
+ * which is where a missing rule would show — was exercised by nothing.
+ *
+ * Best case to worst, and the first case is the one that decides the design: an
+ * ordinary member sharing with a role they do **not** hold must be allowed, or
+ * "hand this to the organisers" becomes impossible for anyone who is not already
+ * an organiser. See `canShare`'s note on why roles carry no attenuation rule.
+ */
+describe("shareMemory to a role (live)", () => {
+  it("lets an owner share their own row with a role they do NOT hold", async () => {
+    const token = `verrindale ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+
+    // Priya holds no tiers at all here — deliberately.
+    const outcome = await shareMemory(
+      handle.db,
+      {
+        jid: priya,
+        isOrganiser: false,
+        groupJids: new Set([groupA]),
+        roleTierIds: new Set<string>(),
+      },
+      {
+        organizationId,
+        memoryId,
+        target: { kind: "role", roleSlug: "core" },
+        hasShareCapability: false,
+        reason: "live test",
+      },
+    );
+    expect(outcome).toEqual({
+      ok: true,
+      created: true,
+      subject: { kind: "role", roleTierId: coreTierId },
+    });
+
+    // And it reaches a tier holder. Rahul holds core (fixture), Priya does not.
+    expect(
+      idsIn(
+        await recall(
+          asker(rahul, { roleTierIds: new Set([coreTierId]) }),
+          dm(rahul),
+          token,
+        ),
+      ),
+    ).toContain(memoryId);
+  });
+
+  it("does not reach someone who holds no matching tier", async () => {
+    const token = `oakenshaw ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await shareMemory(
+      handle.db,
+      {
+        jid: priya,
+        isOrganiser: false,
+        groupJids: new Set([groupA]),
+        roleTierIds: new Set<string>(),
+      },
+      {
+        organizationId,
+        memoryId,
+        target: { kind: "role", roleSlug: "core" },
+        hasShareCapability: false,
+        reason: "live test",
+      },
+    );
+
+    expect(
+      idsIn(
+        await recall(
+          asker(rahul, { roleTierIds: new Set<string>() }),
+          dm(rahul),
+          token,
+        ),
+      ),
+    ).not.toContain(memoryId);
+  });
+
+  it("cannot widen a room — a role share is speakable nowhere new", async () => {
+    // The property `canShare`'s role note depends on, asserted rather than
+    // assumed: `grantedIntoGroup` matches only `subject_kind = 'group'`, so a
+    // role grant must pass entitlement and leave the room untouched.
+    const token = `farrowgate ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await shareMemory(
+      handle.db,
+      {
+        jid: priya,
+        isOrganiser: false,
+        groupJids: new Set([groupA]),
+        roleTierIds: new Set<string>(),
+      },
+      {
+        organizationId,
+        memoryId,
+        target: { kind: "role", roleSlug: "core" },
+        hasShareCapability: false,
+        reason: "live test",
+      },
+    );
+
+    const holder = asker(rahul, {
+      groupJids: new Set([groupA]),
+      roleTierIds: new Set([coreTierId]),
+    });
+    // Readable in his DM...
+    expect(idsIn(await recall(holder, dm(rahul), token))).toContain(memoryId);
+    // ...and not speakable in a group, tier or no tier.
+    expect(idsIn(await recall(holder, inGroup(groupA), token))).not.toContain(
+      memoryId,
+    );
+  });
+
+  it("refuses someone else's row without the capability, and allows it with", async () => {
+    const token = `pyrewood ${randomUUID().slice(0, 8)}`;
+    const [groupRow] = await handle.db
+      .insert(memories)
+      .values({
+        subjectJid: priya,
+        scope: "group",
+        scopeGroupJid: groupA,
+        kind: "fact",
+        content: `design group knows ${token}`,
+        sourceMessageId,
+        authoredByJid: priya,
+        observedAt: new Date(),
+      })
+      .returning({ id: memories.id });
+    if (!groupRow) throw new Error("fixture insert returned no row");
+
+    const sharer = {
+      jid: rahul,
+      isOrganiser: false,
+      groupJids: new Set([groupA]),
+      roleTierIds: new Set<string>(),
+    };
+    const request = {
+      organizationId,
+      memoryId: groupRow.id,
+      target: { kind: "role", roleSlug: "core" } as const,
+      reason: "live test",
+    };
+
+    expect(
+      await shareMemory(handle.db, sharer, {
+        ...request,
+        hasShareCapability: false,
+      }),
+    ).toEqual({ ok: false, failure: "not_owner_and_no_capability" });
+
+    expect(
+      await shareMemory(handle.db, sharer, {
+        ...request,
+        hasShareCapability: true,
+      }),
+    ).toMatchObject({ ok: true, created: true });
+  });
+
+  it("refuses an unknown role name rather than matching something close", async () => {
+    const memoryId = await insertPrivateMemory(
+      `priya knows ${randomUUID().slice(0, 8)}`,
+    );
+    expect(
+      await shareMemory(
+        handle.db,
+        {
+          jid: priya,
+          isOrganiser: false,
+          groupJids: new Set([groupA]),
+          roleTierIds: new Set<string>(),
+        },
+        {
+          organizationId,
+          memoryId,
+          target: { kind: "role", roleSlug: "cores" },
+          hasShareCapability: true,
+          reason: "live test",
+        },
+      ),
+    ).toEqual({ ok: false, failure: "target_not_found" });
+  });
+
+  it("still refuses to pass along a row reached only through a grant", async () => {
+    // Rule 4 via a role target, which the group-target test covers separately.
+    const token = `illsmere ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "person", jid: rahul },
+      grantedByJid: priya,
+      reason: "first-hand share to rahul",
+    });
+
+    expect(
+      await shareMemory(
+        handle.db,
+        {
+          jid: rahul,
+          isOrganiser: false,
+          groupJids: new Set([groupA]),
+          roleTierIds: new Set([coreTierId]),
+        },
+        {
+          organizationId,
+          memoryId,
+          target: { kind: "role", roleSlug: "core" },
+          hasShareCapability: true,
+          reason: "live test",
+        },
+      ),
+    ).toEqual({ ok: false, failure: "reached_via_grant_only" });
+  });
+});
