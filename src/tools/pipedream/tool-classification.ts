@@ -56,6 +56,21 @@ function overrideKey(appSlug: string, toolName: string): string {
   return `${appSlug}:${toolName}`;
 }
 
+/** Steps 2+3 alone, with no override lookup — factored out so
+ * `scripts/check-pipedream-annotations.ts` (plan 0003 §7) can ask "what
+ * would the annotation alone say" when validating an override *against*
+ * live reality, without that check's own answer being masked by the very
+ * override it's trying to verify. */
+export function classifyFromAnnotationOnly(
+  cached: PipedreamToolAnnotations | null,
+): PipedreamToolClassification {
+  if (cached !== null) {
+    if (cached.destructiveHint === true) return "write";
+    if (cached.readOnlyHint === true) return "read";
+  }
+  return "write";
+}
+
 export function classifyPipedreamTool(
   appSlug: string,
   toolName: string,
@@ -63,11 +78,32 @@ export function classifyPipedreamTool(
 ): PipedreamToolClassification {
   const override = PIPEDREAM_TOOL_OVERRIDES[overrideKey(appSlug, toolName)];
   if (override !== undefined) return override;
+  return classifyFromAnnotationOnly(cached);
+}
 
-  if (cached !== null) {
-    if (cached.destructiveHint === true) return "write";
-    if (cached.readOnlyHint === true) return "read";
-  }
+export interface OverrideEntry {
+  readonly appSlug: string;
+  readonly toolName: string;
+  readonly classification: PipedreamToolClassification;
+}
 
-  return "write";
+/**
+ * Every hand-reviewed override, parsed back into its parts. What
+ * `scripts/check-pipedream-annotations.ts` diffs against a live `tools/list`
+ * call — a human review disagreeing with what Pipedream now actually
+ * reports is exactly the drift ADR 0011 §4's "verify, don't guess" posture
+ * exists to catch, and it can only be caught by re-checking, since an
+ * override always wins over the annotation regardless.
+ */
+export function listOverrideEntries(): readonly OverrideEntry[] {
+  return Object.entries(PIPEDREAM_TOOL_OVERRIDES).map(
+    ([key, classification]) => {
+      const separator = key.indexOf(":");
+      return {
+        appSlug: key.slice(0, separator),
+        toolName: key.slice(separator + 1),
+        classification,
+      };
+    },
+  );
 }

@@ -41,9 +41,10 @@ Repo root:
   `decisions/` (ADRs 0001-0012 + template).
 - `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
 - `src/` - Application. Module boundaries in `docs/architecture.md` §3.
-- `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm sync:directory`,
-  `pnpm vendor:rocky-proxy`) — outside `src/`'s module boundaries since none run as part of the
-  live process.
+- `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm vendor:rocky-proxy`,
+  `pnpm check:pipedream-annotations` — plan 0003 §7's CI cross-check, diffing
+  `tool-classification.ts`'s hand-reviewed overrides against Pipedream's live `tools/list`) —
+  outside `src/`'s module boundaries since none run as part of the live process.
 - `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
   (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
   independently-buildable copy rather than depending on the sibling `rocky` repo existing.

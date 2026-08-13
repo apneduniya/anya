@@ -13,8 +13,11 @@
  * this script's stdio-only client still works for one-off manual checks
  * (`scripts/mock-whatsapp.ts`'s NOTE line references `pnpm inspect:mcp-tools`
  * for exactly this), but the streamable-HTTP annotation cross-check against
- * Pipedream's own `tools/list` is `tools/pipedream/sync.ts` and Phase 4's
- * `pipedream_tool_cache` refresh, not this file.
+ * Pipedream's own `tools/list` is `scripts/check-pipedream-annotations.ts`
+ * (plan 0003 §7, `pnpm check:pipedream-annotations`), not this file —
+ * `tools/pipedream/sync.ts` is a third, related-but-distinct thing again: it
+ * refreshes `pipedream_tool_cache` for runtime classification, it does not
+ * check a human review against reality.
  *
  * Usage:
  *   pnpm inspect:mcp-tools -- --command npx --args -y,@notionhq/notion-mcp-server --env NOTION_TOKEN=ntn_xxx

@@ -215,17 +215,25 @@ absent, and an **override table** carries the exceptions we have actually review
 | **1** | `tools/pipedream/` behind a port: config, client-credentials auth, per-slug tool listing, `tool-classification.ts` reading annotations with a `write` default and an override table | ✅ **built (0a), verified live 2026-08-13** — a real project (`anya`, `proj_Das5Xno`) provisioned via `pd init connect`; `mintAccessToken` and `listAppTools` (after fixing a wrong-endpoint bug — see §28.6) both confirmed against real responses across 5 apps. ADR 0011 §4's requirement is now met for this surface |
 | **2** | Key confirmations on the qualified tool name (plan 0003 §5 edge case 6) | ✅ **done, 2026-08-13** — `permissions.ts` stores/looks up `request.toolName` (qualified), not `bareToolName`, in `pending_confirmations` |
 | **3** | `pipedream_connections` + the connect flow: DM-only URL delivery, entitled-connector check, scope-setting/clarification tools | ✅ **done, 2026-08-13** — `tools/connections/` (`connect_app`/`list_connections`/`set_connection_scope`/`revoke_connection`), self-service only. `connect_app` DMs the connector directly (never the model's own reply text) and rolls back on a failed send; `set_connection_scope` reuses `resolveGroupTargetByLabel` + `canWidenConnectionScope`'s existing attenuation rule. 9 live tests. **Not yet built**: Anya proactively *asking* the connector a clarifying question about scope (edge cases 15a–15c) — today a person must call `set_connection_scope` themselves, there is no "Anya proposes, you confirm" conversational step |
-| **4** | The CI annotation cross-check (§7) | ⬜ not started |
+| **4** | The CI annotation cross-check (§7) | ✅ **done, 2026-08-13** — `scripts/check-pipedream-annotations.ts` (`pnpm check:pipedream-annotations`), a new script rather than an extension of `inspect-mcp-tools.ts` (see §7) |
 | **5** | Walk it in the mock: a read, a gated write, a missing connection, and a denied cross-member use | ⬜ blocked on Phase 3, and on a real Pipedream account for anything beyond the role/directory tools already walked live |
 
 ---
 
 ## 7. The annotation cross-check
 
-`scripts/inspect-mcp-tools.ts` currently captures only `name`, `description`, and `inputSchema`.
-Extend it to record `annotations` and diff them against the classification table, **failing on
-disagreement while tolerating absence**. §28.3's measurement is the baseline: 12/12 agreement where
-present is what makes this a useful regression test rather than noise.
+✅ **Done, 2026-08-13** — as `scripts/check-pipedream-annotations.ts` (`pnpm
+check:pipedream-annotations`), **not** an extension of `scripts/inspect-mcp-tools.ts` as originally
+sketched here: that script is a stdio-only client for one-off checks of a single npm-packaged server,
+while Pipedream is reached over streamable HTTP through `client.ts`'s real connection machinery
+(§28.6). Diffs `tool-classification.ts`'s `PIPEDREAM_TOOL_OVERRIDES` — a human review — against a
+live `tools/list` call for each overridden tool, **failing on disagreement while tolerating
+absence** (a tool Pipedream stopped listing is flagged, not treated as a pass): an override always
+wins over the annotation regardless, so this only checks whether the override still agrees with
+reality. Needs no database — the override table is static, in-code data, so only Pipedream API
+credentials are required. Smoke-tested live with a deliberately wrong override (correctly flagged
+and exited non-zero) and a correct one (correctly confirmed), then reverted — the table starts empty,
+since live verification (§28.6) found nothing across 5 apps/93 tools that actually needed one yet.
 
 ---
 
