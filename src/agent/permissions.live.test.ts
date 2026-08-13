@@ -8,7 +8,7 @@
  * `confirmation.live.test.ts`) — a query keyed only by contact + tool name
  * would otherwise see another test's leftover rows.
  */
-import { eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PermissionRequest } from "@rocky-proxy/sdk";
 import { loadConfig } from "../config/index.js";
@@ -276,5 +276,44 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
     expect(decision.behavior === "deny" ? decision.message : "").toMatch(
       /could not verify permission/i,
     );
+  });
+});
+
+describe("the confirmation row is readable after the fact", () => {
+  it("records the arguments in the description, not only in input_snapshot", async () => {
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.writeDenied,
+      chatId: testChat,
+      permittedTools: new Set(["mcp__memory__share"]),
+      log,
+      dryRun: false,
+    });
+
+    await handler({
+      id: "req-desc",
+      kind: "tool",
+      toolName: "mcp__memory__share",
+      input: {
+        memoryId: "abc-123",
+        reason: "asked in the group",
+        // Nested, so deliberately omitted from the summary — the full arguments
+        // are already kept verbatim in `input_snapshot`.
+        target: { kind: "group", label: "Design" },
+      },
+    });
+
+    const [row] = await handle.db
+      .select({ description: pendingConfirmations.description })
+      .from(pendingConfirmations)
+      .where(eq(pendingConfirmations.contactJid, jids.writeDenied))
+      .orderBy(desc(pendingConfirmations.createdAt))
+      .limit(1);
+
+    // A real row from a live share read `use the tool "Share"` — true, and
+    // useless for answering "what was approved" after an incident.
+    expect(row?.description).toContain("memoryId=abc-123");
+    expect(row?.description).toContain("reason=asked in the group");
   });
 });

@@ -59,12 +59,52 @@ export interface PermissionHandlerDeps {
   readonly dryRun: boolean;
 }
 
+/**
+ * What the confirmation row records, and what the model is told to say.
+ *
+ * The vendor's own `description` is preferred when it exists, but for a
+ * self-authored MCP server it does not: a real `pending_confirmations` row from a
+ * live share read `use the tool "Share"` while the arguments sat in
+ * `input_snapshot` as opaque JSON. That is a useless audit trail — after an
+ * incident, "what did she actually get approval for" should be answerable by
+ * reading the row, not by decoding a blob per tool.
+ *
+ * So the arguments are summarised into the description too. Kept to scalar
+ * values and truncated: an argument can carry arbitrary text (a Notion page
+ * title, a memory's content), this string is stored *and* quoted into a prompt,
+ * and neither is a place to paste an unbounded payload.
+ */
 function describeAction(request: PermissionRequest): string {
-  return (
+  const base =
     request.description ??
     request.title ??
-    `use the tool "${request.displayName ?? request.toolName}"`
-  );
+    `use the tool "${request.displayName ?? request.toolName}"`;
+  const args = summariseInput(request.input);
+  return args === null ? base : `${base} — with ${args}`;
+}
+
+const MAX_ARG_CHARS = 120;
+
+function summariseInput(input: unknown): string | null {
+  if (typeof input !== "object" || input === null) return null;
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    // Nested objects are skipped rather than stringified. A discriminated target
+    // like `{kind:"group",label:"Design"}` would become unreadable JSON here, and
+    // the full arguments are already preserved verbatim in `input_snapshot` —
+    // this field exists to be *readable*, not to be complete.
+    if (typeof value === "object" && value !== null) continue;
+    if (value === undefined) continue;
+    const rendered = String(value);
+    parts.push(
+      `${key}=${
+        rendered.length > MAX_ARG_CHARS
+          ? `${rendered.slice(0, MAX_ARG_CHARS)}…`
+          : rendered
+      }`,
+    );
+  }
+  return parts.length === 0 ? null : parts.join(", ");
 }
 
 /**

@@ -14,7 +14,7 @@
  * subject's own permissions, only the asker's — get that backwards and
  * Anya becomes a gossip channel (that document's own words).
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { directoryProfiles, organizations } from "../db/schema.js";
 import type { CapabilityKey } from "../identity/capabilities.js";
@@ -165,9 +165,14 @@ export async function assembleContext(
       "memory: rerank dropped similarity-only rows that did not answer the question",
     );
   }
+  const recalledRows = reranked?.rows ?? recall.rows;
   const memoryBlock = buildMemoryBlock(
-    reranked?.rows ?? recall.rows,
+    recalledRows,
     recall.roomBlockedCount,
+    await loadSubjectLabels(db, organizationId, [
+      ...new Set(recalledRows.map((r) => r.subjectJid)),
+    ]),
+    senderJid,
   );
 
   const [profile, org] = await Promise.all([
@@ -245,9 +250,56 @@ export async function assembleContext(
  * how much weight to put on it, which is a question of accuracy, and accuracy
  * is exactly what instructions are for.
  */
+/**
+ * Who each recalled row is *about*, resolved to a name.
+ *
+ * Without this a shared row lands in a group as a bare first-person sentence.
+ * Observed: a private row of Aditya's, shared into the group, surfaced as "I own
+ * the projector cable" — and Anya correctly refused to say whose "I" that was,
+ * because nothing in the block told her. A row nobody can attribute is close to
+ * useless, and worse, a reader may assume it is about whoever asked.
+ *
+ * Never renders a JID: that is a phone number. Unmatched people become
+ * `anonymousLabel`'s stable pseudonym, which still lets two rows about the same
+ * unnamed person be recognised as the same person.
+ */
+async function loadSubjectLabels(
+  db: Db,
+  organizationId: string | null,
+  jids: readonly Jid[],
+): Promise<ReadonlyMap<string, string>> {
+  const labels = new Map<string, string>();
+  if (jids.length === 0) return labels;
+
+  if (organizationId !== null) {
+    const rows = await db
+      .select({
+        contactJid: directoryProfiles.contactJid,
+        displayName: directoryProfiles.displayName,
+      })
+      .from(directoryProfiles)
+      .where(
+        and(
+          eq(directoryProfiles.organizationId, organizationId),
+          inArray(directoryProfiles.contactJid, [...jids]),
+        ),
+      );
+    for (const row of rows) {
+      if (row.displayName) labels.set(row.contactJid, row.displayName);
+    }
+  }
+
+  for (const jid of jids) {
+    if (!labels.has(jid)) labels.set(jid, anonymousLabel(jid));
+  }
+  return labels;
+}
+
 function buildMemoryBlock(
   memories: readonly MemoryRow[],
   roomBlockedCount: number,
+  subjectLabels: ReadonlyMap<string, string>,
+  askerJid: Jid,
 ): string | null {
   if (memories.length === 0 && roomBlockedCount === 0) return null;
 
@@ -269,7 +321,14 @@ function buildMemoryBlock(
   const lines = memories.map((m) => {
     const observed = m.observedAt.toISOString().slice(0, 10);
     const match = m.matchStrength === "similar" ? "similar" : "exact";
-    return `- [memory:${m.id}] (${m.kind}, ${observed}, match: ${match}) ${quoted(m.content)}`;
+    // "you" for the asker's own rows: naming someone to their face reads oddly,
+    // and it is also the only phrasing that makes a first-person `content`
+    // ("I own the projector cable") read correctly back to them.
+    const about =
+      m.subjectJid === askerJid
+        ? "about you"
+        : `about ${subjectLabels.get(m.subjectJid) ?? anonymousLabel(m.subjectJid)}`;
+    return `- [memory:${m.id}] (${about}, ${m.kind}, ${observed}, match: ${match}) ${quoted(m.content)}`;
   });
 
   const hasWeak = memories.some((m) => m.matchStrength === "similar");
