@@ -1291,6 +1291,57 @@ classification layer a machine-readable pre-fill. Annotations remain nullable, s
 **Not yet verified:** Pipedream's pricing model for Connect/MCP at this volume, and whether the
 `us-east-1`-only residency (§28.2) is acceptable once a DPDP processor contract is in place.
 
+### 28.6 Live verification against a real account (verified 2026-08-13)
+
+Everything above §28.5 was sourced from Pipedream's docs, never executed — flagged throughout
+`tools/pipedream/` as the same category of risk ADR 0011 §4 exists to close. A real project (`anya`,
+`proj_Das5Xno`) was provisioned via the `pd` CLI (`pd init connect`, choosing "Basic Managed Auth
+Demo" to get working example code rather than guessing at the connect flow) and used to run every
+call this codebase's `tools/pipedream/client.ts` makes, for real.
+
+**Token minting** (`POST /v1/oauth/token`, client-credentials grant): confirmed exactly as
+documented — a JWT-shaped bearer token in an `access_token` field, no surprises.
+
+**Tool listing was wrong, and is now fixed.** The REST `GET /v1/connect/{project_id}/actions?app=`
+endpoint `listAppTools` called does not return MCP `ToolAnnotations` — confirmed against
+`@pipedream/sdk`'s Fern-generated `Component` type (`{key, name, version, configurableProps,
+description, componentType, stash}`, no annotation fields at all). That endpoint is Pipedream's
+*workflow-component* catalog, a different surface from the MCP protocol's own `tools/list`. Fixed by
+having `listAppTools` open a real MCP client connection to `PIPEDREAM_MCP_ENDPOINT` (the same
+endpoint and headers a live session already uses) and call `tools/list` directly.
+
+**Once fixed, annotation coverage measured genuinely excellent** — a different, better result than
+§28.3's 12/24 measurement against `@notionhq/notion-mcp-server` (a different vendor's server
+entirely, not a re-measurement of the same thing):
+
+| App slug | Tools | Annotated |
+|---|---|---|
+| notion | 12 | 12 (100%) |
+| slack | 37 | 37 (100%) |
+| google_sheets | 8 | 8 (100%) |
+| gmail | 11 | 11 (100%) |
+| github | 25 | 25 (100%) |
+
+93 tools, zero missing annotations. This does not license removing `tool-classification.ts`'s
+`write` fail-safe — five apps is not proof of every app, the MCP spec's own untrusted-annotation
+posture doesn't change because one broker has behaved well so far, and Pipedream's own coverage
+could regress between refreshes. But it is a materially better starting point than assumed.
+
+**The connect-token endpoint is real and matches §28.5's documented shape.**
+`POST /v1/connect/{project_id}/tokens` with `{ external_user_id }` returned a genuine `ctok_…`
+token, a `connect_link_url` (`https://pipedream.com/_static/connect.html?token=ctok_…&connectLink=
+true`), and an `expires_at` roughly **4 hours** after creation — resolving plan 0003's open question
+#4 on lifetime. `CreateTokenOpts` (confirmed against the SDK's Fern-generated Raw request type) has
+no `app` field, so the link is not pre-scoped to one app at creation — the caller appends `&app=
+<appSlug>` itself, per the shape §28.5 documents. **Still unverified:** whether the token is
+single-use (would require completing a real browser OAuth flow to observe).
+
+**Connection-completion check, resolved without needing webhook infrastructure.** The SDK's
+`accounts.list({ appId, externalUserId })` (REST `GET /v1/connect/{project_id}/accounts`, filterable
+by app and external user) lets a caller ask "has this person actually finished connecting this app
+yet?" on demand — `CreateTokenOpts` also has an optional `webhookUri` for push notification instead,
+unexplored since polling on next use is simpler and sufficient for a first version.
+
 ## Sources for platform-policy claims
 
 - Meta Groups API (8 participants, OBA, invite-only, 10k groups/number, 1 Cloud API business

@@ -137,15 +137,18 @@ Application layout — **built** vs *planned*:
   `McpServerConfig` (streamable HTTP, `x-pd-app-slug`/`x-pd-external-user-id`/`x-pd-project-id`/
   `x-pd-environment` headers — `externalUserId` is derived from a connection's own uuid, **never**
   a `contacts.jid`, since that header crosses to a third party and a JID is a phone number);
-  `client.ts` mints Pipedream's own OAuth client-credentials token and lists one app's real actions
-  (`docs/research/platform-research.md` §28.5 — unverified against a live account, no Pipedream
-  account exists yet; every shape is sourced from Pipedream's own docs, never guessed); `sync.ts`
+  `client.ts` mints Pipedream's own OAuth client-credentials token and lists one app's real tools by
+  connecting a real MCP client and calling `tools/list` (**live-verified 2026-08-13** against a real
+  account — `docs/research/platform-research.md` §28.5/§28.6; a first version wrongly called the REST
+  `/actions` catalog instead, which carries no `ToolAnnotations` at all, since fixed); `sync.ts`
   refreshes `pipedream_tool_cache` from that live listing; `tool-classification.ts` classifies a
   tool through a hand-reviewed override table first, then a cached MCP annotation
-  (`readOnlyHint`/`destructiveHint` — a pre-fill, never the authority: measured 12 of 24 Notion
-  tools carrying no annotation at all, including two genuine reads), then `"write"` unconditionally
-  (ADR 0011 §4's same fail-safe, generalised from one hardcoded map to a per-app cache since a
-  broker's tool set is genuinely dynamic); `scope.ts` resolves one connection's visibility —
+  (`readOnlyHint`/`destructiveHint` — a pre-fill, never the authority: the *official* Notion server
+  measured 12 of 24 tools carrying no annotation at all, including two genuine reads, while
+  Pipedream's own broker measured 100% annotated across five apps/93 tools — a different vendor, not
+  a contradiction, and no reason to drop the fail-safe), then `"write"` unconditionally (ADR 0011 §4's
+  same fail-safe, generalised from one hardcoded map to a per-app cache since a broker's tool set is
+  genuinely dynamic); `scope.ts` resolves one connection's visibility —
   per-tool override, then per-classification default, then the connection's own owner alone —
   reusing `scope/types.ts`'s `ResourceScope` rather than a second vocabulary, and enforces the same
   group-attenuation rule `scope/grants.ts`'s rule 3 does (widening to a group you are not in is
