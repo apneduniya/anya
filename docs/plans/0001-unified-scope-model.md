@@ -606,18 +606,34 @@ tool instruction extracts nothing, a mixed message still yields its genuine half
 what it replaced, and a shared row is kept rather than replaced.
 
 **Honestly unfinished / unverified:**
-- The announcement is proven by live test but was **not observed firing in the mock** — two
-  conversational corrections produced no supersession at all, and I do not have a diagnosis. It may
-  be the new guard over-suppressing corrections phrased as record-corrections ("that was wrong"),
-  which errs in the safe direction but is a real behaviour change worth measuring.
-- The **undo path** (restoring a superseded row) is not built. Announcing makes a bad supersession
-  *noticeable*; it does not yet make it *reversible*.
-- Anya still describes her own storage abilities wrongly in DM ("that never got saved", when the row
-  exists). P2's fixes cover completeness claims about *tool results*; this is a claim about the
-  system itself, and it is not fixed.
+- ~~The announcement was not observed firing in the mock.~~ **Corrected 2026-08-13: it did fire.**
+  The transcript was being read with a grep for lines containing `Anya \u2192`, and the note is appended
+  after a blank line, so it was never in the matched output. A reminder that a negative observation
+  from a filtered view is not an observation.
+- The announcement fires **next to prose that contradicts it**. In the same message Anya wrote
+  "Anya doesn't have a tool to save the new preference yet" immediately above "(Noted \u2014 ... now
+  replaces what I had before)". The deterministic half was right and her own half was wrong.
+- ~~The undo path is not built.~~ **Built 2026-08-13.** `restoreSupersededMemory` puts the superseded
+  row back and tombstones the row that replaced it — the inverse of what `insertMemory` did, so "undo
+  that" resolves the contradiction rather than leaving both live. Exposed as `undo_last_change`,
+  write-classified so it goes through the confirmation gate: unlike `[[retract]]`, where delay is the
+  harm, nothing gets worse in the second it takes to confirm an undo, and a model reaching for it on a
+  vague "that's wrong" would quietly rewrite history. Supersession was always a tombstone rather than a
+  delete, so the data was there the whole time; nothing could reach it.
+- ~~Anya describes her own storage abilities wrongly.~~ **Fixed 2026-08-13.** She had been saying
+  "Anya doesn't have a tool to save that" — in one case directly above the deterministic note saying it
+  *had* been saved. The character file now states that self-reported facts are recorded automatically
+  after her reply, that she has no tool for it and needs none, and that a bracketed system note at the
+  end of her reply is accurate and must never be contradicted. Verified in the mock: the same message
+  that previously produced the false claim now gets "Got it, Rahul, phone calls over written updates
+  from now on."
 
-**Still open, in priority order:** P1's remainder (undo for a superseded row; Anya's wrong claims about
-her own storage abilities); P4's second half (no tool exists to
+Walked conversationally, not only tested: "undo the last change to my record" → she stated exactly what
+she was about to do, the gate opened, "yes please" approved it, and she reported the restore accurately
+— *"The record's back to 'Rahul prefers async written updates over calls', and the phone-calls entry is
+gone."* That is also the third distinct tool observed passing through the ADR 0011 §5 gate.
+
+**Still open, in priority order:** P4's second half (no tool exists to
 ask "who can see this?"); P5 (subject attribution in a group; confirmation `description` reads
 `use the tool "Share"`); P6 (Notion writes, person/role shares, rule 4 and archive grants remain
 verified only by test, never walked conversationally); P7 (the 8 s `flush()` flake).

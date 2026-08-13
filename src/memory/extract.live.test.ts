@@ -26,7 +26,11 @@ import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
 import { extractMemoriesFromTurn } from "./extract.js";
 import { insertGrant } from "../scope/index.js";
-import { getOwnRecord, insertMemory } from "./repository.js";
+import {
+  getOwnRecord,
+  insertMemory,
+  restoreSupersededMemory,
+} from "./repository.js";
 
 const config = loadConfig();
 const log = createLogger({ level: "silent", pretty: false });
@@ -168,6 +172,32 @@ describe("supersession is announced, and shared rows are not silently replaced",
     expect(first?.previousContent.toLowerCase()).toContain("calls");
   });
 
+  it("supersedes when the correction is worded the way people actually word it", async () => {
+    // The exact exchange from a mock walkthrough where the announcement did not
+    // fire. The neighbouring test uses a near-paraphrase of the stored row and
+    // passes; this one restates the preference in the person's own words, which
+    // is how it happens in real chat. If the extractor only supersedes on close
+    // paraphrase, the announcement is worth much less than it looks.
+    const token = `pellinore ${randomUUID().slice(0, 8)}`;
+    await insertMemory(handle.db, {
+      subjectJid: sender,
+      scope: "private",
+      scopeGroupJid: null,
+      kind: "preference",
+      content: `Prefers async written updates over calls ${token}`,
+      sourceMessageId,
+      authoredByJid: sender,
+      observedAt: new Date(),
+    });
+
+    const outcome = await extractWithOutcome(
+      `I prefer phone calls now, not written updates ${token}`,
+    );
+    expect(
+      outcome.replaced.length + outcome.kept.length,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
   it("keeps both rows instead of replacing one that has been shared", async () => {
     const token = `dunmorrow ${randomUUID().slice(0, 8)}`;
     const shared = await insertMemory(handle.db, {
@@ -218,3 +248,64 @@ async function extractWithOutcome(messageText: string) {
   );
   return outcome;
 }
+
+describe("undo restores what a supersession replaced", () => {
+  it("puts the old row back and removes the one that replaced it", async () => {
+    const token = `ashgrove ${randomUUID().slice(0, 8)}`;
+    const original = await insertMemory(handle.db, {
+      subjectJid: sender,
+      scope: "private",
+      scopeGroupJid: null,
+      kind: "preference",
+      content: `I prefer calls over written updates ${token}`,
+      sourceMessageId,
+      authoredByJid: sender,
+      observedAt: new Date(),
+    });
+
+    const outcome = await extractWithOutcome(
+      `actually I prefer written updates over calls now ${token}`,
+    );
+    expect(outcome.replaced.length).toBeGreaterThanOrEqual(1);
+
+    // Gone, as supersession intends...
+    let live = (await getOwnRecord(handle.db, sender)).rows.map((r) => r.id);
+    expect(live).not.toContain(original.id);
+
+    const undone = await restoreSupersededMemory(
+      handle.db,
+      sender,
+      () => new Date(),
+    );
+    expect(undone.result).toBe("restored");
+    expect(undone.restoredContent).toContain("prefer calls");
+
+    // ...and back, with the replacement withdrawn rather than left alongside it,
+    // so "undo that" resolves the contradiction instead of creating one.
+    live = (await getOwnRecord(handle.db, sender)).rows.map((r) => r.id);
+    expect(live).toContain(original.id);
+    const contents = await contentsOf();
+    expect(
+      contents.filter(
+        (c) => c.includes(token) && c.includes("written updates over calls"),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("says so rather than silently doing nothing when there is no replacement", async () => {
+    const other = toJid("919876500152@s.whatsapp.net");
+    await handle.db
+      .insert(contacts)
+      .values({ jid: other })
+      .onConflictDoNothing({ target: contacts.jid });
+
+    const undone = await restoreSupersededMemory(
+      handle.db,
+      other,
+      () => new Date(),
+    );
+    expect(undone.result).toBe("nothing_to_restore");
+
+    await handle.db.delete(contacts).where(eq(contacts.jid, other));
+  });
+});

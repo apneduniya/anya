@@ -24,7 +24,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
-import { forgetMemory, getOwnRecord } from "../../memory/repository.js";
+import {
+  forgetMemory,
+  getOwnRecord,
+  restoreSupersededMemory,
+} from "../../memory/repository.js";
 import { shareMemory, type ShareFailure } from "../../scope/index.js";
 import type { TurnScope } from "../../scope/index.js";
 import type { Asker, GrantSubject } from "../../scope/index.js";
@@ -32,11 +36,16 @@ import type { Jid } from "../../transport/types.js";
 
 export const MEMORY_MCP_SERVER_NAME = "memory";
 
-/** The exact two tool names registered below — the one source of truth
+/** The exact tool names registered below — the one source of truth
  * `agent/capabilities.ts` qualifies for `allowedTools` and
  * `tool-classification.ts` classifies, so renaming a tool here can't drift
  * out of sync with either. */
-export const MEMORY_TOOL_NAMES = ["whatdoyouknow", "forget", "share"] as const;
+export const MEMORY_TOOL_NAMES = [
+  "whatdoyouknow",
+  "forget",
+  "share",
+  "undo_last_change",
+] as const;
 
 export interface MemoryToolServerHandle {
   readonly url: string;
@@ -321,6 +330,29 @@ export async function startMemoryToolServer(
       const text = outcome.created
         ? `Done — ${who} can see that one now. Nothing else was shared.`
         : `That was already shared with ${who}, so nothing changed.`;
+      return { content: [{ type: "text", text }] };
+    },
+  );
+
+  mcp.registerTool(
+    "undo_last_change" satisfies (typeof MEMORY_TOOL_NAMES)[number],
+    {
+      description:
+        "Undoes the most recent replacement in the record of the person you're talking to — restores " +
+        "what was there before and removes what replaced it. Use this when they say a remembered " +
+        "fact is wrong, or that they never said it. Takes no input: it always acts on the asker's " +
+        "own record and only on the most recent replacement.",
+    },
+    async () => {
+      const { result, restoredContent } = await restoreSupersededMemory(
+        db,
+        callerJid,
+        () => new Date(),
+      );
+      const text =
+        result === "restored"
+          ? `Done — put back: "${restoredContent}". What replaced it has been removed.`
+          : "There's no recent replacement in your record to undo, so nothing was changed.";
       return { content: [{ type: "text", text }] };
     },
   );

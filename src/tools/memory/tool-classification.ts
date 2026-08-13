@@ -27,7 +27,13 @@
  */
 export type MemoryToolClassification = "read" | "write";
 
-const WRITE_TOOLS = new Set(["forget", "share"]);
+// `undo_last_change` is a write, so it is gated like any other. That is
+// deliberate even though it is a *corrective* action: it tombstones a row and
+// resurrects another, and the model reaching for it on a vague "that's wrong"
+// would quietly rewrite history. Unlike `[[retract]]` — where delay is the harm,
+// because a leak stays visible while she asks — nothing gets worse in the second
+// it takes to confirm an undo.
+const WRITE_TOOLS = new Set(["forget", "share", "undo_last_change"]);
 
 export function classifyMemoryTool(toolName: string): MemoryToolClassification {
   return WRITE_TOOLS.has(toolName) ? "write" : "read";

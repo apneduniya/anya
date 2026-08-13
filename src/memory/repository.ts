@@ -21,9 +21,21 @@
  * `db` is a parameter, not an import (agents/conventions/typescript.md),
  * matching every other repository in this codebase.
  */
-import { and, desc, eq, inArray, isNull, ne, not, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  not,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { Column } from "drizzle-orm";
 import type { Db } from "../db/index.js";
+import type { Clock } from "../lib/time.js";
 import { memories } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
 import {
@@ -828,6 +840,88 @@ export async function forgetMemory(
       memoryId,
     );
     return { result: "forgotten", grantsRevoked };
+  });
+}
+
+export type RestoreResult =
+  | "restored"
+  | "nothing_to_restore"
+  | "not_found_or_not_yours";
+
+/**
+ * Undoes the most recent supersession of the caller's own record — plan 0001,
+ * P1: announcing a replacement makes a wrong one *noticeable*, this is what
+ * makes it *reversible*.
+ *
+ * Without it, the only recovery from a bad extraction was to restate the fact
+ * and hope the extractor got it right the second time, which is not a recovery
+ * so much as another roll of the same dice. Supersession has always been a
+ * tombstone rather than a delete, so the data to restore was there the whole
+ * time; nothing could reach it.
+ *
+ * Restores the row that was superseded **most recently**, and tombstones the row
+ * that replaced it — the inverse of what `insertMemory` did, so "undo that"
+ * leaves the record in the state it was in beforehand rather than leaving both
+ * live and the contradiction unresolved.
+ *
+ * `subjectJid` gates it exactly as `forgetMemory` does: this is the only other
+ * write path reachable from chat, and it may only ever touch the caller's own
+ * rows.
+ */
+export async function restoreSupersededMemory(
+  db: Db,
+  callerJid: Jid,
+  clock: Clock,
+): Promise<{ result: RestoreResult; restoredContent: string | null }> {
+  return await db.transaction(async (tx) => {
+    // The most recently superseded row of this person's. `validTo` is when the
+    // replacement happened, so ordering by it finds the latest replacement
+    // rather than the oldest fact.
+    const [victim] = await tx
+      .select({
+        id: memories.id,
+        content: memories.content,
+        supersededBy: memories.supersededBy,
+      })
+      .from(memories)
+      .where(
+        and(
+          eq(memories.subjectJid, callerJid),
+          isNotNull(memories.validTo),
+          isNotNull(memories.supersededBy),
+          // A row that was *forgotten* is not a supersession and must not be
+          // resurrected by an undo — the person asked for that one to go.
+          isNull(memories.forgottenReason),
+        ),
+      )
+      .orderBy(desc(memories.validTo))
+      .limit(1);
+
+    if (!victim) return { result: "nothing_to_restore", restoredContent: null };
+
+    await tx
+      .update(memories)
+      .set({ validTo: null, supersededBy: null })
+      .where(eq(memories.id, victim.id));
+
+    // Tombstone the replacement rather than deleting it: the audit trail should
+    // still show that something was recorded and then undone.
+    if (victim.supersededBy !== null) {
+      await tx
+        .update(memories)
+        .set({
+          validTo: clock(),
+          forgottenReason: "undone — it replaced a record the subject restored",
+        })
+        .where(
+          and(
+            eq(memories.id, victim.supersededBy),
+            eq(memories.subjectJid, callerJid),
+          ),
+        );
+    }
+
+    return { result: "restored", restoredContent: victim.content };
   });
 }
 
