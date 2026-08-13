@@ -16,7 +16,7 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
 > (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync,
 > multi-group `chapter_groups` — ADR 0013, chat-driven role management — plan 0001 §6b),
-> `agent/` + `tools/pipedream/` + `tools/roles/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
+> `agent/` + `tools/pipedream/` + `tools/roles/` + `tools/connections/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
 > images + `transport/mock/` (ADR 0012), and an extensible trigger-rule pipeline
 > (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
@@ -163,12 +163,28 @@ Application layout — **built** vs *planned*:
   group's every current member, or one named person — is resolved by exact case-insensitive name
   match, never fuzzy, matching `scope/share.ts`'s reasoning: a loose match here lands a role grant
   on the wrong person. `add_or_update_member` is the chat-driven replacement for `directory/`'s
-  Google Sheets sync for a single onboarded person, using `directory/phone.ts`'s deterministic E.164
+  Google Sheets sync for a single onboarded person, using `lib/phone.ts`'s deterministic E.164
   normalisation — ADR 0009 keeps phone parsing away from the model on purpose, so that file survives
   the sync pipeline's removal. Deliberately **does not** implement creating or re-ranking a tier
   (plan 0001's R23–R32) — minting a new capability set is a materially riskier feature than
   assigning an existing, reviewed one, and `scripts/seed-organization.ts` remains the only way a
   tier's own capabilities are defined.
+- **`src/tools/connections/`** (plan 0003 §3, phase 3) - `connect_app`/`list_connections`/
+  `set_connection_scope`/`revoke_connection`, mounted for everyone (no capability gate — "anyone may
+  connect an account for their own use" is the answered open question, so the gate is *what scope may
+  it serve*, not *may you connect*). Every tool is self-service only, checking `connectorJid ===
+  callerJid` and refusing otherwise — plan 0003's still-open `manage_connections` (revoking *someone
+  else's* connection) is deliberately not implemented here, same "don't fold in the harder feature"
+  posture `tools/roles/` takes with tier creation. `connect_app` creates a `pipedream_connections` row,
+  mints a connect token (`tools/pipedream/client.ts`'s verified `createConnectToken`), and DMs the
+  resulting link directly to the connector's own JID via an injected `whatsapp.send` — the link is
+  capability-bearing and must never enter the model's own context (it would otherwise be able to leak
+  it into a group), so the tool's return value to the model is a confirmation string only, never the
+  URL. Rolls the connection row back if the DM itself fails to send. `set_connection_scope` resolves a
+  natural-language target (`private`/`group by label`/`organisers`) through the same
+  `resolveGroupTargetByLabel` roles already uses and the same `canWidenConnectionScope` attenuation
+  rule `tools/pipedream/scope.ts` already enforces at read time — widening to a group you're not
+  currently in is refused.
 - **`src/transport/mock/`** - `createMockTransport` (ADR 0012) — a `WhatsAppTransport` adapter
   driven by a human via `scripts/mock-whatsapp.ts`'s terminal REPL, not by test code (`fake/`'s
   role). `fixtures.ts` seeds a self-contained mock organization (`slug: "anya-mock"`) with six

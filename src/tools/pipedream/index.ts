@@ -51,6 +51,25 @@ export interface PipedreamConfig {
  */
 export type PipedreamAccessToken = string;
 
+/**
+ * Deterministic from the connection's own id — see `db/schema.ts`'s
+ * `pipedreamConnections` header note on why this is a derived value rather
+ * than a stored column, and why it must never be a `contacts.jid`: this
+ * crosses to a third party (Pipedream), and a JID is a phone number.
+ *
+ * The single source of truth for this derivation — `agent/capabilities.ts`
+ * (mounting a connection's tools mid-turn) and `tools/connections/server.ts`
+ * (`connect_app`, minting the very first connect token for a new connection)
+ * both call this, and they *must* agree: if the two ever derived the
+ * external user id differently, a freshly connected account would show up
+ * under one identity when authorizing and a different one when Anya later
+ * tries to use it, and every tool call for that connection would look
+ * unauthorized forever.
+ */
+export function externalUserIdFor(connectionId: string): string {
+  return `anya_${connectionId}`;
+}
+
 export interface PipedreamAppTarget {
   readonly appSlug: string;
   /** What is sent as `x-pd-external-user-id`. **Never a WhatsApp JID** — this

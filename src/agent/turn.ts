@@ -61,9 +61,16 @@ import {
 } from "../tools/roles/server.js";
 import { classifyRolesTool } from "../tools/roles/tool-classification.js";
 import {
+  CONNECTIONS_MCP_SERVER_NAME,
+  CONNECTIONS_TOOL_NAMES,
+  startConnectionsToolServer,
+} from "../tools/connections/server.js";
+import { classifyConnectionsTool } from "../tools/connections/tool-classification.js";
+import {
   buildPipedreamMcpServerConfig,
   type PipedreamConfig,
 } from "../tools/pipedream/index.js";
+import { createConnectToken } from "../tools/pipedream/client.js";
 import {
   loadActiveConnections,
   loadCachedTools,
@@ -110,13 +117,18 @@ export interface RunTurnDeps {
     readonly model: string;
   };
   readonly dryRun: boolean;
-  /** What `tools/archive/server.ts`'s `send_attachment` tool actually
-   * sends through — narrowed the same way `agent/handle-message.ts`'s own
-   * transport field is. `null` disables that one tool for this turn
-   * (`search_chat_history` still works) rather than failing the turn. */
+  /** What `tools/archive/server.ts`'s `send_attachment` tool and
+   * `tools/connections/server.ts`'s `connect_app` tool actually send
+   * through — narrowed the same way `agent/handle-message.ts`'s own
+   * transport field is. `send` was added to this Pick specifically for
+   * `connect_app`: a Pipedream connect link is capability-bearing and must
+   * reach the connector's own DM directly, never by way of the model's own
+   * reply text (plan 0003 §5, edge case 4). `null` disables both of those
+   * tools for this turn (`search_chat_history` still works) rather than
+   * failing the turn. */
   readonly whatsapp: Pick<
     WhatsAppTransport,
-    "sendAttachment" | "capabilities"
+    "sendAttachment" | "send" | "capabilities"
   > | null;
   readonly attachmentStore: AttachmentStore | null;
   /** ADR 0014. `null` disables semantic recall and semantic writes together —
@@ -424,6 +436,38 @@ export async function runTurn(
     }
   }
 
+  // Mounted for everyone, no capability gate — plan 0003 §3's answered open
+  // question: "anyone may connect an account for their own use." The gate
+  // that matters is not "may you connect" but "what scope may this
+  // connection serve," which `set_connection_scope`'s own authority check
+  // enforces. Needs both Pipedream itself configured (to mint a connect
+  // token at all) and a resolved organization (`pipedream_connections.
+  // organization_id` is NOT NULL) — absent either, this degrades to "the
+  // tool doesn't exist this turn," the same posture the Pipedream session
+  // tools above already take.
+  let connectionsServer: Awaited<
+    ReturnType<typeof startConnectionsToolServer>
+  > | null = null;
+  if (deps.pipedream !== null && deps.organizationId !== null) {
+    try {
+      connectionsServer = await startConnectionsToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        organizationId: deps.organizationId,
+        groupJids,
+        pipedream: deps.pipedream,
+        mintPipedreamToken: deps.mintPipedreamToken,
+        createConnectToken,
+        whatsapp: deps.whatsapp,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn connections tool server — continuing without it",
+      );
+    }
+  }
+
   const fullMcpServers = {
     ...mcpServers,
     ...(memoryServer
@@ -447,6 +491,14 @@ export async function runTurn(
           [ROLES_MCP_SERVER_NAME]: {
             type: "http" as const,
             url: rolesServer.url,
+          },
+        }
+      : {}),
+    ...(connectionsServer
+      ? {
+          [CONNECTIONS_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: connectionsServer.url,
           },
         }
       : {}),
@@ -478,7 +530,18 @@ export async function runTurn(
         classification: classifyRolesTool(name),
       }))
     : [];
-  const selfHostedTools = [...memoryTools, ...archiveTools, ...rolesTools];
+  const connectionsTools = connectionsServer
+    ? CONNECTIONS_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(CONNECTIONS_MCP_SERVER_NAME, name),
+        classification: classifyConnectionsTool(name),
+      }))
+    : [];
+  const selfHostedTools = [
+    ...memoryTools,
+    ...archiveTools,
+    ...rolesTools,
+    ...connectionsTools,
+  ];
 
   const fullPermittedTools = [
     ...permittedTools,
@@ -604,6 +667,12 @@ export async function runTurn(
       deps.log.error(
         { err, senderJid: input.senderJid },
         "agent: failed to close the per-turn roles tool server",
+      );
+    });
+    await connectionsServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn connections tool server",
       );
     });
   }

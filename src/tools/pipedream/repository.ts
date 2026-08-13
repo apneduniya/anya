@@ -59,6 +59,29 @@ export async function loadActiveConnections(
   return rows.map((r) => ({ ...r, connectorJid: r.connectorJid as Jid }));
 }
 
+/**
+ * One connection by id, active or not — `tools/connections/server.ts` needs
+ * to check ownership (`connectorJid === callerJid`) before letting someone
+ * change or revoke it, which `loadActiveConnections`'s org-wide listing
+ * isn't shaped for.
+ */
+export async function loadConnectionById(
+  db: Db,
+  connectionId: string,
+): Promise<PipedreamConnection | null> {
+  const [row] = await db
+    .select({
+      id: pipedreamConnections.id,
+      organizationId: pipedreamConnections.organizationId,
+      appSlug: pipedreamConnections.appSlug,
+      connectorJid: pipedreamConnections.connectorJid,
+    })
+    .from(pipedreamConnections)
+    .where(eq(pipedreamConnections.id, connectionId));
+  if (!row) return null;
+  return { ...row, connectorJid: row.connectorJid as Jid };
+}
+
 export async function createConnection(
   db: Db,
   args: {
@@ -101,6 +124,23 @@ export async function revokeConnection(
     )
     .returning({ id: pipedreamConnections.id });
   return rows.length > 0;
+}
+
+/**
+ * Hard delete — the one exception to this table's tombstone-only posture
+ * (`revokeConnection`'s own doc comment). Only for `connect_app`'s own
+ * rollback when the connect link itself failed to reach the connector's DM:
+ * a row nobody was ever told about isn't history worth keeping, it's debris
+ * from a step that didn't complete. Never call this to actually revoke a
+ * connection someone has used — that path is `revokeConnection`.
+ */
+export async function deleteConnection(
+  db: Db,
+  connectionId: string,
+): Promise<void> {
+  await db
+    .delete(pipedreamConnections)
+    .where(eq(pipedreamConnections.id, connectionId));
 }
 
 export async function loadConnectionScopes(

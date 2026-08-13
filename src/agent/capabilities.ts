@@ -20,7 +20,12 @@ import {
   ROLES_TOOL_NAMES,
 } from "../tools/roles/server.js";
 import {
+  CONNECTIONS_MCP_SERVER_NAME,
+  CONNECTIONS_TOOL_NAMES,
+} from "../tools/connections/server.js";
+import {
   connectionIdFromServerName,
+  externalUserIdFor,
   pipedreamServerName,
   PIPEDREAM_SERVER_PREFIX,
 } from "../tools/pipedream/index.js";
@@ -44,9 +49,15 @@ const KNOWN_MCP_SERVER_NAMES = [
   MEMORY_MCP_SERVER_NAME,
   ARCHIVE_MCP_SERVER_NAME,
   ROLES_MCP_SERVER_NAME,
+  CONNECTIONS_MCP_SERVER_NAME,
 ] as const;
 
-export { MEMORY_TOOL_NAMES, ARCHIVE_TOOL_NAMES, ROLES_TOOL_NAMES };
+export {
+  MEMORY_TOOL_NAMES,
+  ARCHIVE_TOOL_NAMES,
+  ROLES_TOOL_NAMES,
+  CONNECTIONS_TOOL_NAMES,
+};
 
 /**
  * The Claude CLI's built-in tools, denied by bare name so they are removed from
@@ -218,15 +229,6 @@ export function resolvePipedreamSessionTools(
   }
 
   return { mcpServers, permittedTools, preApprovedTools };
-}
-
-/** Deterministic from the connection's own id — see
- * `db/schema.ts`'s `pipedreamConnections` header note on why this is a
- * derived value rather than a stored column, and why it must never be a
- * `contacts.jid`: this crosses to a third party (Pipedream), and a JID is a
- * phone number. */
-function externalUserIdFor(connectionId: string): string {
-  return `anya_${connectionId}`;
 }
 
 /** Which known server a qualified tool name belongs to, or `null` if it
