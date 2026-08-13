@@ -15,8 +15,8 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
 > (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync,
-> multi-group `chapter_groups` — ADR 0013), `directory/` (ADR 0009 — Google Sheets
-> people-identity sync), `agent/` + `tools/pipedream/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
+> multi-group `chapter_groups` — ADR 0013, chat-driven role management — plan 0001 §6b),
+> `agent/` + `tools/pipedream/` + `tools/roles/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
 > images + `transport/mock/` (ADR 0012), and an extensible trigger-rule pipeline
 > (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
@@ -85,19 +85,15 @@ Application layout — **built** vs *planned*:
   configured for an organization, keyed by JID, each optionally domain-tagged — ADR 0013, replaces
   a single `WHATSAPP_GROUP_JID`). `src/index.ts` wires these onto `transport.onMessage`,
   feeding the resolved capability set into `agent/runTurn` for a real model turn.
-- **`src/directory/`** - People identity from an external directory (a Google Sheet today — ADR
-  0009). `DirectorySource` port in `types.ts`; `google-sheets/` is the only place
-  `google-spreadsheet`/`google-auth-library` may be imported (`.oxlintrc.json`-enforced), read-only
-  scope; `phone.ts` normalises to E.164 (`libphonenumber-js`, deterministic, no LLM); `row.ts`
-  catches duplicate-phone conflicts before matching ever runs; `llm/` is the *only* place Claude
-  Sonnet is called, scoped strictly to fuzzy domain/role-text matching against this org's real,
-  schema-constrained slugs — never phone parsing, never inventing a slug; `matched-row.ts` resolves
-  blank-vs-unmatched domain/role ambiguity; `plan.ts` is the pure reconciliation diff (level-
-  triggered, same model as `agents/architecture/reconciliation.md`); `reconcile.ts` is the DB-facing
-  load/apply half, filtering to `role_grants.source: "directory_sync"` so a `manual` grant (a chat-
-  driven promotion, once that exists) can never be touched. `scripts/sync-directory.ts` is the
-  orchestration entry point — dry-run by default, `--apply` to write. See
-  `agents/workflows/google-sheets-setup.md`.
+- ~~`src/directory/`~~ **removed 2026-08-13 (plan 0003).** ADR 0009's Google Sheets sync pipeline —
+  the `DirectorySource` port, `google-sheets/`, `llm/`'s fuzzy domain/role matching, `matched-row.ts`,
+  `plan.ts`'s reconciliation diff, `reconcile.ts`, and `scripts/sync-directory.ts` — is gone entire
+  ly. Membership and role management are chat-driven now (`tools/roles/`, plan 0001 §6b), and
+  `directory_profiles`/`role_grants` are operator-managed tables rather than a synced desired state.
+  **`phone.ts` survived**, moved to `lib/phone.ts` unchanged: chat-typed onboarding still needs
+  deterministic E.164 normalisation (`libphonenumber-js`, no LLM — ADR 0009's own reasoning for
+  keeping phone parsing away from the model applies exactly as much to a chat-typed number as it did
+  to a spreadsheet row), and it depended on nothing else in the removed module.
 - **`src/agent/`** - `turn.ts` (`runTurn` — one fresh rocky-proxy session per turn, never resumed,
   ADR 0011 §1); `rocky/` constructs `RockyProxy` with `[ClaudeCliProvider, ClaudeProvider]`, never
   `CodexProvider` (ADR 0010), and resolves which one a turn actually uses once at boot
@@ -330,7 +326,9 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/architecture/reconciliation.md` - Postgres/Notion sync, all 14 cases, schema prerequisites
 - `agents/architecture/memory.md` - provenance-tracked shared memory and scopes
 - `agents/architecture/permissions-and-intents.md` - capability catalog, domain scoping, enforcement
-- `agents/architecture/directory-sync.md` - directory sync pipeline, 14 cases best-to-worst
+- ~~`agents/architecture/directory-sync.md`~~ - **historical**: describes the Google Sheets sync
+  pipeline removed by plan 0003 (2026-08-13). Its 14 reconciliation cases are worth reading for the
+  *shape* of the problem, not as a description of current code — that pipeline no longer exists.
 - `agents/architecture/agent-runtime.md` - session lifecycle, capability→tool mapping, the
   write-confirmation gate, setup steps for classifying a new MCP server's tools
 - `agents/architecture/integrations.md` - Service/Action/Provider/Evaluator vocabulary for external apps
@@ -339,4 +337,6 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/conventions/typescript.md` - code standards and the PR checklist
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
 - `agents/workflows/whatsapp-pairing.md` - pairing, re-pairing, `auth-exhausted` recovery, restart policy
-- `agents/workflows/google-sheets-setup.md` - service-account setup, `pnpm sync:directory` usage
+- ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer
+  exists (plan 0003 removed `directory/` and the script). Membership/role onboarding is now
+  chat-driven — see `tools/roles/server.ts`'s `add_or_update_member`/`grant_role`.

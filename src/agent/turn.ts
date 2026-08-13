@@ -95,9 +95,10 @@ export interface RunTurnDeps {
    * and permission logic. `index.ts` wires `client.ts`'s real
    * `mintAccessToken`; tests substitute a fake token generator. */
   readonly mintPipedreamToken: (config: PipedreamConfig) => Promise<string>;
-  /** `config.directorySync.defaultCountry` — the roles tool server needs it
-   * for the same reason `directory/phone.ts` always did: a raw phone number
-   * typed in chat has no country code of its own to infer from. */
+  /** `config.phoneDefaultCountry` — the roles tool server needs it for the
+   * same reason `directory/`'s now-removed sync always did: a raw phone
+   * number typed in chat has no country code of its own to infer from
+   * (`lib/phone.ts`). */
   readonly defaultCountry: string;
   readonly mainModel: string;
   /** Resolved once at boot (`rocky/index.ts`'s `resolveDefaultProvider`) —

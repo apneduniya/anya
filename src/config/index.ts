@@ -252,32 +252,17 @@ const schema = z.object({
    * there is still exactly one validated config shape and one reader of
    * `process.env` in the whole codebase.
    */
-  directorySync: z.object({
-    spreadsheetId: z.string().default(""),
-    sheetName: defaulted("Sheet1"),
-    /** Path to the downloaded service-account JSON key file — never the key
-     * content itself in an env var. See agents/workflows/google-sheets-setup.md. */
-    serviceAccountKeyPath: z.string().default(""),
-    /** Used by libphonenumber-js when a row's phone number has no country code. */
-    defaultCountry: blankAsUnset(z.string().length(2).default("IN")),
-    /** Blank is not a valid column name — a blank Role column in particular
-     * reads downstream as "every person is intentionally unmatched", which
-     * revokes every directory-synced grant without flagging one row. */
-    columns: z.object({
-      phone: defaulted("Phone"),
-      name: defaulted("Name"),
-      domain: defaulted("Domain"),
-      role: defaulted("Role"),
-      bio: defaulted("Details"),
-    }),
-    socialColumns: z.object({
-      instagram: defaulted("Instagram"),
-      linkedin: defaulted("LinkedIn"),
-      twitter: defaulted("Twitter"),
-      github: defaulted("GitHub"),
-      portfolio: defaulted("Portfolio"),
-    }),
-  }),
+  /**
+   * Plan 0003: `directory/`'s Google Sheets sync pipeline is gone —
+   * membership and role management are chat-driven now (`tools/roles/`).
+   * This is the one field of the old `directorySync` block that survived,
+   * because `lib/phone.ts` (moved out of `directory/` for the same reason)
+   * still needs a country to assume when someone types a bare phone number
+   * with no country code, and ADR 0009's "keep this deterministic, not a
+   * model guess" reasoning applies exactly as much to a chat-typed number
+   * as it did to a spreadsheet row.
+   */
+  phoneDefaultCountry: blankAsUnset(z.string().length(2).default("IN")),
 });
 
 export type Config = z.infer<typeof schema>;
@@ -350,26 +335,7 @@ function read(env: NodeJS.ProcessEnv) {
       cheap: env.ANYA_MODEL_CHEAP,
       openaiApiKey: env.OPENAI_API_KEY,
     },
-    directorySync: {
-      spreadsheetId: env.DIRECTORY_SHEET_ID,
-      sheetName: env.DIRECTORY_SHEET_NAME,
-      serviceAccountKeyPath: env.DIRECTORY_SERVICE_ACCOUNT_KEY_PATH,
-      defaultCountry: env.DIRECTORY_DEFAULT_COUNTRY,
-      columns: {
-        phone: env.DIRECTORY_COLUMN_PHONE,
-        name: env.DIRECTORY_COLUMN_NAME,
-        domain: env.DIRECTORY_COLUMN_DOMAIN,
-        role: env.DIRECTORY_COLUMN_ROLE,
-        bio: env.DIRECTORY_COLUMN_BIO,
-      },
-      socialColumns: {
-        instagram: env.DIRECTORY_COLUMN_INSTAGRAM,
-        linkedin: env.DIRECTORY_COLUMN_LINKEDIN,
-        twitter: env.DIRECTORY_COLUMN_TWITTER,
-        github: env.DIRECTORY_COLUMN_GITHUB,
-        portfolio: env.DIRECTORY_COLUMN_PORTFOLIO,
-      },
-    },
+    phoneDefaultCountry: env.PHONE_DEFAULT_COUNTRY,
   };
 }
 

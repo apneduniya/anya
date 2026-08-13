@@ -157,29 +157,8 @@ describe("a blanked variable means 'use the default', never a degenerate value",
       ".wa-session",
     ],
     [
-      "DIRECTORY_SHEET_NAME",
-      (c: ReturnType<typeof loadConfig>) => c.directorySync.sheetName,
-      "Sheet1",
-    ],
-    [
-      "DIRECTORY_COLUMN_ROLE",
-      (c: ReturnType<typeof loadConfig>) => c.directorySync.columns.role,
-      "Role",
-    ],
-    [
-      "DIRECTORY_COLUMN_NAME",
-      (c: ReturnType<typeof loadConfig>) => c.directorySync.columns.name,
-      "Name",
-    ],
-    [
-      "DIRECTORY_COLUMN_LINKEDIN",
-      (c: ReturnType<typeof loadConfig>) =>
-        c.directorySync.socialColumns.linkedin,
-      "LinkedIn",
-    ],
-    [
-      "DIRECTORY_DEFAULT_COUNTRY",
-      (c: ReturnType<typeof loadConfig>) => c.directorySync.defaultCountry,
+      "PHONE_DEFAULT_COUNTRY",
+      (c: ReturnType<typeof loadConfig>) => c.phoneDefaultCountry,
       "IN",
     ],
   ])("%s", (key, read, expected) => {

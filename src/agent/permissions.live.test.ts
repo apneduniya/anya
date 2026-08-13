@@ -14,7 +14,15 @@ import type { PermissionRequest } from "@rocky-proxy/sdk";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
 import { createLogger } from "../lib/logger.js";
-import { contacts, pendingConfirmations } from "../db/schema.js";
+import {
+  contacts,
+  organizations,
+  pendingConfirmations,
+  pipedreamConnections,
+  pipedreamToolCache,
+} from "../db/schema.js";
+import { qualifyMcpTool } from "./capabilities.js";
+import { pipedreamServerName } from "../tools/pipedream/index.js";
 import { toJid } from "../transport/jid.js";
 import {
   createPendingConfirmation,
@@ -26,6 +34,27 @@ import { buildPermissionHandler } from "./permissions.js";
 const config = loadConfig();
 const log = createLogger({ level: "silent", pretty: false });
 let handle: DbHandle;
+let organizationId: string;
+
+/** A real Pipedream connection + a cached read-only tool, so the
+ * "unrecognised server" classify branch has something genuine to look up —
+ * this file's own tests used to lean on Notion's hardcoded classifier for
+ * exactly this, which no longer exists (plan 0003). A *write*-classified
+ * tool needs no fixture at all: an unknown connection id or an uncached tool
+ * both correctly default to "write" (ADR 0011 §4's fail-safe), so the write
+ * tests below use an arbitrary connection id with nothing seeded for it. */
+let readConnectionId: string;
+const READ_TOOL_NAME = "list_pages";
+const WRITE_TOOL_NAME = "delete_page";
+function readToolName(): string {
+  return qualifyMcpTool(pipedreamServerName(readConnectionId), READ_TOOL_NAME);
+}
+function writeToolName(): string {
+  return qualifyMcpTool(
+    pipedreamServerName("00000000-0000-0000-0000-000000000000"),
+    WRITE_TOOL_NAME,
+  );
+}
 
 const jids = {
   wrongKind: toJid("919876500031@s.whatsapp.net"),
@@ -61,6 +90,35 @@ beforeAll(async () => {
     .insert(contacts)
     .values(Object.values(jids).map((jid) => ({ jid })))
     .onConflictDoNothing({ target: contacts.jid });
+
+  const [org] = await handle.db
+    .insert(organizations)
+    .values({
+      slug: `permissions-live-test-${Date.now()}`,
+      name: "Permissions Live Test",
+    })
+    .returning({ id: organizations.id });
+  if (!org) throw new Error("fixture organization insert returned no row");
+  organizationId = org.id;
+
+  const [connection] = await handle.db
+    .insert(pipedreamConnections)
+    .values({
+      organizationId,
+      appSlug: "test_app",
+      connectorJid: jids.readAllowed,
+    })
+    .returning({ id: pipedreamConnections.id });
+  if (!connection) throw new Error("fixture connection insert returned no row");
+  readConnectionId = connection.id;
+
+  await handle.db.insert(pipedreamToolCache).values({
+    appSlug: "test_app",
+    toolName: READ_TOOL_NAME,
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: null,
+  });
 });
 
 afterAll(async () => {
@@ -71,6 +129,15 @@ afterAll(async () => {
   await handle.db
     .delete(pendingConfirmations)
     .where(inArray(pendingConfirmations.contactJid, jidValues));
+  await handle.db
+    .delete(pipedreamToolCache)
+    .where(eq(pipedreamToolCache.appSlug, "test_app"));
+  await handle.db
+    .delete(pipedreamConnections)
+    .where(eq(pipedreamConnections.organizationId, organizationId));
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, jidValues));
   await handle.close();
 });
@@ -82,7 +149,7 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(new Date()),
       senderJid: jids.wrongKind,
       chatId: testChat,
-      permittedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      permittedTools: new Set([readToolName()]),
       log,
       dryRun: false,
     });
@@ -105,9 +172,7 @@ describe("buildPermissionHandler", () => {
       log, // nothing allowed
       dryRun: false,
     });
-    const decision = await handler(
-      toolRequest("mcp__notion__API-retrieve-a-page"),
-    );
+    const decision = await handler(toolRequest(readToolName()));
     expect(decision.behavior).toBe("deny");
   });
 
@@ -118,13 +183,11 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.readAllowed,
       chatId: testChat,
-      permittedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      permittedTools: new Set([readToolName()]),
       log,
       dryRun: false,
     });
-    const decision = await handler(
-      toolRequest("mcp__notion__API-retrieve-a-page"),
-    );
+    const decision = await handler(toolRequest(readToolName()));
     expect(decision.behavior).toBe("allow");
     const open = await loadOpenConfirmation(
       handle.db,
@@ -142,12 +205,12 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.writeDenied,
       chatId: testChat,
-      permittedTools: new Set(["mcp__notion__API-post-page"]),
+      permittedTools: new Set([writeToolName()]),
       log,
       dryRun: false,
     });
     const decision = await handler(
-      toolRequest("mcp__notion__API-post-page", { title: "New task" }),
+      toolRequest(writeToolName(), { title: "New task" }),
     );
     expect(decision.behavior).toBe("deny");
     if (decision.behavior === "deny") {
@@ -159,7 +222,7 @@ describe("buildPermissionHandler", () => {
       jids.writeDenied,
       testChat,
     );
-    expect(open?.toolName).toBe("API-post-page");
+    expect(open?.toolName).toBe(WRITE_TOOL_NAME);
   });
 
   it("allows a write-classified tool once approved, and consumes the approval", async () => {
@@ -167,7 +230,7 @@ describe("buildPermissionHandler", () => {
     await createPendingConfirmation(handle.db, fixedClock(now), {
       contactJid: jids.writeApproved,
       chatId: testChat,
-      toolName: "API-post-page",
+      toolName: WRITE_TOOL_NAME,
       description: "create a task",
       inputSnapshot: {},
     });
@@ -185,15 +248,15 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.writeApproved,
       chatId: testChat,
-      permittedTools: new Set(["mcp__notion__API-post-page"]),
+      permittedTools: new Set([writeToolName()]),
       log,
       dryRun: false,
     });
-    const first = await handler(toolRequest("mcp__notion__API-post-page"));
+    const first = await handler(toolRequest(writeToolName()));
     expect(first.behavior).toBe("allow");
 
     // Consumed — a second attempt must ask again, not reuse the same approval.
-    const second = await handler(toolRequest("mcp__notion__API-post-page"));
+    const second = await handler(toolRequest(writeToolName()));
     expect(second.behavior).toBe("deny");
   });
 
@@ -204,7 +267,7 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.dryRun,
       chatId: testChat,
-      permittedTools: new Set(["mcp__notion__API-delete-a-block"]),
+      permittedTools: new Set([writeToolName()]),
       log,
       dryRun: true,
     });
@@ -213,9 +276,7 @@ describe("buildPermissionHandler", () => {
       .from(pendingConfirmations)
       .where(eq(pendingConfirmations.contactJid, jids.dryRun));
 
-    const decision = await handler(
-      toolRequest("mcp__notion__API-delete-a-block"),
-    );
+    const decision = await handler(toolRequest(writeToolName()));
     expect(decision.behavior).toBe("deny");
     if (decision.behavior === "deny") {
       expect(decision.message).toContain("Dry run");
@@ -238,7 +299,7 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
       clock: fixedClock(new Date()),
       senderJid: jids.notAllowed,
       chatId: testChat,
-      permittedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      permittedTools: new Set([readToolName()]),
       log,
       dryRun: false,
     });
@@ -267,11 +328,11 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
       clock: fixedClock(new Date()),
       senderJid: jids.writeDenied,
       chatId: testChat,
-      permittedTools: new Set(["mcp__notion__API-post-page"]),
+      permittedTools: new Set([writeToolName()]),
       log,
       dryRun: false,
     });
-    const decision = await handler(toolRequest("mcp__notion__API-post-page"));
+    const decision = await handler(toolRequest(writeToolName()));
     expect(decision.behavior).toBe("deny");
     expect(decision.behavior === "deny" ? decision.message : "").toMatch(
       /could not verify permission/i,

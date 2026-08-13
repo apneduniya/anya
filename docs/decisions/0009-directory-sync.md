@@ -1,6 +1,14 @@
 # 0009. People directory sync: Google Sheets, LLM-normalized, source-tagged grants
 
-- **Status:** accepted
+- **Status:** superseded 2026-08-13 by plan 0003 — see that plan's Phase 0c. The operator decided
+  membership and role management should be chat-driven and DB-backed rather than synced from an
+  external sheet ("completely handled by anya with no hard coded"); `src/directory/` was removed in
+  full and `tools/roles/` (plan 0001 §6b) replaced it. **`phone.ts`'s E.164 normalisation survives**,
+  moved to `lib/phone.ts` unchanged — the reasoning below for keeping it deterministic and away from
+  an LLM applies exactly as much to a phone number typed in chat as to one read from a spreadsheet
+  row, and `directory_profiles`/`role_grants` remain as operator-managed tables rather than a synced
+  desired state. Kept below for the reconciliation reasoning, which is still the right *shape* for
+  any future external-source sync, even though this specific pipeline no longer exists.
 - **Date:** 2026-08-11
 
 ## Context

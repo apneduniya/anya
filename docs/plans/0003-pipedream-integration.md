@@ -207,16 +207,16 @@ absent, and an **override table** carries the exceptions we have actually review
 
 ## 6. Phases
 
-| Phase | Deliverable | Exit criteria |
+| Phase | Deliverable | Status |
 |---|---|---|
-| **0a** | Remove `tools/notion/` only. Rehome the fallback classifier | Suite green. Independent of everything below |
-| **0b** | Build the role/profile management tools behind `manage_roles` (plan 0001 §6b) | A capability can be granted from chat, gated, with an audit row |
-| **0c** | *Then* remove the `directory/` pipeline, keeping the tables **and** `phone.ts` | Suite green; share-by-name degrades to `target_not_found` rather than throwing |
-| **1** | `tools/pipedream/` behind a port: config, client-credentials auth, per-slug tool listing, `tool-classification.ts` reading annotations with a `write` default and an override table | Tool names verified **by connecting and listing**, never from docs (ADR 0011 §4) |
-| **2** | **Fix edge case 6** — key confirmations on the qualified tool name | A same-named write tool on two servers needs two separate approvals |
-| **3** | `pipedream_connections` + the connect flow: DM-only URL delivery, entitled-connector check, `usable_scope` enforcement | Edge cases 4, 5, 7 covered by live tests |
-| **4** | The CI annotation cross-check (§7) | Fails on disagreement, tolerates absence |
-| **5** | Walk it in the mock: a read, a gated write, a missing connection, and a denied cross-member use | Verified conversationally, not only by test — every test-only item on plan 0001 turned out to have a defect the test could not see |
+| **0a** | Remove `tools/notion/`, rehome the fallback classifier | ✅ **done, 2026-08-13** — and merged with most of Phase 1 below: `tools/pipedream/` was built in full (config builder, client-credentials auth via `client.ts`, per-app tool listing, `tool-classification.ts` with an override table + annotation reading + `write` default, `scope.ts`'s per-tool/per-classification resolution, `repository.ts`, `sync.ts`), wired through `capabilities.ts`/`permissions.ts`/`turn.ts` |
+| **0b** | Build the role/profile management tools behind `manage_roles` (plan 0001 §6b) | ✅ **done, 2026-08-13** — `tools/roles/` (`grant_role`/`revoke_role`/`add_or_update_member`), `identity/role-authority.ts`, `identity/roles-repository.ts`. 9 live tests covering R1–R3, R6/R7, R8/R9, R10, R16/R20 |
+| **0c** | Remove the `directory/` pipeline, keeping the tables **and** `phone.ts` | ✅ **done, 2026-08-13** — `directory/` deleted entirely; `phone.ts` moved to `lib/phone.ts` unchanged; `config.directorySync` collapsed to one `phoneDefaultCountry` field |
+| **1** | `tools/pipedream/` behind a port: config, client-credentials auth, per-slug tool listing, `tool-classification.ts` reading annotations with a `write` default and an override table | ✅ **built as part of 0a above.** Tool names still **not verified by connecting and listing** — no Pipedream account exists yet (ADR 0011 §4's requirement is unmet until Phase 4 runs against a real one) |
+| **2** | Key confirmations on the qualified tool name (plan 0003 §5 edge case 6) | ⬜ not started |
+| **3** | `pipedream_connections` + the connect flow: DM-only URL delivery, entitled-connector check, scope-setting/clarification tools | ⬜ not started — the schema and scope-resolution logic exist (built in 0a); the actual *connect* tool (generating/delivering a Pipedream connect URL from chat) does not |
+| **4** | The CI annotation cross-check (§7) | ⬜ not started |
+| **5** | Walk it in the mock: a read, a gated write, a missing connection, and a denied cross-member use | ⬜ blocked on Phase 3, and on a real Pipedream account for anything beyond the role/directory tools already walked live |
 
 ---
 

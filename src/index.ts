@@ -283,7 +283,7 @@ async function start({
       : null,
     nodeEnv: config.nodeEnv,
     mintPipedreamToken: mintAccessToken,
-    defaultCountry: config.directorySync.defaultCountry,
+    defaultCountry: config.phoneDefaultCountry,
     embedder,
     mainModel: config.model.main,
     provider,

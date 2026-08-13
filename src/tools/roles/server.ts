@@ -38,7 +38,7 @@ import {
   resolveRoleTierBySlug,
   upsertMemberProfile,
 } from "../../identity/roles-repository.js";
-import { normalisePhone } from "../../directory/phone.js";
+import { normalisePhone } from "../../lib/phone.js";
 import type { Jid } from "../../transport/types.js";
 
 export const ROLES_MCP_SERVER_NAME = "roles";
@@ -53,10 +53,12 @@ export interface RolesToolServerInput {
   readonly db: Db;
   readonly callerJid: Jid;
   readonly organizationId: string;
-  /** Same "default the whole country" posture `directory/`'s sync used, kept
-   * because a raw phone number typed in chat needs the identical
-   * deterministic normalisation `directory/phone.ts` already provides — ADR
-   * 0009 keeps this away from the model on purpose. */
+  /** Same posture `directory/`'s now-removed sync used, kept because a raw
+   * phone number typed in chat needs the identical deterministic
+   * normalisation `lib/phone.ts` provides — ADR 0009 keeps phone parsing
+   * away from the model on purpose, which is exactly why this file survived
+   * the sync pipeline's removal (plan 0003) while the rest of `directory/`
+   * did not. */
   readonly defaultCountry: string;
 }
 
@@ -412,7 +414,7 @@ export async function startRolesToolServer(
       }
 
       // WhatsApp JIDs are `<e164 digits>@s.whatsapp.net` — the same shape
-      // `directory/phone.ts`'s own callers already assume, since a JID has no
+      // `directory/`'s now-removed sync always assumed, since a JID has no
       // separate "phone number" representation to convert from.
       const contactJid =
         `${normalised.e164.replace("+", "")}@s.whatsapp.net` as Jid;

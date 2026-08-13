@@ -26,7 +26,6 @@
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "seed:org": "tsx --env-file=.env scripts/seed-organization.ts",
-    "sync:directory": "tsx --env-file=.env scripts/sync-directory.ts",
     "evict:attachments": "tsx --env-file=.env scripts/evict-attachments.ts",
     "vendor:rocky-proxy": "bash scripts/vendor-rocky-proxy.sh",
     "inspect:mcp-tools": "tsx scripts/inspect-mcp-tools.ts",
