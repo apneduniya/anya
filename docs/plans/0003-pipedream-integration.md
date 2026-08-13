@@ -1,10 +1,10 @@
 # Plan 0003 — Pipedream as the single integration surface
 
-**Status:** ✅ all 5 phases done and verified live, 2026-08-13 (§6). Supersedes ADR 0011's
+**Status:** ✅ all 5 phases done and verified live, 2026-08-13 (§6); `manage_connections` and an
+ELI5 scope-clarification nudge added the same day (§3, §8 item 3). Supersedes ADR 0011's
 Notion-specific MCP wiring for third-party apps; leaves ADR 0011 §3's three-layer capability model
 intact, because that layer model is what makes a broker survivable. Remaining open items are §8's
-pricing/Buffer questions (blocking nothing technical) and `manage_connections` (revoking someone
-else's connection, deliberately deferred — §8 item 3).
+pricing/Buffer questions, neither blocking anything technical.
 
 Research backing every external claim here: `docs/research/platform-research.md` §28. Nothing in this
 plan asserts a Pipedream capability that is not sourced there, and the two things §28 could not verify
@@ -247,8 +247,11 @@ since live verification (§28.6) found nothing across 5 apps/93 tools that actua
 3. ~~Who may connect an account?~~ **Answered 2026-08-13:** anyone may connect an account for their
    own use; a shared/org connection is made by whoever owns that account in the chapter (org lead for
    org mail, PR lead for the Notion workspace). So the gate is not "may you connect" but "what scope may
-   this connection serve", which is §3's model. A `manage_connections` key is still wanted for
-   *revoking someone else's* connection — that is a distinct act and is not covered above.
+   this connection serve", which is §3's model. ~~A `manage_connections` key is still wanted for
+   *revoking someone else's* connection.~~ **Built, 2026-08-13:** `manage_connections` is in the
+   capability catalog; a holder may revoke any connection in the organization
+   (`revokeConnectionAsAdmin`) and see every connection via `list_connections` (with each owner's
+   display name), but gains no ability to *use* someone else's connection or change its scope.
 4. ~~Is Pipedream's `ctok_` connect token single-use or short-lived?~~ **Partly answered, 2026-08-13:**
    short-lived — a real token's `expires_at` came back roughly 4 hours after creation (§28.6). Whether
    it's also single-use remains unconfirmed (would need completing two separate authorizations with the

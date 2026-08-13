@@ -173,19 +173,28 @@ Application layout — **built** vs *planned*:
 - **`src/tools/connections/`** (plan 0003 §3, phase 3) - `connect_app`/`list_connections`/
   `set_connection_scope`/`revoke_connection`, mounted for everyone (no capability gate — "anyone may
   connect an account for their own use" is the answered open question, so the gate is *what scope may
-  it serve*, not *may you connect*). Every tool is self-service only, checking `connectorJid ===
-  callerJid` and refusing otherwise — plan 0003's still-open `manage_connections` (revoking *someone
-  else's* connection) is deliberately not implemented here, same "don't fold in the harder feature"
-  posture `tools/roles/` takes with tier creation. `connect_app` creates a `pipedream_connections` row,
-  mints a connect token (`tools/pipedream/client.ts`'s verified `createConnectToken`), and DMs the
-  resulting link directly to the connector's own JID via an injected `whatsapp.send` — the link is
-  capability-bearing and must never enter the model's own context (it would otherwise be able to leak
-  it into a group), so the tool's return value to the model is a confirmation string only, never the
-  URL. Rolls the connection row back if the DM itself fails to send. `set_connection_scope` resolves a
-  natural-language target (`private`/`group by label`/`organisers`) through the same
-  `resolveGroupTargetByLabel` roles already uses and the same `canWidenConnectionScope` attenuation
-  rule `tools/pipedream/scope.ts` already enforces at read time — widening to a group you're not
-  currently in is refused.
+  it serve*, not *may you connect*). Self-service by default, checking `connectorJid === callerJid`
+  and refusing otherwise; `manage_connections` (`identity/capabilities.ts`, plan 0003 §8, resolved
+  2026-08-13) is the one admin override — it lets `revoke_connection` reach someone else's connection
+  and `list_connections` show every connection in the organization (with the owner's
+  `directory_profiles` display name via `identity/roles-repository.ts`'s `loadDisplayNames`) rather
+  than only the caller's own, since an admin cannot revoke what they cannot first see. It grants
+  nothing beyond revocation — `set_connection_scope` still only ever changes a connection the caller
+  owns. `connect_app` creates a `pipedream_connections` row, mints a connect token
+  (`tools/pipedream/client.ts`'s verified `createConnectToken`), and DMs the resulting link directly to
+  the connector's own JID via an injected `whatsapp.send` — the link is capability-bearing and must
+  never enter the model's own context (it would otherwise be able to leak it into a group), so the
+  tool's return value to the model is a confirmation string only, never the URL. Rolls the connection
+  row back if the DM itself fails to send. That same return value also carries the ELI5 nudge (operator
+  decision, 2026-08-13 — "I don't want them to understand about scopes and all"): instructional text
+  telling the model to ask, in plain everyday words and never the words "scope"/"classification", who
+  else should be able to use the new connection — verified live via `pnpm mock:whatsapp`, where Anya
+  asked unprompted ("Should this stay just for you, or would you like a specific group... to be able to
+  use it too?") and correctly turned a plain-language answer into a real `set_connection_scope` call.
+  `set_connection_scope` itself resolves a natural-language target (`private`/`group by label`/
+  `organisers`) through the same `resolveGroupTargetByLabel` roles already uses and the same
+  `canWidenConnectionScope` attenuation rule `tools/pipedream/scope.ts` already enforces at read time —
+  widening to a group you're not currently in is refused.
 - **`src/transport/mock/`** - `createMockTransport` (ADR 0012) — a `WhatsAppTransport` adapter
   driven by a human via `scripts/mock-whatsapp.ts`'s terminal REPL, not by test code (`fake/`'s
   role). `fixtures.ts` seeds a self-contained mock organization (`slug: "anya-mock"`) with six

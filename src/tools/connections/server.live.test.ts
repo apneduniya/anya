@@ -77,6 +77,7 @@ async function startServerAs(
      * test has to null-check before reading `.sent`. */
     noTransport?: boolean;
     createConnectToken?: ReturnType<typeof fakeCreateConnectToken>;
+    hasManageConnections?: boolean;
   } = {},
 ) {
   const whatsapp = overrides.whatsapp ?? fakeWhatsapp();
@@ -85,6 +86,7 @@ async function startServerAs(
     callerJid,
     organizationId,
     groupJids: overrides.groupJids ?? new Set<Jid>(),
+    hasManageConnections: overrides.hasManageConnections ?? false,
     pipedream: pipedreamConfig,
     mintPipedreamToken: async () => "fake-token",
     createConnectToken: overrides.createConnectToken ?? fakeCreateConnectToken(),
@@ -431,5 +433,62 @@ describe("revoke_connection", () => {
       .from(pipedreamConnections)
       .where(eq(pipedreamConnections.id, connection.id));
     expect(after?.revokedAt).toBeNull();
+  });
+});
+
+describe("manage_connections (admin override)", () => {
+  it("lets a holder revoke someone else's connection", async () => {
+    const asAlice = await startServerAs(alice);
+    await asAlice.client.callTool({
+      name: "connect_app",
+      arguments: { appSlug: "dropbox" },
+    });
+    const [connection] = await handle.db
+      .select()
+      .from(pipedreamConnections)
+      .where(
+        and(
+          eq(pipedreamConnections.organizationId, organizationId),
+          eq(pipedreamConnections.appSlug, "dropbox"),
+          eq(pipedreamConnections.connectorJid, alice),
+        ),
+      );
+    if (!connection) throw new Error("expected the dropbox connection to exist");
+
+    const asAdminBob = await startServerAs(bob, { hasManageConnections: true });
+    const result = await asAdminBob.client.callTool({
+      name: "revoke_connection",
+      arguments: { connectionId: connection.id },
+    });
+    expect(textOf(result).toLowerCase()).toContain("revoked");
+
+    const [after] = await handle.db
+      .select()
+      .from(pipedreamConnections)
+      .where(eq(pipedreamConnections.id, connection.id));
+    expect(after?.revokedAt).not.toBeNull();
+  });
+
+  it("shows every connection in the organization, not just the caller's own", async () => {
+    const asAlice = await startServerAs(alice);
+    await asAlice.client.callTool({
+      name: "connect_app",
+      arguments: { appSlug: "airtable" },
+    });
+
+    const asAdminBob = await startServerAs(bob, { hasManageConnections: true });
+    const result = await asAdminBob.client.callTool({
+      name: "list_connections",
+      arguments: {},
+    });
+    expect(textOf(result)).toContain("airtable");
+
+    // Without the capability, bob still sees only his own connections.
+    const asPlainBob = await startServerAs(bob);
+    const plainResult = await asPlainBob.client.callTool({
+      name: "list_connections",
+      arguments: {},
+    });
+    expect(textOf(plainResult)).not.toContain("airtable");
   });
 });

@@ -3,14 +3,17 @@
  * connections (plan 0003 §3) — `connect_app` (start a new connection),
  * `list_connections`, `set_connection_scope`, and `revoke_connection`.
  *
- * Deliberately self-service only, mirroring `pipedreamConnections.
- * revokeConnection`'s own existing rule: every tool here checks
- * `connectorJid === callerJid` and refuses otherwise, never an
- * organiser/admin override. Plan 0003's open question #3 notes a
- * `manage_connections` capability is still wanted for *revoking someone
- * else's* connection — a distinct, more privileged act this deliberately
- * does not implement, the same "don't fold in the harder feature" posture
- * `tools/roles/server.ts` takes with tier creation.
+ * Self-service by default, mirroring `pipedreamConnections.revokeConnection`'s
+ * own existing rule: every tool checks `connectorJid === callerJid` and
+ * refuses otherwise. `manage_connections` (plan 0003 §8, resolved) is the one
+ * narrow admin override — it lets someone reach into *another* person's
+ * connection to revoke it (an org lead pulling access from someone who left,
+ * or shutting down a shared connection its owner can no longer manage) and
+ * lets `list_connections` show every connection in the organization rather
+ * than only the caller's own, since an admin cannot revoke a connection they
+ * cannot first see. It grants nothing beyond that: `manage_connections` never
+ * lets anyone else *use* a connection, `set_connection_scope` still only
+ * changes for a connection the caller owns.
  *
  * `callerJid`/`organizationId`/`groupJids` are all closed over at
  * construction time from the actual turn, never accepted as tool
@@ -31,7 +34,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
-import { resolveGroupTargetByLabel } from "../../identity/roles-repository.js";
+import {
+  loadDisplayNames,
+  resolveGroupTargetByLabel,
+} from "../../identity/roles-repository.js";
 import type { ResourceScope } from "../../scope/types.js";
 import { serializeScope } from "../../scope/types.js";
 import type { Jid } from "../../transport/types.js";
@@ -45,6 +51,7 @@ import {
   loadConnectionById,
   loadConnectionScopes,
   revokeConnection,
+  revokeConnectionAsAdmin,
   setConnectionScope,
 } from "../pipedream/repository.js";
 import {
@@ -69,6 +76,14 @@ export interface ConnectionsToolServerInput {
    * (`scope.ts`'s `canWidenConnectionScope`) — the same reasoning
    * `scope/grants.ts`'s rule 3 already applies to sharing a memory. */
   readonly groupJids: ReadonlySet<Jid>;
+  /** Whether the caller holds `manage_connections` this turn — the one
+   * admin override, letting `revoke_connection` reach someone else's
+   * connection and `list_connections` show every connection in the
+   * organization rather than only the caller's own. Resolved once by
+   * `turn.ts` from the turn's already-resolved capability set, never
+   * re-derived here — this server has no other route to "which
+   * capabilities does this person hold." */
+  readonly hasManageConnections: boolean;
   readonly pipedream: PipedreamConfig;
   readonly mintPipedreamToken: (config: PipedreamConfig) => Promise<string>;
   readonly createConnectToken: (
@@ -219,7 +234,13 @@ export async function startConnectionsToolServer(
           content: [
             {
               type: "text",
-              text: `Done — a connect link for "${appSlug}" was just sent to your DM.`,
+              text:
+                `Done — a connect link for "${appSlug}" was just sent to your DM. ` +
+                `Now ask them, in plain everyday words — never say "scope" or "classification" — ` +
+                `whether this should stay just for them, or whether a specific group of theirs ` +
+                `should be able to use it too. For example: "Should this be just for you, or should ` +
+                `the [group name] team be able to use it as well?" Only call set_connection_scope ` +
+                `once they've actually answered, and confirm with them before it takes effect.`,
             },
           ],
         };
@@ -247,37 +268,53 @@ export async function startConnectionsToolServer(
   mcp.registerTool(
     "list_connections" satisfies (typeof CONNECTIONS_TOOL_NAMES)[number],
     {
-      description:
-        "Lists the requester's own connected apps and each one's current scope. Never shows " +
-        "another person's connections.",
+      description: input.hasManageConnections
+        ? "Lists every connected app in the organization and who owns each one, plus its " +
+          "current scope. Available because the requester holds manage_connections."
+        : "Lists the requester's own connected apps and each one's current scope. Never shows " +
+          "another person's connections.",
       inputSchema: {},
     },
     async () => {
       const all = await loadActiveConnections(db, organizationId);
-      const mine = all.filter((c) => c.connectorJid === callerJid);
-      if (mine.length === 0) {
+      const visible = input.hasManageConnections
+        ? all
+        : all.filter((c) => c.connectorJid === callerJid);
+      if (visible.length === 0) {
         return {
           content: [
             {
               type: "text",
-              text: "You don't have any connected apps right now.",
+              text: input.hasManageConnections
+                ? "There are no connected apps in the organization right now."
+                : "You don't have any connected apps right now.",
             },
           ],
         };
       }
+      const displayNames = input.hasManageConnections
+        ? await loadDisplayNames(
+            db,
+            organizationId,
+            visible.map((c) => c.connectorJid),
+          )
+        : new Map<Jid, string>();
       const lines = await Promise.all(
-        mine.map(async (connection) => {
+        visible.map(async (connection) => {
           const scopes = await loadConnectionScopes(db, connection.id);
           const scopeSummary =
             scopes.length === 0
-              ? "private (just you)"
+              ? "private (just its owner)"
               : scopes
                   .map(
                     (row) =>
                       `${row.toolName ?? row.classification}: ${row.scope}`,
                   )
                   .join(", ");
-          return `- ${connection.appSlug} (id ${connection.id}) — ${scopeSummary}`;
+          const owner = input.hasManageConnections
+            ? ` — owner: ${displayNames.get(connection.connectorJid) ?? connection.connectorJid}`
+            : "";
+          return `- ${connection.appSlug} (id ${connection.id})${owner} — ${scopeSummary}`;
         }),
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };
@@ -291,7 +328,10 @@ export async function startConnectionsToolServer(
         "Changes who may use one of the requester's own connections — either a default for a " +
         "whole classification (read/write/immediate) or an override for one named tool. Only " +
         "the connection's own owner may change its scope. Widening to a group requires the " +
-        "requester to currently be a member of that group.",
+        "requester to currently be a member of that group. These are internal parameter names " +
+        "only — never say 'scope', 'classification', 'read', or 'write' out loud to a person. " +
+        "Talk about it the way they'd actually think about it: 'just you', 'the Design group " +
+        "too', 'anyone organizing events'.",
       inputSchema: {
         connectionId: z
           .string()
@@ -360,7 +400,13 @@ export async function startConnectionsToolServer(
 
       return {
         content: [
-          { type: "text", text: `Done — updated that connection's scope.` },
+          {
+            type: "text",
+            text:
+              `Done — updated who can use that connection. Tell them plainly what changed ` +
+              `(e.g. "the Design group can use it now too"), never in terms of scope or ` +
+              `classification.`,
+          },
         ],
       };
     },
@@ -369,9 +415,11 @@ export async function startConnectionsToolServer(
   mcp.registerTool(
     "revoke_connection" satisfies (typeof CONNECTIONS_TOOL_NAMES)[number],
     {
-      description:
-        "Revokes one of the requester's own connections. Only the connection's own owner may " +
-        "revoke it.",
+      description: input.hasManageConnections
+        ? "Revokes any connection in the organization, including someone else's — available " +
+          "because the requester holds manage_connections."
+        : "Revokes one of the requester's own connections. Only the connection's own owner may " +
+          "revoke it.",
       inputSchema: {
         connectionId: z
           .string()
@@ -379,19 +427,23 @@ export async function startConnectionsToolServer(
       },
     },
     async ({ connectionId }) => {
-      const revoked = await revokeConnection(
-        db,
-        () => new Date(),
-        connectionId,
-        callerJid,
-      );
+      const revoked = input.hasManageConnections
+        ? await revokeConnectionAsAdmin(
+            db,
+            () => new Date(),
+            organizationId,
+            connectionId,
+          )
+        : await revokeConnection(db, () => new Date(), connectionId, callerJid);
       return {
         content: [
           {
             type: "text",
             text: revoked
               ? "Done — that connection is revoked."
-              : "I couldn't find an active connection like that owned by you, so nothing was changed.",
+              : input.hasManageConnections
+                ? "I couldn't find an active connection like that in this organization, so nothing was changed."
+                : "I couldn't find an active connection like that owned by you, so nothing was changed.",
           },
         ],
       };

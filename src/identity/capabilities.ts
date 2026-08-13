@@ -60,6 +60,18 @@ export const CAPABILITY_KEYS = [
    * cannot, then hand it to someone else.
    */
   "manage_roles",
+  /**
+   * Revoke *another person's* Pipedream connection (plan 0003 §8, open
+   * question 3). Never needed for a person's own connection —
+   * `tools/connections/server.ts`'s `revoke_connection` and
+   * `list_connections` are self-service by default with no capability at
+   * all, since "anyone may connect an account for their own use" is the
+   * plan's own answered question. This key exists only for the narrower,
+   * more privileged act of reaching into *someone else's* connection —
+   * an org lead pulling access from a member who left, or shutting down a
+   * shared connection its original owner can no longer manage.
+   */
+  "manage_connections",
   /** Search the raw chat/attachment archive (`archive/repository.ts`) —
    * gates whether the tool exists at all, universally granted by default.
    * The real protection is inside the query itself, not this key: a group

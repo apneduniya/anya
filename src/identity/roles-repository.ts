@@ -282,3 +282,37 @@ export async function upsertMemberProfile(
       },
     });
 }
+
+/**
+ * A person's `directory_profiles.displayName` if one exists, else `null` —
+ * never a fallback pseudonym itself, since callers differ on what "unknown"
+ * should read as (a bare JID is fine for an admin who already holds the
+ * capability to act on the row; `agent/untrusted.ts`'s `anonymousLabel` is
+ * for anything a model might repeat back into a prompt). One batched query
+ * rather than one per contact, since a listing tool calls this for however
+ * many rows it has.
+ */
+export async function loadDisplayNames(
+  db: Db,
+  organizationId: string,
+  contactJids: readonly Jid[],
+): Promise<ReadonlyMap<Jid, string>> {
+  if (contactJids.length === 0) return new Map();
+  const rows = await db
+    .select({
+      contactJid: directoryProfiles.contactJid,
+      displayName: directoryProfiles.displayName,
+    })
+    .from(directoryProfiles)
+    .where(
+      and(
+        eq(directoryProfiles.organizationId, organizationId),
+        inArray(directoryProfiles.contactJid, contactJids),
+      ),
+    );
+  const byJid = new Map<Jid, string>();
+  for (const row of rows) {
+    if (row.displayName) byJid.set(row.contactJid as Jid, row.displayName);
+  }
+  return byJid;
+}

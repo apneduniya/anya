@@ -127,6 +127,35 @@ export async function revokeConnection(
 }
 
 /**
+ * The `manage_connections` counterpart to {@link revokeConnection} — revokes
+ * any active connection in the organization, regardless of who owns it.
+ * Scoped to `organizationId` rather than trusting a bare `connectionId`
+ * alone, the same defence-in-depth every other admin action in this
+ * codebase applies: a capability check upstream decides *whether* this may
+ * be called at all, this is the second, independent check that it can only
+ * reach a row in the caller's own organization.
+ */
+export async function revokeConnectionAsAdmin(
+  db: Db,
+  clock: () => Date,
+  organizationId: string,
+  connectionId: string,
+): Promise<boolean> {
+  const rows = await db
+    .update(pipedreamConnections)
+    .set({ revokedAt: clock() })
+    .where(
+      and(
+        eq(pipedreamConnections.id, connectionId),
+        eq(pipedreamConnections.organizationId, organizationId),
+        isNull(pipedreamConnections.revokedAt),
+      ),
+    )
+    .returning({ id: pipedreamConnections.id });
+  return rows.length > 0;
+}
+
+/**
  * Hard delete — the one exception to this table's tombstone-only posture
  * (`revokeConnection`'s own doc comment). Only for `connect_app`'s own
  * rollback when the connect link itself failed to reach the connector's DM:
