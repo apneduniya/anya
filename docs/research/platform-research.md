@@ -1137,6 +1137,160 @@ The chapter's Instagram **must be a Business or Creator account** — Upload-Pos
 end user's Instagram "must be a Business or Creator account". That is a free switch in Instagram
 settings, not an approval process.
 
+## 28. Integration brokers vs per-app MCP — and what OpenClaw actually does (verified 2026-08-13)
+
+Prompted by the question "should we use one provider for all apps instead of per-app MCPs, like
+OpenClaw does with Pipedream?". **The premise is wrong**, and checking it produced a better answer
+than confirming it would have.
+
+### 28.1 OpenClaw does not use Pipedream
+
+Three independent checks, all negative:
+
+- `docs.openclaw.ai/sitemap.xml` lists **15,685 URLs; zero match "pipedream"**.
+- GitHub code search: `pipedream repo:openclaw/openclaw` → **0 hits**; `pipedream org:openclaw` → 0.
+  (`mcporter` → 14.) *Caveat: GitHub's code index can be incomplete; the sitemap is the stronger
+  evidence.*
+- Its README names its own mechanisms: model providers, tools, skills, plugins, channels, companion
+  apps/nodes, and an "MCP Registry" — <https://github.com/openclaw/openclaw>.
+
+**What it actually is: a generic MCP client plus first-party plugins, no broker.** Servers are
+declared under `mcp.servers` over streamable HTTP, SSE or stdio; discovery is manual
+(`openclaw mcp doctor <name> --probe`); MCP tools stay subject to the same tool-profile controls as
+built-ins — <https://docs.openclaw.ai/cli/mcp>. Allowlisting is `tools.sandbox.tools.alsoAllow`,
+which takes exact names **or server globs like `outlook__*`** —
+<https://docs.openclaw.ai/gateway/config-tools>. `openclaw/mcporter` is a first-party CLI/runtime for
+listing and calling MCP tools — <https://github.com/openclaw/mcporter>.
+
+Pipedream *does* appear, as **ClawHub community plugin "Pipedream Connect v1.6.0" by
+@maverick-software** (MIT-0) — a third-party publisher, one optional plugin among thousands:
+<https://clawhub.ai/maverick-software/pipedream-connect>.
+
+**Beware the search results.** Most "OpenClaw + Composio" hits are Composio-owned forks
+(`ComposioHQ/openclaw-composio`, `ComposioHQ/secure-openclaw`) or a `composio-community` org. Vendor
+forks are not evidence about upstream.
+
+**And OpenClaw has no read/write mutation taxonomy for MCP tools either** — the same gap Anya solves
+by hand in `tools/*/tool-classification.ts`. There is nothing to copy here; this codebase is ahead.
+
+### 28.2 Payload retention — only one provider clears the bar
+
+The operator's condition (2026-08-13) was: a broker is acceptable **only if payloads are not stored**.
+
+| Provider | Payloads stored or proxied? | Residency |
+|---|---|---|
+| **Pipedream** | **Only explicit non-retention claim found**: *"Pipedream does not store or log request payloads or response bodies when you use Connect via API or MCP"* — <https://pipedream.com/docs/privacy-and-security/> | **`us-east-1` only.** No EU/India |
+| **Zapier** | Stores. *"Customer data is stored in AWS US-East 1"*, History activity logs, configurable retention, no non-retention claim — <https://docs.zapier.com/mcp/manage/security> | us-east-1; *"Region-specific residency not available unless otherwise agreed"* |
+| **Klavis** | **Explicitly stores everything**: *"by default, store all your data and all your interactions with our servers, our APIs"*, covering *"API calls, requests and responses"*, retained *"for as long as necessary"* — <https://www.klavis.ai/privacy-policy> | Not specified |
+| **Composio** | **Silent.** `docs.composio.dev/docs/security` 404s; `trust.composio.dev` discloses nothing on payload storage | Could not verify |
+| **Arcade.dev** | Could not verify (`arcade.dev/security` and `docs.arcade.dev/home/security` both 404) | Could not verify |
+| **Nango** | Could not verify (`nango.dev/security` redirects to a GitHub security policy with no data-handling content) | Could not verify |
+
+Pipedream is US-only, so DPDP §8(2) still requires a processor contract, and §8(1) liability holds
+*"irrespective of any agreement to the contrary"* (see §29 on DPDP).
+
+### 28.3 Mutation metadata — the architectural crux
+
+Anya classifies every tool `read`/`write`/`immediate` and **defaults anything unclassified to
+`write`**, which then requires a human confirmation. A broker exposing thousands of unclassified
+tools would gate everything and be unusable. So: does any broker expose a machine-readable
+read-vs-write signal?
+
+| Provider | Signal | Verdict |
+|---|---|---|
+| **Pipedream** | Full MCP `ToolAnnotations` on its Connect actions listing — *"readOnlyHint: If true, the component does not modify its environment"*, plus `destructiveHint`, `idempotentHint`, `openWorldHint`, and `component_type` — <https://pipedream.com/docs/connect/api-reference/list-actions> | **Real, but all hints nullable** — absence is common and must fall through to the `write` default |
+| **Zapier** | No annotations (zero hits across their doc corpus). But a **structural** split: `execute_zapier_read_action` vs `execute_zapier_write_action` as separate meta-tools — <https://docs.zapier.com/mcp/overview/how-tools-work> | **Two names to classify instead of thousands** — fits our model cleanly |
+| **Composio** | **None.** Documented mitigation is a *prompt string*: "Ask for confirmation before creating, updating, or deleting data" | **Rejected on this line alone** — a prompt is not a boundary, which is exactly how our own gate ended up inert (plan 0001) |
+| **Arcade** | Partial: an `Operation` enum with `destructive` defaulting `True`, documented **for tools you author**; prebuilt-catalog coverage unverified. Does document pre-execution hooks that can block any call, and access hooks returning *"the subset of tools the user can access"* — <https://docs.arcade.dev/en/guides/contextual-access> | Closer to our layer-3 handler than to metadata |
+| **Klavis** | Instance-wide `isReadOnly` boolean only | Too coarse |
+
+**Two constraints bound all of the above.**
+
+MCP's own spec defaults match our posture (`readOnlyHint` defaults **false**, `destructiveHint`
+**true**) but also states clients **"MUST consider tool annotations to be untrusted unless they come
+from trusted servers"** — <https://modelcontextprotocol.io/specification/2025-06-18/server/tools>. A
+broker's annotation is a pre-fill, never the authority.
+
+**Measured against our own Notion server.** Diffing `@notionhq/notion-mcp-server`'s live `tools/list`
+against `src/tools/notion/tool-classification.ts`: **24 tools; `readOnlyHint` present on 12, agreeing
+12/12 with our hand review, zero disagreements; absent on 12 — including `API-post-search` and
+`API-query-data-source`, both genuine reads.** So annotations are a sound CI cross-check and a
+useless authority: under spec defaults those two reads would be gated as writes, which is precisely
+the unusability failure to watch for.
+
+**Action this implies** (not yet built): extend `scripts/inspect-mcp-tools.ts` — which currently
+captures only `name`/`description`/`inputSchema` — to record annotations and diff them against
+`tool-classification.ts`, failing on *disagreement* while tolerating absence. That converts a manual
+review into a regression test.
+
+### 28.4 Buffer as a self-authored MCP wrapper (verified 2026-08-13)
+
+Asked as an alternative to Pipedream. Verified from
+<https://support.buffer.com/article/859-does-buffer-have-an-api>:
+
+- **API on every plan including Free**: 1 key, **3,000 requests / 30 days**, with additional 15-minute
+  and 24-hour windows.
+- **GraphQL**, at `api.buffer.com` — not REST, and explicitly *"not the same as Buffer's older/legacy
+  API"*.
+- Personal API keys for your own connected channels; OAuth for third-party apps. *"Currently, only an
+  organization owner can create API keys."*
+- **Buffer brokers the platform connections**: you do **not** need your own Instagram, X or LinkedIn
+  developer apps. This is §27's Model A.
+
+**Could not verify:** whether the API distinguishes a LinkedIn **company Page** from a personal
+profile. The support article does not address it and `developers.buffer.com`'s landing page does not
+enumerate channel types. **This is the fact that decides Buffer for our use case** — the chapter needs
+org-page posting — and it needs checking against `developers.buffer.com/reference.html` or by
+connecting.
+
+**Why it fits this codebase unusually well, if that one fact checks out.** Buffer has no official MCP
+server, so we would author a thin wrapper — the same shape as `tools/memory/` and `tools/archive/`,
+which are self-authored. That **sidesteps §28.3 entirely**: we choose the tool names, so
+classification is exact by construction, with no annotations to trust and no vendor taxonomy to
+track. It also collapses three platform integrations into one credential and one rate limit.
+
+### 28.5 Pipedream MCP is fully hosted — zero per-app integration code (verified 2026-08-13)
+
+Operator's requirement (2026-08-13): *"use pipedream directly without doing any integration … I want
+to offload everything to pipedream and I will just connect my user accs, for any mcp"*. Verified
+against <https://pipedream.com/docs/connect/mcp/developers>:
+
+- **One hosted endpoint for every app**: `https://remote.mcp.pipedream.net/v3`. No per-app server, no
+  per-app code, nothing to write per integration.
+- We authenticate with **OAuth client credentials** → bearer token.
+- Five headers per request: `Authorization`, `x-pd-project-id`, `x-pd-environment`
+  (`development`|`production`), `x-pd-external-user-id`, and **`x-pd-app-slug`** (`notion`, `linear`,
+  `gmail`, …).
+- **Account connection is handled for us.** If the user has no connected account for the app, the MCP
+  server returns a connect URL
+  (`https://pipedream.com/_static/connect.html?token=ctok_…&connectLink=true&app={appSlug}`); the user
+  authorises in a browser tab and **Pipedream stores and refreshes the token**.
+
+Three consequences that matter for this codebase, none of them blockers:
+
+1. **`x-pd-app-slug` is per-request, so the tool list stays bounded per app.** That is a better fit
+   than a single undifferentiated catalogue: it maps onto ADR 0011 §3 **layer 1** unchanged — we mount
+   one MCP server config per app slug, and omitting an app is still "the server is absent, not
+   disallowed". The thousands-of-tools problem does not arise.
+2. **`x-pd-external-user-id` must never be a WhatsApp JID.** A JID is a phone number, and this header
+   is sent to a third party. Use the `contacts` row's uuid (or a stable hash), for the same reason
+   `agent/untrusted.ts` renders `anonymousLabel` instead of a JID in prompts.
+3. **Whose accounts?** The header is per-end-user, so both shapes are available and it is a real
+   decision, not a default:
+   - *chapter-level* — one external user id for the org, one set of connected accounts, and Anya's own
+     `identity/` capability model decides which member may use them. This matches how the single
+     `NOTION_TOKEN` works today and needs no per-member onboarding.
+   - *member-level* — each member connects their own accounts. Necessary only if members are meant to
+     act as themselves rather than as the chapter.
+
+Combined with §28.2 (the only explicit non-retention claim) and §28.3 (real `ToolAnnotations`),
+Pipedream is the only broker surveyed that satisfies the operator's stated condition **and** gives the
+classification layer a machine-readable pre-fill. Annotations remain nullable, so
+`classifyTool`'s `write` default still does the real work.
+
+**Not yet verified:** Pipedream's pricing model for Connect/MCP at this volume, and whether the
+`us-east-1`-only residency (§28.2) is acceptable once a DPDP processor contract is in place.
+
 ## Sources for platform-policy claims
 
 - Meta Groups API (8 participants, OBA, invite-only, 10k groups/number, 1 Cloud API business
