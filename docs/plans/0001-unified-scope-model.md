@@ -683,10 +683,34 @@ One run before it produced no reply at all within 110s and logged no error; a re
 worked. Recorded rather than explained — I have no diagnosis, and turn latency under the real CLI is
 not something this session measured.
 
-**Still open, in priority order:** P4's second half (no tool exists to
-ask "who can see this?"); P5 (subject attribution in a group; confirmation `description` reads
-`use the tool "Share"`); P6 (Notion writes, person/role shares, rule 4 and archive grants remain
-verified only by test, never walked conversationally); P7 (the 8 s `flush()` flake).
+**Still open, in priority order** *(corrected 2026-08-13 — this list had gone stale, listing P4b, P5
+and P7 as open after all three had shipped; a stale open-items list is the same failure as a comment
+asserting a property the code no longer has)*:
+
+- **P6 — the real one.** Notion writes, person/role shares, rule 4's transitive-share refusal, and
+  archive grants are all verified **only by test**, never walked conversationally. Everything in this
+  plan that was verified only by test and then walked turned out to have a defect the test could not
+  see, so treat "test-only" here as "assume broken".
+- **§4.2's secret mitigations**, now load-bearing rather than belt-and-braces: the extraction guard was
+  removed on 2026-08-13, so the in-room redirect and redaction are the only things that would stand
+  between a pasted credential and a durable, recallable, shareable `memories` row. Neither is built.
+- **Extraction supersedes across unrelated topics.** Observed: "I prefer evening meetups now" replaced
+  a peanut-allergy row. `undo_last_change` makes it recoverable, but the supersede-target prompt has
+  never had its own pass.
+- **A de-configured group still grants access.** `chapter_groups` converges (deletes rows the profile
+  no longer lists) since the 2026-08-13 merge from main, but `grantedToAsker` matches
+  `scope_grants.subject_group_jid` against `group_participants` and never consults `chapter_groups` —
+  so members of a group the org has dropped keep their grants, and `describeAudience` degrades to "a
+  group you're in" because the label lookup misses. Needs a decision, not a patch.
+- **`permissions.ts` keys confirmations on the unqualified tool name.** No collision across memory,
+  archive and Notion today; two servers exposing a same-named write tool would share one approval.
+- **The eviction job is manual.** `pnpm evict:attachments` is scheduled by nothing, so retention is
+  not actually enforced — the orphan sweep added on 2026-08-13 closes a hole in a pipe that is not
+  running. Phase 4 / `scheduler/` work.
+
+Shipped since this list was last accurate: P1 (instruction guard, narrow soft-supersession, announced
+supersession, undo, recency bound), P2, P3, P4a+P4b (`who_can_see`), P5, P7, P8 (built-ins denied +
+fail-closed handler), `[[retract]]`, and the six defects from the independent review.
 
 **Phase 3 is complete.** Carried forward as their own decisions, not Phase 3 work: extraction
 fabricating claims from tool instructions (finding 4 above); `permissions.ts` keying confirmations on
