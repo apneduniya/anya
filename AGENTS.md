@@ -225,8 +225,30 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - **Never commit credentials, tokens, cookies, or `.env` contents.**
 - **Never hand a scraping service a real account session.** This is the single rule most
   likely to get the chapter's accounts banned.
-- **Do not put community members' personal data into artifacts.** Group members are real
-  people who did not sign up to be analysed by name.
+- **Anya profiles group members by default, and this is a deliberate reversal.** This rule
+  previously read "do not put community members' personal data into artifacts — group members
+  are real people who did not sign up to be analysed by name." The operator changed it on
+  2026-08-13: she now builds a profile of every member — who they are, what they do, and how
+  they relate to each other — from what is said in the chapter's chats *and* from outside
+  research, unless a person opts out. See the pending ADR on entity/profile storage; the
+  branch for it is separate from this one.
+
+  What that reversal does **not** license, because these are correctness constraints rather
+  than a policy preference:
+
+  - **Every researched claim carries confidence and provenance, or it is not stored.** Outside
+    research on a name is the single most error-prone input this system has — same-name
+    collisions, guessed emails, wrong employer. A claim without a source is indistinguishable
+    from a fabrication one turn later.
+  - **A low-confidence or outside-research claim is never volunteered in the group.** Anya
+    speaks to forty people at once; an unverified claim about a real person, said aloud, is
+    the failure this whole codebase is built to avoid. Surfacing on direct request is a
+    different matter from offering it unprompted.
+  - **Opt-out is per person, is honoured at read time, and applies retroactively** — the same
+    posture group membership already takes (`scope/visible.ts`), for the same reason: a stored
+    flag that only affects future writes leaves the existing profile readable.
+  - **Scope still governs.** A profile is subject to the same two-axis rule as everything else;
+    profiling changes what is *known*, never who may hear it.
 
 ## Further Reading
 

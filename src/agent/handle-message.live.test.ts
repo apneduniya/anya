@@ -117,18 +117,48 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
   };
 }
 
-async function flush(): Promise<void> {
-  // handleIncomingMessage is fire-and-forget (void async IIFE) — give its
-  // async chain (several sequential/parallel DB round trips: record, resolve
-  // access, check confirmation, assemble context, then record the reply)
-  // time to finish before asserting. 20ms was fine against a fast local
-  // Postgres but proved too short against a real network-hop DB (Neon) —
-  // measured flaky here, not a hypothetical margin (2026-08-11). Raised again
-  // when the chain grew another round trip: the sticker tests intermittently
-  // asserted on `sentMessages` while `transport.send` was still in flight,
-  // which reads as "no reply was sent" and is indistinguishable from a real
-  // regression. A fixed sleep is the wrong shape for this and a settle-poll
-  // would be better; the margin is the cheap fix, not the right one.
+/**
+ * Waits until `predicate` holds, polling — for every assertion that something
+ * *did* happen.
+ *
+ * `handleIncomingMessage` is fire-and-forget, so a test has to wait for a chain
+ * it holds no handle on. That used to be a fixed 8-second sleep, which is wrong
+ * in both directions at once: it makes the suite slow when the chain finishes in
+ * 200ms, and it still loses the race when a network-hop database is having a bad
+ * minute. Four tests failed that way in one run and passed on a re-run, which is
+ * the worst possible outcome — a suite that cries wolf trains people to re-run it
+ * rather than read it.
+ *
+ * Polling fixes both: it returns the moment the thing happens, and it tolerates a
+ * slow round trip up to a ceiling far above any plausible one. On timeout it
+ * fails with what it was waiting for, rather than leaving the caller to assert on
+ * an empty array and report "expected 1, got 0".
+ */
+async function flushUntil(
+  predicate: () => boolean,
+  what: string,
+  timeoutMs = 20_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(
+    `flushUntil timed out after ${timeoutMs}ms waiting for: ${what}`,
+  );
+}
+
+/**
+ * The fixed wait, kept **only** for assertions that something did *not* happen.
+ *
+ * Absence cannot be polled for — there is no moment at which "nothing will ever
+ * arrive" becomes true, so the only honest option is to wait longer than the
+ * chain could plausibly take and then look. Every positive assertion should use
+ * `flushUntil` instead; reach for this one only when the test's whole point is
+ * that the pipeline stayed silent.
+ */
+async function flushQuiet(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 8000));
 }
 
@@ -197,7 +227,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory),
       groupMessage({ chatId: outsideGroupJid }),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
   });
@@ -211,7 +241,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory),
       groupMessage({ isMentioned: false, isCommand: false }),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
   });
@@ -226,7 +256,10 @@ describe("handleIncomingMessage", () => {
     const { factory } = createFakeRockySession({ events });
 
     handleIncomingMessage(baseDeps(transport, factory), groupMessage());
-    await flush();
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya says hi.");
@@ -246,7 +279,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, { dryRun: true }),
       groupMessage(),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
   });
@@ -260,7 +293,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, { configuredGroups: new Map() }),
       groupMessage(),
     );
-    await flush();
+    await flushQuiet();
 
     expect(recorder.providerIdsRequested).toEqual([]);
     expect(transport.sentMessages).toEqual([]);
@@ -302,7 +335,10 @@ describe("handleIncomingMessage", () => {
         isCommand: true,
       }),
     );
-    await flush();
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
   });
@@ -320,7 +356,13 @@ describe("handleIncomingMessage", () => {
     const { factory } = createFakeRockySession({ events });
 
     handleIncomingMessage(baseDeps(transport, factory), groupMessage());
-    await flush();
+    // The sticker is a *second* send, after the text — polling on the text alone
+    // returns while the sticker is still in flight, which then reads as "no
+    // sticker was sent" and is indistinguishable from a real regression.
+    await flushUntil(
+      () => transport.sentStickers.length >= 1,
+      "transport.sentStickers to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya found three tasks.");
@@ -339,7 +381,7 @@ describe("handleIncomingMessage", () => {
     const { factory } = createFakeRockySession({ events });
 
     handleIncomingMessage(baseDeps(transport, factory), groupMessage());
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages[0]?.text).toBe("hello");
     expect(transport.sentStickers).toEqual([]);
@@ -358,7 +400,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, { dryRun: true }),
       groupMessage(),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
     expect(transport.sentStickers).toEqual([]);
@@ -383,7 +425,10 @@ describe("handleIncomingMessage", () => {
         },
       }),
     );
-    await flush();
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya sees a picture!");
@@ -408,7 +453,10 @@ describe("handleIncomingMessage", () => {
         }),
         groupMessage({ isMentioned: false, isCommand: false }),
       );
-      await flush();
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
 
       expect(transport.sentMessages).toHaveLength(1);
       expect(transport.sentMessages[0]?.text).toBe("Anya jumps in uninvited.");
@@ -425,7 +473,7 @@ describe("handleIncomingMessage", () => {
         }),
         groupMessage({ isMentioned: false, isCommand: false }),
       );
-      await flush();
+      await flushQuiet();
 
       expect(transport.sentMessages).toEqual([]);
     });
@@ -455,7 +503,7 @@ describe("handleIncomingMessage", () => {
           isCommand: false,
         }),
       );
-      await flush();
+      await flushQuiet();
 
       expect(ruleCalled).toBe(false);
       expect(transport.sentMessages).toEqual([]);
@@ -539,7 +587,7 @@ describe("handleIncomingMessage", () => {
           }),
           groupMessage({ chatId: web3Group.jid, senderJid: web3Jid }),
         );
-        await flush();
+        await flushQuiet();
         expect(recorder.permissionExchanges[0]?.decision.behavior).toBe(
           "allow",
         );
@@ -560,7 +608,7 @@ describe("handleIncomingMessage", () => {
           }),
           groupMessage({ senderJid: web3Jid }),
         );
-        await flush();
+        await flushQuiet();
         expect(recorder.permissionExchanges[0]?.decision.behavior).toBe("deny");
       }
     }, 20_000);
@@ -585,7 +633,7 @@ describe("[[retract]] — unsending a leak", () => {
       ],
     });
     handleIncomingMessage(baseDeps(transport, leak.factory), groupMessage());
-    await flush();
+    await flushQuiet();
 
     const retract = createFakeRockySession({
       events: [
@@ -597,7 +645,7 @@ describe("[[retract]] — unsending a leak", () => {
       ],
     });
     handleIncomingMessage(baseDeps(transport, retract.factory), groupMessage());
-    await flush();
+    await flushQuiet();
     return marker;
   }
 
@@ -664,9 +712,19 @@ describe("[[retract]] — unsending a leak", () => {
       ],
     });
     handleIncomingMessage(baseDeps(transport, older.factory), groupMessage());
-    await flush();
+    // Waits for the *older* turn's own reply, not for a deletion — nothing has
+    // been retracted at this point, and polling for one here waited out the
+    // whole timeout.
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "the older turn's reply",
+    );
 
     await leakThenRetract(transport);
+    await flushUntil(
+      () => transport.deletedMessages.length >= 1,
+      "the retraction to delete something",
+    );
 
     // Only the leak. Retraction is for what she just said — not a way to sweep
     // a conversation.
