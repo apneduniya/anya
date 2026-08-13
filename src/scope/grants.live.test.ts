@@ -44,6 +44,7 @@ import {
   loadGrantsFor,
   revokeGrantsForResource,
 } from "./grants.js";
+import { describeAudience } from "./audience.js";
 import { resolveShareTarget, shareMemory } from "./share.js";
 import type { TurnScope } from "./types.js";
 
@@ -961,5 +962,102 @@ describe("superseding a shared row revokes its shares too (live, S32)", () => {
     expect(
       (await loadGrantsFor(handle.db, "memory", [memoryId])).get(memoryId),
     ).toBeUndefined();
+  });
+});
+
+describe("describeAudience — who can see this (live, S32)", () => {
+  it("names the base audience and every active share, never a JID", async () => {
+    const token = `oakhollow ${randomUUID().slice(0, 8)}`;
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`);
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "group", groupJid: groupA },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+    await insertGrant(handle.db, {
+      resourceKind: "memory",
+      resourceId: memoryId,
+      subject: { kind: "role", roleTierId: coreTierId },
+      grantedByJid: priya,
+      reason: "live test",
+    });
+
+    const result = await describeAudience(
+      handle.db,
+      {
+        jid: priya,
+        isOrganiser: false,
+        groupJids: new Set([groupA]),
+        roleTierIds: new Set(),
+      },
+      dm(priya),
+      memoryId,
+      organizationId,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.baseAudience).toBe("only you");
+    expect(result.sharedWith).toContain("Design");
+    expect(result.sharedWith).toContain("everyone who is Core");
+
+    // A JID is a phone number. Answering "who can see this" with one would hand
+    // over contact details in exchange for information the asker already had.
+    for (const line of [result.baseAudience, ...result.sharedWith]) {
+      expect(line).not.toMatch(/@s\.whatsapp\.net|@g\.us|\d{10}/);
+    }
+  });
+
+  it("says a row has not been shared, rather than staying silent about it", async () => {
+    const memoryId = await insertPrivateMemory(
+      `priya knows quiet ${randomUUID().slice(0, 8)}`,
+    );
+    const result = await describeAudience(
+      handle.db,
+      {
+        jid: priya,
+        isOrganiser: false,
+        groupJids: new Set(),
+        roleTierIds: new Set(),
+      },
+      dm(priya),
+      memoryId,
+      organizationId,
+    );
+    expect(result.ok && result.sharedWith).toEqual([]);
+  });
+
+  it("refuses identically whether the row is invisible or absent", async () => {
+    // Three different truths — not yours, not sayable here, does not exist —
+    // collapse to one answer, because the difference between them is what a
+    // prober is fishing for.
+    const someoneElses = await insertPrivateMemory(
+      `priya knows secret ${randomUUID().slice(0, 8)}`,
+    );
+    const stranger = {
+      jid: rahul,
+      isOrganiser: false,
+      groupJids: new Set<Jid>(),
+      roleTierIds: new Set<string>(),
+    };
+
+    const notYours = await describeAudience(
+      handle.db,
+      stranger,
+      dm(rahul),
+      someoneElses,
+      organizationId,
+    );
+    const absent = await describeAudience(
+      handle.db,
+      stranger,
+      dm(rahul),
+      randomUUID(),
+      organizationId,
+    );
+    expect(notYours).toEqual(absent);
+    expect(notYours.ok).toBe(false);
   });
 });

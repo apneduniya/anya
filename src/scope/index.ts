@@ -46,3 +46,4 @@ export {
   type ShareOutcome,
   type ShareTarget,
 } from "./share.js";
+export { describeAudience, type AudienceResult } from "./audience.js";

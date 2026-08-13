@@ -29,7 +29,11 @@ import {
   getOwnRecord,
   restoreSupersededMemory,
 } from "../../memory/repository.js";
-import { shareMemory, type ShareFailure } from "../../scope/index.js";
+import {
+  describeAudience,
+  shareMemory,
+  type ShareFailure,
+} from "../../scope/index.js";
 import type { TurnScope } from "../../scope/index.js";
 import type { Asker, GrantSubject } from "../../scope/index.js";
 import type { Jid } from "../../transport/types.js";
@@ -45,6 +49,7 @@ export const MEMORY_TOOL_NAMES = [
   "forget",
   "share",
   "undo_last_change",
+  "who_can_see",
 ] as const;
 
 export interface MemoryToolServerHandle {
@@ -354,6 +359,53 @@ export async function startMemoryToolServer(
           ? `Done — put back: "${restoredContent}". What replaced it has been removed.`
           : "There's no recent replacement in your record to undo, so nothing was changed.";
       return { content: [{ type: "text", text }] };
+    },
+  );
+
+  mcp.registerTool(
+    "who_can_see" satisfies (typeof MEMORY_TOOL_NAMES)[number],
+    {
+      description:
+        "Says who can currently see one remembered fact: its base audience, plus anyone it has been " +
+        "shared with. Use this whenever someone asks whether something is still shared, or who knows " +
+        "it — never answer that from the conversation, because shares are added and revoked between " +
+        "turns. Look the id up with whatdoyouknow first.",
+      inputSchema: {
+        memoryId: z
+          .string()
+          .describe("The exact memory id, as shown by whatdoyouknow."),
+      },
+    },
+    async ({ memoryId }) => {
+      const result = await describeAudience(
+        db,
+        input.asker,
+        input.turn,
+        memoryId,
+        input.organizationId,
+      );
+      if (!result.ok) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "I can't find that record, or it isn't something you can see here — either way there's nothing I can tell you about who it reaches.",
+            },
+          ],
+        };
+      }
+      const shared =
+        result.sharedWith.length === 0
+          ? "It hasn't been shared with anyone beyond that."
+          : `It has also been shared with: ${result.sharedWith.join("; ")}.`;
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Base audience: ${result.baseAudience}. ${shared}`,
+          },
+        ],
+      };
     },
   );
 

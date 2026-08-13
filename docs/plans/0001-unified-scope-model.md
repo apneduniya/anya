@@ -643,6 +643,35 @@ turn**, and Anya reported exactly what changed: *"That undid the 'evening meetup
 'Rahul is allergic to peanuts', removing the meetup entry entirely."* A confirmation prompt there would
 have added a round trip to fixing a mistake the system had just made.
 
+### P4b — "who can see this?", 2026-08-13
+
+S32's own question, which nothing could answer until now. That gap had a visible cost: asked whether
+something was still shared, Anya answered from conversation history — once asserting a fact was
+"already out there" after the grant had been revoked — because there was nothing to check *with*. A
+prompt rule telling her to re-check is worth little without a tool behind it.
+
+`describeAudience` returns the base scope in plain words plus every active share, and three things
+about it are deliberate:
+
+- **Names, never JIDs.** A WhatsApp JID is a phone number, so listing them would hand over contact
+  details in exchange for information the asker already had. Groups resolve to `chapter_groups.label`,
+  roles to the tier's name, people to `directory_profiles.displayName` — and anyone unmatched to
+  `anonymousLabel`'s stable pseudonym rather than a number. Asserted by a test that greps the output
+  for JID shapes.
+- **The full two-axis check, not just entitlement.** Otherwise it is an oracle: ask about an id you
+  cannot see and the shape of the refusal tells you whether the row exists and whose it is.
+- **One refusal for three truths** — does not exist, not yours, not sayable here — because the
+  difference between them is exactly what a prober is fishing for. Pinned by a test asserting the two
+  refusals are byte-identical.
+
+Read-classified, so no gate. Verified in the mock: *"who can see my peanut allergy record right now?"*
+→ *"visible to everyone in the GDG Example Chapter (mock) as its base audience, and Anya sees no extra
+shares beyond that."*
+
+One run before it produced no reply at all within 110s and logged no error; a retry with a longer wait
+worked. Recorded rather than explained — I have no diagnosis, and turn latency under the real CLI is
+not something this session measured.
+
 **Still open, in priority order:** P4's second half (no tool exists to
 ask "who can see this?"); P5 (subject attribution in a group; confirmation `description` reads
 `use the tool "Share"`); P6 (Notion writes, person/role shares, rule 4 and archive grants remain
