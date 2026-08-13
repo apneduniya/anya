@@ -45,6 +45,22 @@ Group participant sync (`identity/sync.ts`) now runs per configured group, not j
 group's own WhatsApp admin flags matter for the same reason the original single-group version
 tracked them.
 
+**Amendment (2026-08-13): `groups` is the complete desired set, and the seed converges on it.**
+As first written, `seedOrganizationProfile` upserted groups the same way it upserts `domains` and
+`role_tiers` — additively. Removing a group from a profile and re-running `pnpm seed:org` therefore
+left the `chapter_groups` row behind, and `identity/groups.ts` loads every row it finds, so Anya
+went on answering (and syncing participants) in a group the profile no longer mentioned, silently
+and with no remedy short of hand-editing the database. The seed now deletes any row for the
+organization whose JID is absent from `profile.groups`, and `scripts/seed-organization.ts` names
+each removal in its output. Two deliberate boundaries on that:
+
+- An **omitted** `groups` key means "don't manage groups here" and touches nothing; only an
+  explicit array — `[]` included — converges. Conflating the two would let a pre-ADR-0013 profile
+  wipe every group, which is a worse failure than the one being fixed.
+- `domains` and `role_tiers` deliberately keep the additive behaviour. They are referenced by
+  `role_grants` and `directory_profiles`, so deleting one cascades into people's real permissions;
+  that stays an explicit human act, and making it implicit needs its own decision.
+
 ### 2. An ordered, extensible trigger-rule pipeline (`agent/triggers.ts`)
 
 The organiser DM keeps its original bare trigger (`identity/trigger.ts`'s `isTriggered` — mention

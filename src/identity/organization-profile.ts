@@ -63,6 +63,14 @@ export interface OrganizationProfile {
    * Every WhatsApp group Anya listens in for this organization — replaces a
    * single `WHATSAPP_GROUP_JID` env var. A message from a group not listed
    * here is not addressed to Anya at all, same as today's single-group gate.
+   *
+   * The **complete** desired set, unlike `domains`/`roleTiers` above: removing
+   * an entry and re-running `pnpm seed:org` deletes that `chapter_groups` row,
+   * so this list is always the honest answer to "where is Anya live". Omitting
+   * the key entirely means "don't manage groups here" and touches nothing;
+   * `groups: []` means "no groups" and removes them all. See
+   * `identity/seed-profile.ts` for why groups converge and the other two
+   * tables don't.
    */
   readonly groups?: readonly GroupProfile[];
 }
