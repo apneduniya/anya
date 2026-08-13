@@ -228,9 +228,20 @@ Three requirements this creates, all real work, none of it optional:
   `messages.body` and possibly R2, because the archive captures everything. A redaction path is
   needed: null the body, mark the row redacted, evict the attachment. Marked, never hard-deleted,
   matching the tombstone posture `forgetMemory` and `attachments.status` already use.
-- **Extraction must skip it.** `memory/extract.ts` runs on every message. A pasted credential in a
-  DM would otherwise become a `memories` row in plaintext. Secret-bearing messages must be excluded
-  from extraction before Phase 5 ships a broker, not after.
+- ~~**Extraction must skip it.**~~ **Reversed by the operator, 2026-08-13.** A blunt
+  `looksSecretBearing` regex used to skip any message containing "password", "api key",
+  "access token" and similar, so no memory was extracted from it. It has been removed end to end
+  (function, call site, and its test file), on the operator's reasoning that every member knows Anya
+  is in the group and so consents to her reading what they post — and it did carry a real cost, since
+  it silently dropped legitimate memories from any message merely *mentioning* a password.
+
+  The concern this leaves open, recorded so it is not rediscovered later: the risk was never Anya
+  *reading* a credential, it was that an extracted memory is durable, embedded, recallable and
+  shareable — so something pasted today can be re-spoken by her in a different room weeks later, and
+  rotation is the only remedy. Awareness that she is present covers the reading, not the re-speaking.
+  The two mitigations in this section that would actually address that (the in-room redirect, and
+  redaction) are still unbuilt, and the credential broker is still Phase 5. Until one of those lands,
+  a credential pasted in any chat becomes a plaintext `memories` row with no guard in front of it.
 
 The secret itself goes to the credential broker (Phase 5), never to `memories`, never to
 `messages.body` in plaintext, and never into model context — the model learns only that a

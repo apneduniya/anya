@@ -200,31 +200,6 @@ function defaultScope(
 }
 
 /**
- * Messages that look like they carry a credential, which are skipped entirely
- * — plan 0001 §4.2, and a gap that is live today: extraction runs on every
- * message, so a pasted password in a DM becomes a plaintext `memories` row
- * that recall can later surface.
- *
- * Deliberately a blunt, deterministic pattern rather than a classifier call.
- * Asking a model "is this a secret?" adds latency and cost to every message
- * and turns a safety property into a probabilistic one; a regex that
- * over-skips costs at most one forgotten preference, which this module's own
- * doc comment already accepts as the cheaper error ("under-extracting loses a
- * fact that can be stated again").
- *
- * **This reduces exposure; it does not eliminate it.** A credential phrased
- * without any of these words sails through. The real fix is the intake flow
- * (Anya declining secrets in-room and taking them via the broker) plus
- * redaction — this is the floor under both, not a substitute for them.
- */
-const SECRET_INDICATORS =
-  /\b(password|passwd|passcode|api[\s_-]?key|secret[\s_-]?key|access[\s_-]?token|bearer|credential|otp|one[\s-]?time[\s-]?(?:code|password)|private[\s_-]?key|-----BEGIN)\b/i;
-
-export function looksSecretBearing(text: string): boolean {
-  return SECRET_INDICATORS.test(text);
-}
-
-/**
  * Fire this after a turn, never before or in place of replying — extraction
  * is explicitly "not latency-sensitive" (memory.md) and must never delay or
  * risk the actual reply. Callers should treat every failure mode here as
@@ -238,14 +213,6 @@ export async function extractMemoriesFromTurn(
 ): Promise<ExtractionOutcome> {
   if (config.apiKey.length === 0) return NOTHING_EXTRACTED;
   if (input.messageText.trim().length === 0) return NOTHING_EXTRACTED;
-  if (looksSecretBearing(input.messageText)) {
-    deps.log.info(
-      { sourceMessageId: input.sourceMessageId },
-      "memory: message looks credential-bearing — extracting nothing from it",
-    );
-    return NOTHING_EXTRACTED;
-  }
-
   // Most recent first, capped — see SUPERSEDE_CANDIDATE_LIMIT. `getOwnRecord`
   // already returns newest-first, so slicing keeps the rows most likely to be
   // contradicted by something said today.
