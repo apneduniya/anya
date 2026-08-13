@@ -63,9 +63,41 @@ by one would let someone rename themselves to a colleague's name and receive the
 (`scope/share.ts` header). An empty directory means share-by-name is simply unavailable, which is the
 correct failure.
 
-**What is genuinely lost:** the only automated path to `role_grants`. There is no chat-driven promote
-flow yet (plan 0001 §6b is designed, not built), so until there is, capability changes are DB edits.
-That is the accepted cost.
+### 2.3 Chat-managed, DB-backed — and the ordering that makes it safe
+
+Operator decision, 2026-08-13: *"we can keep chat managed (ofc that data is stored in a db), but if I
+tell her to export and import, she should be able to do it by her own capabilities or sync using
+automation logic … we may/can replicate same workflow but completely handled by anya with no hard
+coded."*
+
+This is the right shape and it collapses the pipeline properly. Export-to-a-sheet stops being a bespoke
+`sync:directory` script and becomes Anya using two capabilities she will already have — read the member
+rows, write them through Pipedream's Google Sheets tools. Import is the same in reverse. No
+`plan.ts`, no `matched-row.ts`, no LLM slug matching, because there is no external desired state to
+reconcile: the DB *is* the desired state.
+
+**But it is not buildable in that order, and the gap is real.** Verified 2026-08-13:
+
+- `manage_roles` exists in the `CapabilityKey` catalog and **nothing implements it**. There is no tool,
+  anywhere, that reads or writes `role_grants` or `directory_profiles`. Plan 0001 §6b designed the
+  promote/demote flow; it was never built.
+- So "chat managed" describes a capability Anya does not have yet. Deleting `directory/` first would
+  leave the chapter with **no way to grant a capability at all** except hand-written SQL, across ~40
+  people, for however long the tools take.
+
+**Therefore: build the role-management tools first, delete `directory/` second.** The reverse order
+has a window with no capability management in it, and that window is exactly when someone needs
+promoting.
+
+**One carve-out worth making explicitly.** `phone.ts` (59 lines) is used only by `directory/` and would
+go with it — but it should be kept. Chat-managed onboarding means someone will say *"add Rahul, +91
+98765 43210"*, and that string has to become a JID. ADR 0009 deliberately keeps the LLM away from
+phone parsing, and the file deliberately imports `libphonenumber-js/max` because the default `min`
+metadata reduces `.isValid()` to a length check that accepts wrong-pattern numbers. Re-deriving that
+later, from an LLM, is precisely the mistake ADR 0009 already refused.
+
+**What is genuinely lost in the meantime:** the automated path to `role_grants`. Accepted, but
+sequenced — see Phase 0a/0b in §6.
 
 ---
 
@@ -90,7 +122,31 @@ pipedream_connections
   connected_at, revoked_at
 ```
 
-Two rules follow, and both are enforcement rather than convention:
+**Scope is per tool, with defaults by classification.** Operator decision, 2026-08-13: per-tool is
+*"must needed"*. Taken literally that is unconfigurable — Pipedream exposes hundreds of tools per app
+and nobody will set a scope for each. So the storable unit is per-tool, and the *resolution* order is:
+
+```
+per-tool override  →  per-classification default (read / write / immediate)  →  owner-only
+```
+
+That covers all four use cases with two rows each, and still expresses "he may send mail but not
+delete it" when someone actually needs it. UC2 becomes `read_scope: group:core`,
+`write_scope: private:<orglead>`; a per-tool override is only written when a human asks for one.
+
+**The room where a connection is made is never its scope.** UC4 is explicit: *"even I created it in the
+grp, its my scope only."* So scope is stated at connect time and defaults to the **narrowest**
+(owner-only). It is never inferred from the chat the request arrived in.
+
+**Anya may ask, but never decide.** Operator decision: she *"can also clarify with the person about the
+scopes if she has any questions in DM who has connected the acc."* That is safe and worth building —
+the connector initiated, so DM'ing them discloses nothing new, and it reuses the existing confirmation
+gate. The boundary: she may **propose** a scope and ask for confirmation; the stored scope is what is
+enforced, and it changes only by an explicit confirmed act. Inferring scope from role and acting on it
+would put a prompt where a boundary belongs — the exact failure that left the write-confirmation gate
+inert (plan 0001, §28.3 on Composio).
+
+Two further rules, both enforcement rather than convention:
 
 1. **`external_user_id` is never a WhatsApp JID.** The header goes to a third party and a JID is a
    phone number. Use the `contacts` row uuid for a personal connection and the org uuid for a shared
@@ -142,6 +198,9 @@ absent, and an **override table** carries the exceptions we have actually review
 | 12 | Pipedream outage | Every integration dies at once — the cost of consolidation. A per-app MCP could still be mounted alongside, since layer 1 is per-slug |
 | 13 | **Pipedream shuts down** | AGENTS.md rule 7: assume every third-party vendor disappears. Pipedream must sit behind a port with a contract test, so it is one adapter and not the architecture |
 | 14 | Token compromise at Pipedream | Every connected app for the chapter, at once. Nothing we can mitigate in code — it is the trust being bought, and it belongs in the ADR explicitly |
+| 15a | Anya proposes a scope and the connector never answers | The connection stays at the narrowest default. An unanswered question must never widen anything |
+| 15b | Connector answers the scope question in the group instead of the DM | Treated as unconfirmed. Scope changes are chat-scoped like every other confirmation (`pending_confirmations.chatId`) |
+| 15c | Someone other than the connector answers the clarification | Ignored. The `(contactJid, chatId)` scoping already enforces this; a live test should prove it for connections too |
 | 15 | Member content transits a US processor | Non-retention is claimed but residency is `us-east-1` only. DPDP §8(2) needs a processor contract, and §8(1) liability holds *"irrespective of any agreement to the contrary"* |
 
 ---
@@ -150,7 +209,9 @@ absent, and an **override table** carries the exceptions we have actually review
 
 | Phase | Deliverable | Exit criteria |
 |---|---|---|
-| **0** | Remove `tools/notion/`, remove the `directory/` pipeline, keep both tables, rehome the fallback classifier | Suite green; share-by-name degrades to `target_not_found` rather than throwing |
+| **0a** | Remove `tools/notion/` only. Rehome the fallback classifier | Suite green. Independent of everything below |
+| **0b** | Build the role/profile management tools behind `manage_roles` (plan 0001 §6b) | A capability can be granted from chat, gated, with an audit row |
+| **0c** | *Then* remove the `directory/` pipeline, keeping the tables **and** `phone.ts` | Suite green; share-by-name degrades to `target_not_found` rather than throwing |
 | **1** | `tools/pipedream/` behind a port: config, client-credentials auth, per-slug tool listing, `tool-classification.ts` reading annotations with a `write` default and an override table | Tool names verified **by connecting and listing**, never from docs (ADR 0011 §4) |
 | **2** | **Fix edge case 6** — key confirmations on the qualified tool name | A same-named write tool on two servers needs two separate approvals |
 | **3** | `pipedream_connections` + the connect flow: DM-only URL delivery, entitled-connector check, `usable_scope` enforcement | Edge cases 4, 5, 7 covered by live tests |
@@ -173,5 +234,10 @@ present is what makes this a useful regression test rather than noise.
 1. **Pipedream pricing at our volume** — unverified. Blocks nothing technical; blocks committing.
 2. **Buffer's LinkedIn company-Page support** — unverified, and it decides whether social publishing
    goes through Buffer as a self-authored MCP wrapper (§28.4) or stays draft-for-human.
-3. **Who may connect an account?** Presumably a capability (`manage_connections`), but it is not in the
-   `CapabilityKey` catalog yet and edge cases 4 and 5 both depend on it.
+3. ~~Who may connect an account?~~ **Answered 2026-08-13:** anyone may connect an account for their
+   own use; a shared/org connection is made by whoever owns that account in the chapter (org lead for
+   org mail, PR lead for the Notion workspace). So the gate is not "may you connect" but "what scope may
+   this connection serve", which is §3's model. A `manage_connections` key is still wanted for
+   *revoking someone else's* connection — that is a distinct act and is not covered above.
+4. **Is Pipedream's `ctok_` connect token single-use or short-lived?** Edge case 7 depends on it and it
+   is unverified. Must be checked before the connect flow ships.
