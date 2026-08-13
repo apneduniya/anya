@@ -895,6 +895,11 @@ export const pendingConfirmations = pgTable(
      * without anyone deliberately addressing Anya.
      */
     chatId: text("chat_id").notNull(),
+    /** The *qualified* `mcp__<server>__<tool>` name, not the bare tool name —
+     * plan 0003 §5 edge case 6: two Pipedream connections (even two
+     * connections of the same app) can expose an identically-named bare
+     * tool, and keying on the bare name would let an approval for one
+     * unlock the other. */
     toolName: text("tool_name").notNull(),
     /** Human-readable summary the model was instructed to have already
      * stated in chat before this row was created — what the classifier

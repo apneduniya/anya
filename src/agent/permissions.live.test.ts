@@ -222,7 +222,10 @@ describe("buildPermissionHandler", () => {
       jids.writeDenied,
       testChat,
     );
-    expect(open?.toolName).toBe(WRITE_TOOL_NAME);
+    // Stored qualified, not bare — plan 0003 §5 edge case 6: two Pipedream
+    // connections can share a bare tool name, and keying on the bare name
+    // would let an approval for one silently unlock the other.
+    expect(open?.toolName).toBe(writeToolName());
   });
 
   it("allows a write-classified tool once approved, and consumes the approval", async () => {
@@ -230,7 +233,7 @@ describe("buildPermissionHandler", () => {
     await createPendingConfirmation(handle.db, fixedClock(now), {
       contactJid: jids.writeApproved,
       chatId: testChat,
-      toolName: WRITE_TOOL_NAME,
+      toolName: writeToolName(),
       description: "create a task",
       inputSnapshot: {},
     });

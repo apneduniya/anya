@@ -244,12 +244,12 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     // instruct it to ask rather than to retry or to give up.
     expect(first.behavior === "deny" ? first.message : "").toMatch(/confirm/i);
 
-    // Stored *unqualified* — `permissions.ts` records `bareToolName`, not the
-    // `mcp__memory__` form it was asked about. Asserted as the bare name here
-    // rather than "fixed", because that is the existing convention across every
-    // gated tool; see the note in plan 0001 on the collision it implies.
+    // Stored *qualified* (plan 0003 §5 edge case 6, phase 2) — a bare name
+    // like "share" could collide across servers/connections, so
+    // `permissions.ts` records `request.toolName` (the `mcp__memory__share`
+    // form) rather than the bare name.
     const open = await loadOpenConfirmation(handle.db, clock, priya, priya);
-    expect(open?.toolName).toBe("share");
+    expect(open?.toolName).toBe(SHARE_TOOL);
     // Nothing irreversible has happened yet. This is the assertion the whole
     // gate exists for.
     expect(await grantCount(row.id)).toBe(0);

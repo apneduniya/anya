@@ -226,7 +226,7 @@ async function decide(
       deps.clock,
       deps.senderJid,
       deps.chatId,
-      bareToolName,
+      request.toolName,
     );
     if (approved) {
       // Only allow if *this* call is the one that consumed the approval.
@@ -249,7 +249,11 @@ async function decide(
     await createPendingConfirmation(deps.db, deps.clock, {
       contactJid: deps.senderJid,
       chatId: deps.chatId,
-      toolName: bareToolName,
+      // Qualified, not `bareToolName` — plan 0003 §5 edge case 6: two
+      // Pipedream connections (even two of the same app) can share a bare
+      // tool name, and keying on the bare name would let an approval meant
+      // for one silently unlock the other.
+      toolName: request.toolName,
       description,
       inputSnapshot: request.input,
     });
