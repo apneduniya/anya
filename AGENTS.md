@@ -66,7 +66,12 @@ Application layout — **built** vs *planned*:
   domain-matching — ADR 0008); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
   delegates); `organization.ts` (`getOrganization` — finds the deployment's one org row);
   `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
-  maps) loaded by `scripts/seed-organization.ts`; `sync.ts` (`syncGroupParticipants` — upserts
+  maps, groups) loaded by `scripts/seed-organization.ts` via `seed-profile.ts`
+  (`seedOrganizationProfile` — upserts by natural key; `groups` additionally *converges*, deleting
+  any `chapter_groups` row the profile no longer lists, since a stale row is a live destination the
+  config file no longer mentions. An omitted `groups` key manages nothing; `domains`/`role_tiers`
+  stay additive because deleting one would cascade into `role_grants` — ADR 0013 amendment);
+  `sync.ts` (`syncGroupParticipants` — upserts
   `waAdmin` only; **no longer** auto-promotes anyone — fully custom tier names mean there's no fixed
   tier left to promote to, see ADR 0008); `groups.ts` (`getChapterGroups` — every WhatsApp group
   configured for an organization, keyed by JID, each optionally domain-tagged — ADR 0013, replaces

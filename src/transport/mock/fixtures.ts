@@ -195,7 +195,12 @@ const SOURCE_SYSTEM = "mock_fixture";
 export async function seedMockEnvironment(db: Db): Promise<{
   organizationId: string;
 }> {
-  const org = await seedOrganizationProfile(db, MOCK_ORGANIZATION_PROFILE);
+  // `removedGroups` is intentionally ignored: the mock org's group list is a
+  // constant in this file, so there is never a stale row to report to anyone.
+  const { organization: org } = await seedOrganizationProfile(
+    db,
+    MOCK_ORGANIZATION_PROFILE,
+  );
 
   const domainRows = await db
     .select({ id: domains.id, slug: domains.slug })

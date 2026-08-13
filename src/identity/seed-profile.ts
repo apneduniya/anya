@@ -1,15 +1,32 @@
 /**
- * Upserts an `OrganizationProfile` into `organizations`/`domains`/`role_tiers` —
- * extracted out of `scripts/seed-organization.ts` so `src/transport/mock/fixtures.ts`
- * (the local testing environment's own self-contained seed) shares the exact
- * same upsert logic instead of a hand-copied twin that could drift from it.
+ * Upserts an `OrganizationProfile` into `organizations`/`domains`/`role_tiers`/
+ * `chapter_groups` — extracted out of `scripts/seed-organization.ts` so
+ * `src/transport/mock/fixtures.ts` (the local testing environment's own
+ * self-contained seed) shares the exact same upsert logic instead of a
+ * hand-copied twin that could drift from it.
  *
- * Idempotent by natural key (organization slug; domain/tier slug scoped to
- * that organization) — re-running with an edited profile is the intended
- * workflow, not a one-shot script (matches `scripts/seed-organization.ts`'s
- * own documented behaviour, unchanged by this extraction).
+ * Idempotent by natural key (organization slug; domain/tier slug and group JID
+ * scoped to that organization) — re-running with an edited profile is the
+ * intended workflow, not a one-shot script.
+ *
+ * **`groups` converges; `domains` and `roleTiers` only accumulate.** That
+ * asymmetry is deliberate, not an oversight:
+ *
+ * - `chapter_groups` is pure runtime routing config. Nothing foreign-keys to
+ *   it, and its rows are read straight into the gate that decides whether Anya
+ *   answers at all (`identity/groups.ts` → `agent/handle-message.ts`). A row
+ *   left behind after its profile entry was deleted is an authorised
+ *   destination the config file no longer mentions — the profile would be
+ *   lying about where she is live, with no signal anywhere and no remedy short
+ *   of hand-editing the database. Same reasoning as the `category ?? null`
+ *   note below, one level up: at the row instead of the field.
+ * - `domains` and `role_tiers` are referenced by `role_grants` and
+ *   `directory_profiles`. Deleting a domain would cascade into people's actual
+ *   permissions, so it stays an explicit human act (AGENTS.md rule 10 is about
+ *   converging on desired state, not about making every table's removal path
+ *   implicit). Extending convergence there needs its own decision.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import {
   chapterGroups,
@@ -17,13 +34,28 @@ import {
   organizations,
   roleTiers,
 } from "../db/schema.js";
+import { toJid } from "../transport/jid.js";
 import type { OrganizationProfile } from "./organization-profile.js";
 import type { Organization } from "./organization.js";
+
+/** A `chapter_groups` row this seed removed because the profile no longer
+ * lists it. Returned rather than logged so the caller decides how to report —
+ * `scripts/seed-organization.ts` prints it, `transport/mock/fixtures.ts`
+ * ignores it — and this stays a plain DB function with no logger dependency. */
+export interface RemovedGroup {
+  readonly jid: string;
+  readonly label: string;
+}
+
+export interface SeedResult {
+  readonly organization: Organization;
+  readonly removedGroups: readonly RemovedGroup[];
+}
 
 export async function seedOrganizationProfile(
   db: Db,
   profile: OrganizationProfile,
-): Promise<Organization> {
+): Promise<SeedResult> {
   const creatorContacts = [...(profile.creatorContacts ?? [])];
   const [org] = await db
     .insert(organizations)
@@ -76,7 +108,40 @@ export async function seedOrganizationProfile(
       });
   }
 
-  for (const group of profile.groups ?? []) {
+  // `undefined` and `[]` are NOT the same thing here, and conflating them is
+  // how a convergence fix turns into a worse bug than the one it fixes.
+  // `groups` is optional (`organization-profile.ts`) — a profile written
+  // before ADR 0013, or one that simply doesn't configure groups, omits it
+  // entirely and means "I have nothing to say about groups", so we touch
+  // nothing. An explicit `groups: []` is a statement: "no groups", and
+  // converges to zero rows like any other value would.
+  if (profile.groups === undefined)
+    return { organization: org, removedGroups: [] };
+
+  // Normalise every JID *before* writing anything. Convergence is a set
+  // comparison on this column, so an un-normalised JID doesn't just store
+  // untidily — it defeats the natural key outright: a profile entry pasted out
+  // of a log with a trailing space would insert a *second* row alongside the
+  // tidy one, and neither would then be deleted, which is the exact bug this
+  // reconciliation exists to prevent. `identity/groups.ts` already normalises
+  // on the way back out for the same reason.
+  //
+  // Validating here also moves a malformed JID's failure from silent to loud:
+  // it used to seed a row that `getChapterGroups` skipped at boot with a log
+  // line nobody reads, i.e. "Anya is mysteriously deaf in that group". Now the
+  // seed refuses, at the moment the operator is looking at the file.
+  const desired = profile.groups.map((group) => {
+    try {
+      return { ...group, jid: toJid(group.jid) as string };
+    } catch {
+      throw new Error(
+        `group "${group.label}" has an unusable JID "${group.jid}" — a WhatsApp group JID ends in @g.us`,
+      );
+    }
+  });
+
+  const desiredJids = new Set<string>();
+  for (const group of desired) {
     let domainId: string | null = null;
     if (group.domainSlug) {
       const domainRow = await db.query.domains.findFirst({
@@ -107,7 +172,31 @@ export async function seedOrganizationProfile(
         target: [chapterGroups.organizationId, chapterGroups.jid],
         set: { label: group.label, domainId, audienceTiers },
       });
+    desiredJids.add(group.jid);
   }
 
-  return org;
+  // Delete-what's-missing, after the upserts so a JID *edit* reads as a move
+  // (new row written, old row dropped) rather than a delete-then-recreate that
+  // would briefly leave the organization with no groups at all. It is also the
+  // only irreversible step in this function, so it deliberately sits after
+  // every throwing path above (bad JID, unknown domain slug): a profile that
+  // fails validation removes nothing at all, and re-running after the fix
+  // converges normally.
+  //
+  // The empty-set branch exists because `notInArray(col, [])` is not a
+  // universally-true predicate in drizzle — an empty `IN ()` list is invalid
+  // SQL, so the condition has to be dropped rather than passed through.
+  const removedGroups = await db
+    .delete(chapterGroups)
+    .where(
+      desiredJids.size > 0
+        ? and(
+            eq(chapterGroups.organizationId, org.id),
+            notInArray(chapterGroups.jid, [...desiredJids]),
+          )
+        : eq(chapterGroups.organizationId, org.id),
+    )
+    .returning({ jid: chapterGroups.jid, label: chapterGroups.label });
+
+  return { organization: org, removedGroups };
 }
