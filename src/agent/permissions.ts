@@ -27,6 +27,8 @@ import { ARCHIVE_MCP_SERVER_NAME } from "../tools/archive/server.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
+import { ROLES_MCP_SERVER_NAME } from "../tools/roles/server.js";
+import { classifyRolesTool } from "../tools/roles/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
@@ -192,11 +194,13 @@ async function decide(
         ? classifyMemoryTool(bareToolName)
         : serverName === ARCHIVE_MCP_SERVER_NAME
           ? classifyArchiveTool(bareToolName)
-          : await classifyPipedreamRequest(
-              deps.db,
-              request.toolName,
-              bareToolName,
-            );
+          : serverName === ROLES_MCP_SERVER_NAME
+            ? classifyRolesTool(bareToolName)
+            : await classifyPipedreamRequest(
+                deps.db,
+                request.toolName,
+                bareToolName,
+              );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through

@@ -63,7 +63,15 @@ Application layout — **built** vs *planned*:
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
   both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
   catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and
-  domain-matching — ADR 0008); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
+  domain-matching — ADR 0008); `role-authority.ts` + `roles-repository.ts` (plan 0001 §6b —
+  chat-driven role granting, behind `tools/roles/`: `loadBestRankForDomain`/`canAssignRank` enforce
+  Discord's copied rule, strictly below never equal, and — the rule this pair exists for —
+  authority is re-resolved against the **action's own named target**, never the chat's ambient
+  domain, since `resolveCapabilities` alone answers "which tools exist for this turn" and says
+  nothing about a target a tool call names explicitly; `roles-repository.ts`'s `bulkGrantRole` is
+  additive-only and idempotent by construction, never demoting, and `bulkRevokeRole` only ever
+  touches `source: "manual"` rows, so a chat-driven revoke can never fight the next scheduled
+  directory sync); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
   delegates); `organization.ts` (`getOrganization` — finds the deployment's one org row);
   `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
   maps, groups) loaded by `scripts/seed-organization.ts` via `seed-profile.ts`
@@ -150,6 +158,18 @@ Application layout — **built** vs *planned*:
   mounts **one server per connection**, never per app — two connections of the same app (a
   member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
   name, or whichever loaded last would silently win.
+- **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
+  `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all
+  for someone without it, on top of the layer-3 gate every write already has). Every target — a
+  group's every current member, or one named person — is resolved by exact case-insensitive name
+  match, never fuzzy, matching `scope/share.ts`'s reasoning: a loose match here lands a role grant
+  on the wrong person. `add_or_update_member` is the chat-driven replacement for `directory/`'s
+  Google Sheets sync for a single onboarded person, using `directory/phone.ts`'s deterministic E.164
+  normalisation — ADR 0009 keeps phone parsing away from the model on purpose, so that file survives
+  the sync pipeline's removal. Deliberately **does not** implement creating or re-ranking a tier
+  (plan 0001's R23–R32) — minting a new capability set is a materially riskier feature than
+  assigning an existing, reviewed one, and `scripts/seed-organization.ts` remains the only way a
+  tier's own capabilities are defined.
 - **`src/transport/mock/`** - `createMockTransport` (ADR 0012) — a `WhatsAppTransport` adapter
   driven by a human via `scripts/mock-whatsapp.ts`'s terminal REPL, not by test code (`fake/`'s
   role). `fixtures.ts` seeds a self-contained mock organization (`slug: "anya-mock"`) with six

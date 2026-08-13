@@ -80,6 +80,7 @@ function baseDeps(
       Promise.reject(
         new Error("mintPipedreamToken should not be called: pipedream is null"),
       ),
+    defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
     confirmationClassifier: {

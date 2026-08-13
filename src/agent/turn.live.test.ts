@@ -45,6 +45,7 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
         "mintPipedreamToken should never be called: pipedream is null",
       );
     },
+    defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
     confirmationClassifier: {

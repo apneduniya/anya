@@ -55,6 +55,12 @@ import {
   type MemoryToolServerHandle,
 } from "../tools/memory/server.js";
 import {
+  ROLES_MCP_SERVER_NAME,
+  ROLES_TOOL_NAMES,
+  startRolesToolServer,
+} from "../tools/roles/server.js";
+import { classifyRolesTool } from "../tools/roles/tool-classification.js";
+import {
   buildPipedreamMcpServerConfig,
   type PipedreamConfig,
 } from "../tools/pipedream/index.js";
@@ -89,6 +95,10 @@ export interface RunTurnDeps {
    * and permission logic. `index.ts` wires `client.ts`'s real
    * `mintAccessToken`; tests substitute a fake token generator. */
   readonly mintPipedreamToken: (config: PipedreamConfig) => Promise<string>;
+  /** `config.directorySync.defaultCountry` — the roles tool server needs it
+   * for the same reason `directory/phone.ts` always did: a raw phone number
+   * typed in chat has no country code of its own to infer from. */
+  readonly defaultCountry: string;
   readonly mainModel: string;
   /** Resolved once at boot (`rocky/index.ts`'s `resolveDefaultProvider`) —
    * `claude-cli` if this device has a usable session, else `claude` if
@@ -391,6 +401,28 @@ export async function runTurn(
     }
   }
 
+  // Gated on `manage_roles` at layer 1 (server omission) — someone with no
+  // role-management authority at all never even sees these tools exist,
+  // which is stronger than layer 3 alone and matches how every other
+  // capability-gated server here behaves.
+  let rolesServer: Awaited<ReturnType<typeof startRolesToolServer>> | null =
+    null;
+  if (input.capabilities.has("manage_roles") && deps.organizationId !== null) {
+    try {
+      rolesServer = await startRolesToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        organizationId: deps.organizationId,
+        defaultCountry: deps.defaultCountry,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn roles tool server — continuing without it",
+      );
+    }
+  }
+
   const fullMcpServers = {
     ...mcpServers,
     ...(memoryServer
@@ -406,6 +438,14 @@ export async function runTurn(
           [ARCHIVE_MCP_SERVER_NAME]: {
             type: "http" as const,
             url: archiveServer.url,
+          },
+        }
+      : {}),
+    ...(rolesServer
+      ? {
+          [ROLES_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: rolesServer.url,
           },
         }
       : {}),
@@ -431,7 +471,13 @@ export async function runTurn(
         classification: classifyArchiveTool(name),
       }))
     : [];
-  const selfHostedTools = [...memoryTools, ...archiveTools];
+  const rolesTools = rolesServer
+    ? ROLES_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(ROLES_MCP_SERVER_NAME, name),
+        classification: classifyRolesTool(name),
+      }))
+    : [];
+  const selfHostedTools = [...memoryTools, ...archiveTools, ...rolesTools];
 
   const fullPermittedTools = [
     ...permittedTools,
@@ -551,6 +597,12 @@ export async function runTurn(
       deps.log.error(
         { err, senderJid: input.senderJid },
         "agent: failed to close the per-turn archive tool server",
+      );
+    });
+    await rolesServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn roles tool server",
       );
     });
   }

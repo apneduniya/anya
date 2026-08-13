@@ -72,6 +72,7 @@ export interface MessageHandlerDeps {
   readonly pipedream: PipedreamConfig | null;
   readonly nodeEnv: string;
   readonly mintPipedreamToken: RunTurnDeps["mintPipedreamToken"];
+  readonly defaultCountry: RunTurnDeps["defaultCountry"];
   /** ADR 0014 — see `RunTurnDeps.embedder`. Passed straight through. */
   readonly embedder: Embedder | null;
   readonly mainModel: string;
@@ -396,6 +397,7 @@ export function handleIncomingMessage(
         pipedream: deps.pipedream,
         nodeEnv: deps.nodeEnv,
         mintPipedreamToken: deps.mintPipedreamToken,
+        defaultCountry: deps.defaultCountry,
         embedder: deps.embedder,
         mainModel: deps.mainModel,
         provider: deps.provider,

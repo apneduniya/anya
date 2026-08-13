@@ -16,6 +16,10 @@ import {
   MEMORY_TOOL_NAMES,
 } from "../tools/memory/server.js";
 import {
+  ROLES_MCP_SERVER_NAME,
+  ROLES_TOOL_NAMES,
+} from "../tools/roles/server.js";
+import {
   connectionIdFromServerName,
   pipedreamServerName,
   PIPEDREAM_SERVER_PREFIX,
@@ -39,9 +43,10 @@ import { visibleTo } from "../scope/visible.js";
 const KNOWN_MCP_SERVER_NAMES = [
   MEMORY_MCP_SERVER_NAME,
   ARCHIVE_MCP_SERVER_NAME,
+  ROLES_MCP_SERVER_NAME,
 ] as const;
 
-export { MEMORY_TOOL_NAMES, ARCHIVE_TOOL_NAMES };
+export { MEMORY_TOOL_NAMES, ARCHIVE_TOOL_NAMES, ROLES_TOOL_NAMES };
 
 /**
  * The Claude CLI's built-in tools, denied by bare name so they are removed from
