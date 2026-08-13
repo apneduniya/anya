@@ -4,9 +4,9 @@
  * captured, look it up by the message it arrived in, mark it evicted. `db`
  * is a parameter, not an import, matching every other repository here.
  */
-import { and, asc, eq, lt } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt } from "drizzle-orm";
 import type { Db } from "../db/index.js";
-import { attachments } from "../db/schema.js";
+import { attachments, messages } from "../db/schema.js";
 import type { AttachmentKind } from "../transport/types.js";
 
 export type AttachmentStatus = "stored" | "evicted" | "failed";
@@ -126,3 +126,56 @@ export async function loadStoredBefore(
     .orderBy(asc(attachments.capturedAt));
   return rows.map(toAttachmentRow);
 }
+
+/**
+ * Message ids that should have a stored attachment but have no `attachments`
+ * row — the orphan candidates for the eviction sweep.
+ *
+ * `captureAttachment` writes to two systems that cannot share a transaction: it
+ * puts the object in R2, then inserts the row. If the insert fails — a Postgres
+ * blip between two awaits — the object stays and nothing in the codebase can find
+ * it. `AttachmentStore` deliberately exposes only `put`/`get`/`delete` with no
+ * `list()`, and `loadStoredBefore` reads the database, so every existing path
+ * misses it. An object nobody can enumerate is one that outlives its retention
+ * window and cannot be erased on request, which is the part that matters.
+ *
+ * The fix is possible only because the R2 key is **deterministic** —
+ * `attachments/<messageId>` — so an orphan is recomputable from `messages`, which
+ * persists. That is why the answer is a sweep rather than reordering the two
+ * writes: reordering swaps an invisible orphan for a visible row pointing at
+ * nothing, and does not close the window, because any two-system write has one.
+ *
+ * Returns candidates, not confirmed orphans: most attachment-bearing messages
+ * whose row is missing never had an object at all (capture skipped, R2
+ * unconfigured, the download failed). The caller deletes by key regardless, which
+ * is safe because R2's delete is idempotent server-side for a missing key.
+ */
+export async function loadAttachmentOrphanCandidates(
+  db: Db,
+  olderThan: Date,
+): Promise<readonly string[]> {
+  const rows = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .leftJoin(attachments, eq(attachments.messageId, messages.id))
+    .where(
+      and(
+        inArray(messages.kind, ATTACHMENT_BEARING_KINDS),
+        lt(messages.sentAt, olderThan),
+        isNull(attachments.id),
+      ),
+    )
+    .orderBy(asc(messages.sentAt));
+  return rows.map((r) => r.id);
+}
+
+/** The `messages.kind` values that can carry a downloadable attachment —
+ * `text` and `poll` never do, so excluding them keeps the sweep from issuing a
+ * delete per ordinary chat message. */
+const ATTACHMENT_BEARING_KINDS = [
+  "image",
+  "video",
+  "audio",
+  "document",
+  "sticker",
+] as const;

@@ -923,6 +923,22 @@ export async function restoreSupersededMemory(
 
     if (!victim) return { result: "nothing_to_restore", restoredContent: null };
 
+    // If the row that replaced this one was itself *forgotten*, the person has
+    // already had their say twice: they corrected the fact, then deleted the
+    // correction. Restoring the pre-correction row would hand back the very
+    // thing they corrected, which is the opposite of an undo. A `forget` is a
+    // deliberate act; a supersession is an automatic one, and only the automatic
+    // one is safe to reverse.
+    if (victim.supersededBy !== null) {
+      const [replacement] = await tx
+        .select({ forgottenReason: memories.forgottenReason })
+        .from(memories)
+        .where(eq(memories.id, victim.supersededBy));
+      if (replacement && replacement.forgottenReason !== null) {
+        return { result: "nothing_to_restore", restoredContent: null };
+      }
+    }
+
     await tx
       .update(memories)
       .set({ validTo: null, supersededBy: null })

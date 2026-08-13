@@ -27,6 +27,7 @@
  * housekeeping with no audience.
  */
 import {
+  loadAttachmentOrphanCandidates,
   loadStoredBefore,
   markEvicted,
 } from "../src/attachments/repository.js";
@@ -74,21 +75,36 @@ async function main(): Promise<void> {
     const candidates = await loadStoredBefore(db, olderThan);
 
     if (candidates.length === 0) {
+      // Reported, not returned on. Orphans are exactly the objects with no
+      // `attachments` row, so whether any *row* is old enough to evict says
+      // nothing about whether an orphan is waiting — and returning here meant the
+      // sweep never ran on a deployment that had nothing else to evict, which is
+      // the common case. Caught by running the script for real.
       process.stdout.write(
         `Nothing to evict — no stored attachment is older than ${config.attachments.retentionDays} days.\n`,
       );
-      return;
     }
 
-    process.stdout.write(
-      `${
-        apply ? "Evicting" : "Would evict"
-      } ${candidates.length} attachment(s) older than ` +
-        `${config.attachments.retentionDays} days (captured before ${olderThan.toISOString()}):\n`,
-    );
-    for (const row of candidates) {
+    if (candidates.length > 0) {
       process.stdout.write(
-        `  ${row.id} — ${row.kind}, ${row.fileName ?? "(unnamed)"}, captured ${row.capturedAt.toISOString()}\n`,
+        `${
+          apply ? "Evicting" : "Would evict"
+        } ${candidates.length} attachment(s) older than ` +
+          `${config.attachments.retentionDays} days (captured before ${olderThan.toISOString()}):\n`,
+      );
+      for (const row of candidates) {
+        process.stdout.write(
+          `  ${row.id} — ${row.kind}, ${row.fileName ?? "(unnamed)"}, captured ${row.capturedAt.toISOString()}\n`,
+        );
+      }
+    }
+
+    // Counted before the dry-run gate, or `--dry-run` would under-report what
+    // `--apply` is about to touch — which is the one thing a dry run must not do.
+    const orphanIds = await loadAttachmentOrphanCandidates(db, olderThan);
+    if (orphanIds.length > 0) {
+      process.stdout.write(
+        `\n${orphanIds.length} orphan candidate(s) — messages that could carry an attachment but have no row. Their keys would be deleted (idempotent if absent).\n`,
       );
     }
 
@@ -114,7 +130,39 @@ async function main(): Promise<void> {
         );
       }
     }
+    // The orphan sweep, second so a failure here cannot stop the eviction that
+    // actually frees tracked storage.
+    //
+    // These are objects R2 accepted while the follow-up insert failed, so no
+    // `attachments` row exists and the loop above can never see them. Nothing in
+    // the codebase can enumerate them either — `AttachmentStore` has no `list()`,
+    // on purpose. They are reachable only because the key is derived from the
+    // message id, which is still in `messages`.
+    //
+    // Deletes by key without checking existence first: R2's delete is idempotent
+    // server-side for a missing key (see `attachments/r2.ts`), and most candidates
+    // never had an object — capture skipped, R2 unconfigured, or the download
+    // failed — so a HEAD per candidate would double the request count to learn
+    // nothing the delete does not already handle.
+    let orphansSwept = 0;
+    if (orphanIds.length > 0) {
+      for (const messageId of orphanIds) {
+        try {
+          await store.delete(`attachments/${messageId}`);
+          orphansSwept += 1;
+        } catch (cause) {
+          log.error(
+            { err: cause, messageId },
+            "evict-attachments: failed to sweep one orphan candidate — continuing",
+          );
+        }
+      }
+    }
+
     process.stdout.write(`\nEvicted ${evicted} attachment(s).`);
+    if (orphansSwept > 0) {
+      process.stdout.write(` Swept ${orphansSwept} orphan candidate key(s).`);
+    }
     if (failed > 0) {
       process.stdout.write(` ${failed} failed — see the logged errors above.`);
       process.exitCode = 1;

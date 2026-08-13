@@ -25,6 +25,7 @@ import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import {
+  countMessagesSince,
   loadLastOutboundRun,
   markRetracted,
   recordInboundMessage,
@@ -292,14 +293,38 @@ export function handleIncomingMessage(
     // One indexed read per otherwise-untriggered message, on a path that already
     // does a write per message (`recordInboundMessage`) — not a new order of
     // magnitude.
+    // Bounded to the *next* message, not "while a row is open".
+    //
+    // `loadOpenConfirmation` matches any unresolved row, and the classifier
+    // returns early on "unclear" without resolving one. So a single ambiguous
+    // reply used to turn the confirmation into a standing trigger: every later
+    // message from that sender opened a full session, skipping the trigger
+    // pipeline entirely — no cooldown, no volume cap, no mention needed — in a
+    // group, and paying a classifier call per message. It also self-renewed,
+    // because a retried write opens a fresh row with a new expiry, so chatting
+    // about anything else kept the loop alive indefinitely. That defeats core
+    // rule 6, whose whole point is that a session is a deliberate cost.
+    //
+    // The intent was always "their next message is the answer", which is a
+    // position in the conversation rather than a duration — so it is counted.
+    // The current message is already recorded by the time this runs, hence `<= 1`.
+    const open =
+      message.text === null
+        ? null
+        : await loadOpenConfirmation(
+            deps.db,
+            deps.clock,
+            message.senderJid,
+            message.chatId,
+          );
     const awaitingReply =
-      message.text !== null &&
-      (await loadOpenConfirmation(
+      open !== null &&
+      (await countMessagesSince(
         deps.db,
-        deps.clock,
-        message.senderJid,
         message.chatId,
-      )) !== null;
+        message.senderJid,
+        open.createdAt,
+      )) <= 1;
     if (awaitingReply) {
       deps.log.debug(
         { chatId: message.chatId, senderJid: message.senderJid },
@@ -431,9 +456,19 @@ export function handleIncomingMessage(
     // unguarded it escaped to the outer catch and took the sticker block with
     // it — one dropped reply became a dropped reply *and* a dropped sticker,
     // logged only as the generic "agent turn failed".
-    if (result.replyText !== null) {
+    // `retractionNote` alone is enough to send. A reply consisting only of
+    // `[[retract]]` strips to empty text, and appending the note inside this
+    // branch meant a failed unsend produced total silence — the one outcome the
+    // note exists to prevent.
+    const outgoingText =
+      result.replyText !== null
+        ? result.replyText + retractionNote
+        : retractionNote.length > 0
+          ? retractionNote.trim()
+          : null;
+    if (outgoingText !== null) {
       try {
-        const replyText = result.replyText + retractionNote;
+        const replyText = outgoingText;
         const sent = await deps.transport.send(message.chatId, replyText);
         // Recorded only after a successful send, and only what was actually
         // delivered — a message that failed to send is not part of the
@@ -545,7 +580,12 @@ async function retractPreviousTurn(
       { chatId: message.chatId },
       "agent: [[retract]] requested but there was nothing of Anya's left to delete",
     );
-    return "";
+    // Said, not swallowed. Her run can fall outside the lookback window in a busy
+    // chat — more than ten other messages landing in the seconds a turn takes is
+    // ordinary in a forty-person group — and returning "" there failed closed on
+    // the deletion but open on the disclosure: nothing removed, and nothing said
+    // about it, so the person believes the leak is gone.
+    return " (Anya couldn't find that message to unsend — please disregard anything of hers above.)";
   }
 
   const deleted: string[] = [];

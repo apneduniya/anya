@@ -66,10 +66,9 @@ export type ShareFailure =
    * separately from `not_owner_and_no_capability` because it is a different
    * fact about the world: there is nothing here they could share. */
   | "not_visible_to_sharer"
-  /** `internal` rows are Anya's own operational notes and have no human
-   * audience — `isEntitled` refuses them even to a grantee, so allowing a
-   * grant to be written against one would create a row that can never
-   * function, which reads as a bug rather than a refusal. */
+  /** Retained for exhaustiveness but **no longer returned**: `internal` is now
+   * refused as `not_visible_to_sharer`, because a distinct code for it was an
+   * oracle — it told an unentitled caller which of three states a row was in. */
   | "scope_not_shareable";
 
 export type ShareOutcome =
@@ -203,10 +202,6 @@ export async function shareMemory(
   }
 
   const scope = resourceScopeOf(row);
-  if (scope.kind === "internal") {
-    return { ok: false, failure: "scope_not_shareable" };
-  }
-
   const grants =
     (await loadGrantsFor(db, "memory", [row.id])).get(row.id) ?? [];
 
@@ -214,6 +209,15 @@ export async function shareMemory(
   // 4's input. There is no other way to know it: "can I see this at all" and
   // "could I see this without anyone's help" are different questions, and only
   // the second one decides whether re-sharing is allowed.
+  // Visibility first, and `internal` folded into it rather than checked above.
+  //
+  // This file's header promises that "a failure should never leak more about a
+  // row than the person already knew", and the internal check broke exactly that
+  // promise: returned before entitlement, it let an unentitled caller holding
+  // only an id distinguish "one of Anya's internal notes" from "exists but not
+  // yours" from "doesn't exist". `isEntitled` already refuses `internal` to
+  // everyone (`visible.ts`), so the separate branch bought nothing and cost the
+  // property the header claims.
   const visibleAtAll = isEntitled(asker, scope, grants);
   if (!visibleAtAll) return { ok: false, failure: "not_visible_to_sharer" };
   const visibleWithoutGrants = isEntitled(asker, scope, []);

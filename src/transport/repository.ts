@@ -9,7 +9,7 @@
  * with a fixed clock and a disposable test database, no vendor and no live
  * process involved.
  */
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
@@ -292,4 +292,39 @@ export async function markRetracted(
     .update(messages)
     .set({ retractedAt: clock(), retractedReason: reason })
     .where(inArray(messages.id, [...ids]));
+}
+
+/**
+ * How many messages this person has sent in this chat since a given moment.
+ *
+ * Used to decide whether an open write-confirmation should still act as a
+ * trigger. `loadOpenConfirmation` matches any unresolved row, and the classifier
+ * returns early on "unclear" without resolving one — so without this, the *first*
+ * ambiguous reply turned the confirmation into a standing trigger: every later
+ * message from that sender opened a full session, skipping the trigger pipeline
+ * entirely (no cooldown, no volume cap, no mention needed) in a group, and paying
+ * a classifier call each time. Worse, it self-renewed, because a retried write
+ * opens a fresh row with a new expiry.
+ *
+ * Counting is the fix rather than a timeout, because the intent was always "their
+ * *next* message is the answer" — which is a position in the conversation, not a
+ * duration.
+ */
+export async function countMessagesSince(
+  db: Db,
+  chatId: Jid,
+  senderJid: Jid,
+  since: Date,
+): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.senderJid, senderJid),
+        gt(messages.createdAt, since),
+      ),
+    );
+  return row?.count ?? 0;
 }

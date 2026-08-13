@@ -42,6 +42,11 @@ export interface PendingConfirmation {
   readonly toolName: string;
   readonly description: string;
   readonly expiresAt: Date;
+  /** When the question was raised. `handle-message.ts` counts the asker's
+   * messages since this instant to decide whether an open confirmation should
+   * still act as a trigger — "their next message is the answer" is a position in
+   * the conversation, not a duration. */
+  readonly createdAt: Date;
 }
 
 /**
@@ -112,6 +117,7 @@ function toPendingConfirmation(row: {
   toolName: string;
   description: string;
   expiresAt: Date;
+  createdAt: Date;
 }): PendingConfirmation {
   return {
     id: row.id,
@@ -120,6 +126,7 @@ function toPendingConfirmation(row: {
     toolName: row.toolName,
     description: row.description,
     expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
   };
 }
 

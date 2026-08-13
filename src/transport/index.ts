@@ -9,6 +9,7 @@ export {
   ANYA_CONTACT_JID,
   recordInboundMessage,
   recordOutboundMessage,
+  countMessagesSince,
   loadLastOutboundRun,
   markRetracted,
 } from "./repository.js";

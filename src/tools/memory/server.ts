@@ -187,6 +187,17 @@ export async function startMemoryToolServer(
   input: MemoryToolServerInput,
 ): Promise<MemoryToolServerHandle> {
   const { db, callerJid } = input;
+  // One undo per turn, latched here rather than left to the model.
+  //
+  // `undo_last_change` is `immediate` — pre-approved, so nothing asks before
+  // each call — and each call unwinds one supersession *and* tombstones the row
+  // that replaced it, which removes that row from the next call's candidate set.
+  // So N sequential calls unwind N supersessions, and a model told "undo
+  // everything you noted today" will loop until the 24-hour window is empty. The
+  // classification criterion holds per call and not per turn; this makes it hold
+  // per turn too. Closed over for the same reason `callerJid` is: the model must
+  // not be able to reset it by argument, because there is no argument.
+  let undoUsedThisTurn = false;
   const mcp = new McpServer({ name: MEMORY_MCP_SERVER_NAME, version: "1.0.0" });
 
   mcp.registerTool(
@@ -349,6 +360,17 @@ export async function startMemoryToolServer(
         "own record and only on the most recent replacement.",
     },
     async () => {
+      if (undoUsedThisTurn) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "I've already undone one change just now. Tell me if there's another and I'll take it one at a time — I won't unwind a whole run of them at once.",
+            },
+          ],
+        };
+      }
+      undoUsedThisTurn = true;
       const { result, restoredContent } = await restoreSupersededMemory(
         db,
         callerJid,
