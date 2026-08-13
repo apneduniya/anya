@@ -1,8 +1,10 @@
 # Plan 0003 — Pipedream as the single integration surface
 
-**Status:** proposed, 2026-08-13. Supersedes ADR 0011's Notion-specific MCP wiring for third-party
-apps; leaves ADR 0011 §3's three-layer capability model intact, because that layer model is what
-makes a broker survivable.
+**Status:** ✅ all 5 phases done and verified live, 2026-08-13 (§6). Supersedes ADR 0011's
+Notion-specific MCP wiring for third-party apps; leaves ADR 0011 §3's three-layer capability model
+intact, because that layer model is what makes a broker survivable. Remaining open items are §8's
+pricing/Buffer questions (blocking nothing technical) and `manage_connections` (revoking someone
+else's connection, deliberately deferred — §8 item 3).
 
 Research backing every external claim here: `docs/research/platform-research.md` §28. Nothing in this
 plan asserts a Pipedream capability that is not sourced there, and the two things §28 could not verify
@@ -216,7 +218,7 @@ absent, and an **override table** carries the exceptions we have actually review
 | **2** | Key confirmations on the qualified tool name (plan 0003 §5 edge case 6) | ✅ **done, 2026-08-13** — `permissions.ts` stores/looks up `request.toolName` (qualified), not `bareToolName`, in `pending_confirmations` |
 | **3** | `pipedream_connections` + the connect flow: DM-only URL delivery, entitled-connector check, scope-setting/clarification tools | ✅ **done, 2026-08-13** — `tools/connections/` (`connect_app`/`list_connections`/`set_connection_scope`/`revoke_connection`), self-service only. `connect_app` DMs the connector directly (never the model's own reply text) and rolls back on a failed send; `set_connection_scope` reuses `resolveGroupTargetByLabel` + `canWidenConnectionScope`'s existing attenuation rule. 9 live tests. **Not yet built**: Anya proactively *asking* the connector a clarifying question about scope (edge cases 15a–15c) — today a person must call `set_connection_scope` themselves, there is no "Anya proposes, you confirm" conversational step |
 | **4** | The CI annotation cross-check (§7) | ✅ **done, 2026-08-13** — `scripts/check-pipedream-annotations.ts` (`pnpm check:pipedream-annotations`), a new script rather than an extension of `inspect-mcp-tools.ts` (see §7) |
-| **5** | Walk it in the mock: a read, a gated write, a missing connection, and a denied cross-member use | ⬜ blocked on Phase 3, and on a real Pipedream account for anything beyond the role/directory tools already walked live |
+| **5** | Walk it in the mock: a read, a gated write, a missing connection, and a denied cross-member use | ✅ **done, 2026-08-13** — all four walked live through `pnpm mock:whatsapp` against the real Pipedream account (project `anya`) and a real, operator-authorized Notion connection: **connect_app** (confirmation asked, real connect link DM'd to the connector only, never the group, even though the request originated in the group); **a read** (`notion-search`, ungated, returned genuine live content from the connected workspace); **a gated write** (`notion-create-comment`, confirmation asked by name against a real page, approved, comment actually posted — confirmed live in the workspace); **a missing connection** (a second person correctly told they have none, offered a connect link of their own); **a denied cross-member use** (that same person correctly refused the first person's private connection outright — layer 1 never even mounted the server for them, matching `private` scope's DM-only-for-its-owner rule). No product defects found; this phase confirmed Phases 0–4 hold up under real use rather than surfacing new ones. |
 
 ---
 
@@ -247,5 +249,7 @@ since live verification (§28.6) found nothing across 5 apps/93 tools that actua
    org mail, PR lead for the Notion workspace). So the gate is not "may you connect" but "what scope may
    this connection serve", which is §3's model. A `manage_connections` key is still wanted for
    *revoking someone else's* connection — that is a distinct act and is not covered above.
-4. **Is Pipedream's `ctok_` connect token single-use or short-lived?** Edge case 7 depends on it and it
-   is unverified. Must be checked before the connect flow ships.
+4. ~~Is Pipedream's `ctok_` connect token single-use or short-lived?~~ **Partly answered, 2026-08-13:**
+   short-lived — a real token's `expires_at` came back roughly 4 hours after creation (§28.6). Whether
+   it's also single-use remains unconfirmed (would need completing two separate authorizations with the
+   same token to observe), but the lifetime half of edge case 7 is settled.
