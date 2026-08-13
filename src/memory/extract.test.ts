@@ -7,12 +7,27 @@ import { looksSecretBearing } from "./extract.js";
  * under-skipping writes a credential into `memories` in plaintext, where
  * recall can later surface it into a room.
  */
+/**
+ * These fixtures deliberately carry **no credential-shaped values**, only the
+ * indicator words.
+ *
+ * That is not scanner appeasement at the cost of coverage: `SECRET_INDICATORS`
+ * matches the *word* ("password", "api key", "access token", `-----BEGIN`) and
+ * never looks at whatever follows it, so a value adds nothing to any assertion
+ * here. Earlier versions read "the wifi password is hunter2" and "the API key:
+ * sk-abc123", which a secret scanner flagged on the PR — a false positive that
+ * cost real triage time and would have recurred on every scan, in exchange for
+ * decoration the regex cannot see.
+ *
+ * Keep it that way when adding a case: exercise the indicator, never paste
+ * anything shaped like a key.
+ */
 describe("looksSecretBearing", () => {
   it.each([
-    "the wifi password is hunter2",
-    "here's the API key: sk-abc123",
+    "the wifi password is on the whiteboard",
+    "I'll DM you the API key",
     "sharing our access token below",
-    "OTP is 448120",
+    "the OTP just arrived on my phone",
     "my LinkedIn passcode for the page",
     "-----BEGIN RSA PRIVATE KEY-----",
     "one-time code just came through",
@@ -30,7 +45,9 @@ describe("looksSecretBearing", () => {
   });
 
   it("matches case-insensitively", () => {
-    expect(looksSecretBearing("PASSWORD: letmein")).toBe(true);
+    expect(looksSecretBearing("PASSWORD, capitalised, in a sentence")).toBe(
+      true,
+    );
   });
 
   it("does not fire on a substring inside a longer word", () => {
