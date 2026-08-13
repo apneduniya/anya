@@ -40,6 +40,7 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     organizationId,
     notion: { token: "" }, // no Notion capability exercised in these scenarios
     mainModel: "claude-sonnet-5",
+    provider: "claude-cli",
     confirmationClassifier: {
       apiKey: "unused-in-these-scenarios",
       model: "claude-haiku-4-5-20251001",
@@ -53,10 +54,13 @@ function turnInput(
 ): AgentTurnInput {
   return {
     senderJid,
+    senderName: "Test Sender",
     chatId: senderJid,
     text: "hello anya",
     image: null,
     capabilities: new Set(),
+    group: null,
+    providerMessageId: null,
   };
 }
 
@@ -66,9 +70,18 @@ beforeAll(async () => {
     .insert(contacts)
     .values(Object.values(jids).map((jid) => ({ jid })))
     .onConflictDoNothing({ target: contacts.jid });
+  // Idempotent: `organizations.slug` is unique, so one interrupted run left
+  // the row behind and every later run of this file died here on a duplicate
+  // key — with `organizationId` then undefined, which made `afterAll` fail too
+  // and gave no hint that the fix was to hand-delete a row. Same fix as
+  // `handle-message.live.test.ts`.
   const [org] = await handle.db
     .insert(organizations)
     .values({ slug: "agent-turn-live-test", name: "Agent Turn Live Test" })
+    .onConflictDoUpdate({
+      target: organizations.slug,
+      set: { name: "Agent Turn Live Test" },
+    })
     .returning();
   if (!org) throw new Error("expected an inserted organization");
   organizationId = org.id;

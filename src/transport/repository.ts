@@ -9,10 +9,27 @@
  * with a fixed clock and a disposable test database, no vendor and no live
  * process involved.
  */
+import { sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
-import type { InboundMessage } from "./types.js";
+import type { InboundMessage, Jid, MessageKind } from "./types.js";
+
+/**
+ * The `contacts` row Anya's own messages are attributed to.
+ *
+ * A synthetic JID rather than the bot's real one, for two reasons. The
+ * `WhatsAppTransport` port exposes no "who am I" accessor, and inventing one
+ * would mean guessing at a vendor API rather than verifying it (AGENTS.md:
+ * do not invent platform facts). And her real JID is the dedicated SIM's
+ * phone number, which nothing here has any reason to store — `messages.senderJid`
+ * needs a stable identity for the foreign key, not a contactable address.
+ *
+ * Structurally a valid JID so it survives `toJid` and reads naturally
+ * wherever a JID is expected. It never appears as an *inbound* sender, so it
+ * can never pick up a role grant or affect access resolution.
+ */
+export const ANYA_CONTACT_JID = "anya@s.whatsapp.net" as Jid;
 
 /**
  * Strips text-bearing keys from a raw vendor payload before it is archived, so
@@ -69,7 +86,19 @@ export async function recordInboundMessage(
       })
       .onConflictDoUpdate({
         target: contacts.jid,
-        set: { pushName: message.senderName, lastSeenAt: now },
+        set: {
+          // `coalesce`, not a plain assignment. `senderName` is nullable (the
+          // vendor doesn't always supply a push name), so writing it straight
+          // through meant one nameless message permanently erased a name we
+          // already knew. That is not merely cosmetic: `agent/history.ts`
+          // falls back to the sender's JID when it has no name, and a
+          // WhatsApp JID *is* the person's phone number — so a single null
+          // put a community member's phone number into every model prompt for
+          // that chat from then on (AGENTS.md: "do not put community members'
+          // personal data into artifacts").
+          pushName: sql`coalesce(excluded.push_name, ${contacts.pushName})`,
+          lastSeenAt: now,
+        },
       });
 
     await tx
@@ -84,6 +113,67 @@ export async function recordInboundMessage(
         providerMessageId: message.id,
         sourceVendor,
         rawPayload: sanitiseRawPayload(message.raw),
+      })
+      .onConflictDoNothing({
+        target: [messages.chatId, messages.providerMessageId],
+      });
+  });
+}
+
+/**
+ * Persists a message Anya sent, so `agent/history.ts` can show a conversation
+ * rather than a monologue.
+ *
+ * `messages` was previously written from the inbound path only — the zaileys
+ * adapter drops `isFromMe` before normalising, and `send`/`sendSticker`
+ * persisted nothing — so a block labelled "Recent messages in this chat"
+ * contained one side of it. The model read a run of unanswered questions,
+ * which is exactly the shape that makes it re-query, re-order an answer it
+ * already gave, or apologise for not having replied.
+ *
+ * Best-effort by design: a failure here must never turn a reply that was
+ * actually delivered into a failed turn, so callers log and continue. The
+ * cost of losing a row is one turn of slightly worse context.
+ */
+export async function recordOutboundMessage(
+  db: Db,
+  clock: Clock,
+  args: {
+    chatId: Jid;
+    isGroup: boolean;
+    body: string;
+    kind: MessageKind;
+    providerMessageId: string | null;
+    sourceVendor: string;
+  },
+): Promise<void> {
+  const now = clock();
+
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(contacts)
+      .values({
+        jid: ANYA_CONTACT_JID,
+        pushName: "Anya",
+        lastSeenAt: now,
+      })
+      .onConflictDoUpdate({
+        target: contacts.jid,
+        set: { lastSeenAt: now },
+      });
+
+    await tx
+      .insert(messages)
+      .values({
+        chatId: args.chatId,
+        senderJid: ANYA_CONTACT_JID,
+        isGroup: args.isGroup,
+        body: args.body,
+        kind: args.kind,
+        sentAt: now,
+        providerMessageId: args.providerMessageId,
+        sourceVendor: args.sourceVendor,
+        rawPayload: null,
       })
       .onConflictDoNothing({
         target: [messages.chatId, messages.providerMessageId],

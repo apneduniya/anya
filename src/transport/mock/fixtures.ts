@@ -12,7 +12,7 @@
  *
  * | Person | Tier | Domain | Tests |
  * |---|---|---|---|
- * | Priya | top_lead | org-wide | full capabilities via a real grant |
+ * | Priya | top_lead | org-wide | full capabilities via a real grant; also the `creatorContacts` fixture — Anya may address her as "Creator" |
  * | Rahul | domain_lead | web3 | domain-scoped grant, one domain |
  * | Ananya | domain_lead | design | domain-scoped grant, a different domain |
  * | Vikram | core | web3 | a smaller domain-scoped grant |
@@ -34,10 +34,27 @@ import { toJid } from "../jid.js";
 import type { Jid } from "../types.js";
 import type { MockContact, MockGroup } from "./index.js";
 
+/** Priya's JID — declared once, shared by `MOCK_ORGANIZATION_PROFILE`'s
+ * `creatorContacts` and her `MOCK_PEOPLE` entry below, so the two can never
+ * silently drift apart. */
+const PRIYA_JID = toJid("919999000010@s.whatsapp.net");
+
+/** Declared once, ahead of `MOCK_ORGANIZATION_PROFILE`, so `groups` below and
+ * `mockGroup()` further down can never silently drift apart either. */
+const MOCK_GROUP_JID = toJid("999900000001@g.us");
+
 export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
   slug: "anya-mock",
   name: "Anya Mock Testing Environment",
   timezone: "Asia/Kolkata",
+  // Priya (top_lead) doubles as the "Creator" fixture — see the table above
+  // and agents/product/persona.md's "Creator" concept.
+  creatorContacts: [PRIYA_JID],
+  // Org-wide (no domainSlug) — exercises ADR 0013's multi-group config path
+  // end to end via `pnpm mock:whatsapp` even with just the one group; the
+  // domain-scoped-group case is covered directly in
+  // `handle-message.live.test.ts`'s "multi-group domain threading" test.
+  groups: [{ jid: MOCK_GROUP_JID, label: "GDG Example Chapter (mock)" }],
   domains: [
     { slug: "web3", name: "Web3", category: "tech" },
     { slug: "design", name: "Design", category: "non-tech" },
@@ -102,11 +119,9 @@ interface MockPerson {
   } | null;
 }
 
-const MOCK_GROUP_JID = toJid("999900000001@g.us");
-
 const MOCK_PEOPLE: readonly MockPerson[] = [
   {
-    jid: toJid("919999000010@s.whatsapp.net"),
+    jid: PRIYA_JID,
     pushName: "Priya",
     bio: "Chapter top lead. Web3 background, makes the final call on cross-domain decisions.",
     socials: { linkedin: "priya-example" },
@@ -180,7 +195,12 @@ const SOURCE_SYSTEM = "mock_fixture";
 export async function seedMockEnvironment(db: Db): Promise<{
   organizationId: string;
 }> {
-  const org = await seedOrganizationProfile(db, MOCK_ORGANIZATION_PROFILE);
+  // `removedGroups` is intentionally ignored: the mock org's group list is a
+  // constant in this file, so there is never a stale row to report to anyone.
+  const { organization: org } = await seedOrganizationProfile(
+    db,
+    MOCK_ORGANIZATION_PROFILE,
+  );
 
   const domainRows = await db
     .select({ id: domains.id, slug: domains.slug })

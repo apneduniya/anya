@@ -5,5 +5,9 @@
  */
 export * from "./types.js";
 export * from "./jid.js";
-export { recordInboundMessage } from "./repository.js";
+export {
+  ANYA_CONTACT_JID,
+  recordInboundMessage,
+  recordOutboundMessage,
+} from "./repository.js";
 export { createZaileysTransport } from "./zaileys/index.js";

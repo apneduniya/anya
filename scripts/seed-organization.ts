@@ -7,9 +7,17 @@
  * Usage: `pnpm seed:org src/identity/organizations/gdg.example.ts`
  *
  * Idempotent: every table is upserted by its natural key (organization slug;
- * domain/tier slug scoped to that organization), so editing a profile — add
- * a domain, tweak a tier's capabilities — and re-running is the intended
- * workflow, not a one-shot script.
+ * domain/tier slug and group JID scoped to that organization), so editing a
+ * profile — add a domain, tweak a tier's capabilities — and re-running is the
+ * intended workflow, not a one-shot script.
+ *
+ * **Removing a group from `profile.groups` deletes its `chapter_groups` row.**
+ * That is the one destructive thing this script does, and it is the point:
+ * the profile is meant to be the complete answer to "which groups is Anya
+ * live in", so an entry deleted here actually takes her out of that group
+ * instead of leaving an orphaned row she keeps answering in. Removals are
+ * printed below. Domains and tiers deliberately do *not* work this way —
+ * see `identity/seed-profile.ts`'s doc comment for why.
  *
  * Does NOT seed `role_grants` — who holds which tier is managed data
  * (`identity/sync.ts`'s admin promotion, or a future manual-grant command),
@@ -46,10 +54,19 @@ async function main(): Promise<void> {
   const { db, close } = connect(config.databaseUrl);
 
   try {
-    await seedOrganizationProfile(db, profile);
+    const { removedGroups } = await seedOrganizationProfile(db, profile);
+    const groupCount = profile.groups?.length ?? 0;
     process.stdout.write(
-      `seeded organization "${profile.slug}": ${profile.domains.length} domain(s), ${profile.roleTiers.length} tier(s)\n`,
+      `seeded organization "${profile.slug}": ${profile.domains.length} domain(s), ${profile.roleTiers.length} tier(s), ${groupCount} group(s)\n`,
     );
+    // Named individually, not just counted: this is the one irreversible thing
+    // the script does, and "removed 1 group" without saying which is exactly
+    // the kind of output an operator scrolls past.
+    for (const group of removedGroups) {
+      process.stdout.write(
+        `  removed group "${group.label}" (${group.jid}) — no longer in the profile; Anya will stop responding there after a restart\n`,
+      );
+    }
   } finally {
     await close();
   }

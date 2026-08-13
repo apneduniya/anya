@@ -21,6 +21,43 @@ const bool = z
 const required = (what: string) =>
   z.string({ error: `${what} is required` }).min(1, `${what} is required`);
 
+/**
+ * "Not set" and "set to nothing" must mean the same thing for anything with a
+ * meaningful default.
+ *
+ * `prune()` at the bottom of this file strips `undefined` so zod's
+ * `.default()` applies — but `KEY=` in a `.env` file does not load as
+ * `undefined`, it loads as `""`, which sails straight past that and reaches
+ * the schema. For a `z.string().default("Sheet1")` that yields `""` instead
+ * of `"Sheet1"`; for a `z.coerce.number()` it yields `0`, because
+ * `Number("") === 0`.
+ *
+ * That was not hypothetical. `ANYA_RELEVANCE_THRESHOLD=` produced a threshold
+ * of `0`, and the gate that consumes it asks `score >= threshold` — always
+ * true — so blanking the line, the ordinary way to unset a variable, turned
+ * the relevance filter into "reply to everything". Blanking the model ids
+ * sent `""` as a model name; blanking `WHATSAPP_SESSION_DIR` wrote the
+ * WhatsApp credentials to an empty path, silently forcing a re-pair; blanking
+ * a `DIRECTORY_COLUMN_*` name blanked that column for every row, and a blank
+ * Role column is read downstream as "intentionally unmatched", which revokes
+ * every directory-synced grant without flagging a single row for review.
+ *
+ * The two fields that already got this right (`ORGANIZATION_SLUG`,
+ * `WHATSAPP_PHONE_NUMBER`) used exactly this wrapper inline; it is named here
+ * so every field can use it and the intent is visible at each call site.
+ */
+const blankAsUnset = <T extends z.ZodTypeAny>(inner: T) =>
+  z.preprocess((v) => (v === "" ? undefined : v), inner);
+
+/** A string setting whose default is meaningful — blank means "use the default". */
+const defaulted = (fallback: string) =>
+  blankAsUnset(z.string().min(1).default(fallback));
+
+/** A positive integer setting — blank means "use the default", and `0` is rejected
+ * rather than silently accepted as a disabled safety check. */
+const positiveInt = (fallback: number) =>
+  blankAsUnset(z.coerce.number().int().positive().default(fallback));
+
 const schema = z.object({
   nodeEnv: z.enum(["development", "test", "production"]).default("development"),
   logLevel: z
@@ -32,7 +69,7 @@ const schema = z.object({
    * means one day before the event *in the chapter's timezone*.
    * See agents/architecture/reconciliation.md case 14.
    */
-  chapterTimezone: z.string().default("Asia/Kolkata"),
+  chapterTimezone: defaulted("Asia/Kolkata"),
 
   databaseUrl: required("DATABASE_URL"),
 
@@ -44,10 +81,7 @@ const schema = z.object({
    * database — `identity/organization.ts` throws a ConfigError rather than
    * guessing if it's needed and absent.
    */
-  organizationSlug: z.preprocess(
-    (v) => (v === "" ? undefined : v),
-    z.string().optional(),
-  ),
+  organizationSlug: blankAsUnset(z.string().optional()),
 
   safety: z.object({
     /** Evaluate rules and log intent; send nothing. */
@@ -55,12 +89,49 @@ const schema = z.object({
     /** Force every proactive message to the organiser DM regardless of rule audience. */
     shadowMode: bool.default(true),
     /** Hard cap, not advisory. Replies to humans are never budget-limited. */
-    maxProactivePerDay: z.coerce.number().int().positive().default(3),
+    maxProactivePerDay: positiveInt(3),
+  }),
+
+  /**
+   * ADR 0013's extensible trigger-rule pipeline (`agent/triggers.ts`): what,
+   * besides an explicit @mention or command, makes Anya respond in a group.
+   * The classifier-backed rule is off by default — this changes standing
+   * behaviour (every un-mentioned group message now costs a classifier
+   * call) and existing deployments should opt in deliberately, not inherit
+   * it silently on upgrade.
+   */
+  relevance: z.object({
+    /** The cheap-model relevance-classifier rule. */
+    enabled: bool.default(false),
+    /** 1-100. Lower means more messages soft-trigger a turn. Floor is 1, not
+     * 0: `score >= 0` is always true, so 0 does not mean "very permissive",
+     * it means "the gate is off" — and it was reachable by accident. Turning
+     * the rule off is what `enabled` is for. */
+    threshold: blankAsUnset(
+      z.coerce.number().int().min(1).max(100).default(70),
+    ),
+    /** Minutes a chat stays on cooldown after *any* soft rule fires, before
+     * another one can — the anti-spam backstop for a fast-moving chat where
+     * several messages in a row might each qualify on their own. Shared by
+     * the name-keyword rule and the classifier rule alike (`agent/cooldown.ts`). */
+    cooldownMinutes: blankAsUnset(z.coerce.number().positive().default(5)),
+    /** Above this many messages in `volumeWindowMinutes` for one chat, the
+     * classifier rule is skipped entirely, not just cooled down — the cost
+     * control the user asked for directly: a genuinely busy conversation
+     * should not run a paid classifier call on every single message just
+     * because each one might individually clear the relevance threshold. */
+    volumeThreshold: positiveInt(30),
+    volumeWindowMinutes: blankAsUnset(z.coerce.number().positive().default(60)),
+    /** The free, deterministic name-keyword rule (does the text say "anya"
+     * at all, no @mention entity required) — no classifier call, so it's
+     * not subject to the volume cap above. On by default: negligible cost,
+     * closely matches "explicitly tag her" in spirit. */
+    nameKeywordEnabled: bool.default(true),
   }),
 
   whatsapp: z
     .object({
-      sessionDir: z.string().default(".wa-session"),
+      sessionDir: defaulted(".wa-session"),
       /**
        * Deliberately not `.min(1)` — an unset group JID puts transport/ into a
        * friendly discovery mode (every group message logs its chatId) rather than
@@ -75,6 +146,11 @@ const schema = z.object({
        * trigger gate (src/identity/trigger.ts) just reads the resulting
        * `InboundMessage.isCommand` flag, never string-matches a prefix itself.
        */
+      /** Not `defaulted()`: an explicitly blank prefix is unambiguously a
+       * mistake — it would make every message a command — and this file's
+       * existing decision (with a test naming it) is to fail loudly rather
+       * than quietly substitute "/". Blank-means-default is right for a
+       * setting where blank has no dangerous reading; this isn't one. */
       commandPrefix: z.string().min(1).default("/"),
       /**
        * E.164 digits, no leading '+' — zaileys' documented pairing-code format.
@@ -82,8 +158,7 @@ const schema = z.object({
        * `undefined`) to `undefined` so "not provided" and "blank" mean the same
        * thing here, same as every other optional secret in this file.
        */
-      phoneNumber: z.preprocess(
-        (v) => (v === "" ? undefined : v),
+      phoneNumber: blankAsUnset(
         z
           .string()
           .regex(
@@ -126,8 +201,8 @@ const schema = z.object({
 
   model: z.object({
     anthropicApiKey: z.string().default(""),
-    main: z.string().default("claude-sonnet-5"),
-    cheap: z.string().default("claude-haiku-4-5-20251001"),
+    main: defaulted("claude-sonnet-5"),
+    cheap: defaulted("claude-haiku-4-5-20251001"),
   }),
 
   /**
@@ -138,25 +213,28 @@ const schema = z.object({
    */
   directorySync: z.object({
     spreadsheetId: z.string().default(""),
-    sheetName: z.string().default("Sheet1"),
+    sheetName: defaulted("Sheet1"),
     /** Path to the downloaded service-account JSON key file — never the key
      * content itself in an env var. See agents/workflows/google-sheets-setup.md. */
     serviceAccountKeyPath: z.string().default(""),
     /** Used by libphonenumber-js when a row's phone number has no country code. */
-    defaultCountry: z.string().length(2).default("IN"),
+    defaultCountry: blankAsUnset(z.string().length(2).default("IN")),
+    /** Blank is not a valid column name — a blank Role column in particular
+     * reads downstream as "every person is intentionally unmatched", which
+     * revokes every directory-synced grant without flagging one row. */
     columns: z.object({
-      phone: z.string().default("Phone"),
-      name: z.string().default("Name"),
-      domain: z.string().default("Domain"),
-      role: z.string().default("Role"),
-      bio: z.string().default("Details"),
+      phone: defaulted("Phone"),
+      name: defaulted("Name"),
+      domain: defaulted("Domain"),
+      role: defaulted("Role"),
+      bio: defaulted("Details"),
     }),
     socialColumns: z.object({
-      instagram: z.string().default("Instagram"),
-      linkedin: z.string().default("LinkedIn"),
-      twitter: z.string().default("Twitter"),
-      github: z.string().default("GitHub"),
-      portfolio: z.string().default("Portfolio"),
+      instagram: defaulted("Instagram"),
+      linkedin: defaulted("LinkedIn"),
+      twitter: defaulted("Twitter"),
+      github: defaulted("GitHub"),
+      portfolio: defaulted("Portfolio"),
     }),
   }),
 });
@@ -174,6 +252,14 @@ function read(env: NodeJS.ProcessEnv) {
       dryRun: env.ANYA_DRY_RUN,
       shadowMode: env.ANYA_SHADOW_MODE,
       maxProactivePerDay: env.ANYA_MAX_PROACTIVE_PER_DAY,
+    },
+    relevance: {
+      enabled: env.ANYA_RELEVANCE_ENABLED,
+      threshold: env.ANYA_RELEVANCE_THRESHOLD,
+      cooldownMinutes: env.ANYA_RELEVANCE_COOLDOWN_MINUTES,
+      volumeThreshold: env.ANYA_RELEVANCE_VOLUME_THRESHOLD,
+      volumeWindowMinutes: env.ANYA_RELEVANCE_VOLUME_WINDOW_MINUTES,
+      nameKeywordEnabled: env.ANYA_NAME_KEYWORD_TRIGGER_ENABLED,
     },
     whatsapp: {
       sessionDir: env.WHATSAPP_SESSION_DIR,

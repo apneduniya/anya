@@ -28,7 +28,7 @@
           },
           {
             "name": "@anthropic-ai/sdk",
-            "message": "@anthropic-ai/sdk may only be imported inside src/lib/anthropic-errors.ts, src/directory/llm/, or src/agent/confirmation.ts (agents/conventions/vendor-adapters.md rule 1)."
+            "message": "@anthropic-ai/sdk may only be imported inside src/lib/anthropic-errors.ts, src/directory/llm/, src/agent/confirmation.ts, or src/agent/relevance.ts (agents/conventions/vendor-adapters.md rule 1)."
           },
           {
             "name": "@modelcontextprotocol/sdk",
@@ -61,6 +61,10 @@
     },
     {
       "files": ["src/agent/confirmation.ts"],
+      "rules": { "no-restricted-imports": "off" }
+    },
+    {
+      "files": ["src/agent/relevance.ts"],
       "rules": { "no-restricted-imports": "off" }
     },
     {

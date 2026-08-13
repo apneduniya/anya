@@ -6,17 +6,29 @@
  * directory plus one line here.
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
-import { createRockyProxy } from "./agent/rocky/index.js";
-import { loadConfig } from "./config/index.js";
-import { connect } from "./db/index.js";
-import { getOrganization, syncGroupParticipants } from "./identity/index.js";
+import {
+  createRockyProxy,
+  resolveDefaultProvider,
+} from "./agent/rocky/index.js";
+import { buildGroupTriggerSetup } from "./agent/triggers.js";
+import { loadConfig, type Config } from "./config/index.js";
+import { connect, type DbHandle } from "./db/index.js";
+import type { ChapterGroup } from "./identity/groups.js";
+import {
+  getChapterGroups,
+  getOrganization,
+  syncGroupParticipants,
+} from "./identity/index.js";
 import {
   ConfigError,
   createLogger,
   isValidTimezone,
   systemClock,
+  type Logger,
 } from "./lib/index.js";
 import { createZaileysTransport, toJid, type Jid } from "./transport/index.js";
+import type { ProviderId } from "@rocky-proxy/sdk";
+import type { SessionFactory } from "./agent/rocky/index.js";
 
 /** Which transport vendor is active — the one literal in the whole codebase. */
 const TRANSPORT_VENDOR = "zaileys";
@@ -43,12 +55,61 @@ async function main(): Promise<void> {
     });
   }
 
-  const { db, acquireLeadership, close } = connect(config.databaseUrl);
-
   // ADR 0010/0011: claude-cli + claude only, never codex — constructed once
   // here (the composition root), passed down as a dependency like db/clock,
   // never imported as a module-level singleton (agents/conventions/typescript.md).
   const sessionFactory = createRockyProxy();
+  // Resolved once, not hardcoded and not decided per turn: claude-cli if
+  // this device has a usable session, else ANTHROPIC_API_KEY directly, else
+  // a loud failure right here at boot rather than a confusing one on the
+  // first real message (rocky/index.ts).
+  //
+  // Deliberately *before* `connect()`: this spawns `claude --version` and
+  // `claude auth status` (up to 15s each) and needs nothing from the
+  // database. Running it after the connection was opened bought nothing and
+  // cost two real things — a throw here left an open pooled connection behind
+  // (see `start`'s note on why that is the worst failure shape available to
+  // this process), and a non-leader in a rolling restart paid for both
+  // subprocesses before discovering it wasn't the leader.
+  const provider = await resolveDefaultProvider(
+    config.model.anthropicApiKey,
+    log,
+  );
+
+  const handle = connect(config.databaseUrl);
+  // Everything past this point must release the connection on the way out,
+  // success or failure. postgres.js connects lazily and holds the socket open
+  // with `max: 1` and no idle timeout, so once a query has run, an escaping
+  // throw does *not* end the process: `process.exitCode = 1` never takes
+  // effect, the event loop never drains, and the instance sits alive still
+  // holding `pg_try_advisory_lock(LEADER_LOCK_KEY)`. No replacement can then
+  // acquire leadership, and no supervisor restarts it, because nothing
+  // exited. `scripts/seed-organization.ts` and `scripts/sync-directory.ts`
+  // already use this shape; this file did not.
+  try {
+    await start({ config, log, handle, sessionFactory, provider });
+  } catch (error: unknown) {
+    await handle.close();
+    throw error;
+  }
+}
+
+interface StartDeps {
+  readonly config: Config;
+  readonly log: Logger;
+  readonly handle: DbHandle;
+  readonly sessionFactory: SessionFactory;
+  readonly provider: ProviderId;
+}
+
+async function start({
+  config,
+  log,
+  handle,
+  sessionFactory,
+  provider,
+}: StartDeps): Promise<void> {
+  const { db, acquireLeadership, close } = handle;
 
   if (!(await acquireLeadership())) {
     log.error("another instance holds leadership; exiting");
@@ -71,6 +132,14 @@ async function main(): Promise<void> {
     log.warn("ANYA_DRY_RUN is on — nothing will be sent");
   if (config.safety.shadowMode)
     log.warn("ANYA_SHADOW_MODE is on — proactive output goes to DM");
+  // `scripts/mock-whatsapp.ts` has warned about this since it was written;
+  // production did not, so a deploy with no token silently had no Notion
+  // capability at all and nothing said why (tools/notion/index.ts returns
+  // `undefined`, and capabilities.ts then resolves to no tools).
+  if (!config.notion.token)
+    log.warn(
+      "NOTION_TOKEN is not set — Anya will have no Notion tools; anyone asking her to read or write the task board will be told the tool isn't available",
+    );
 
   // Resolved once at boot, not per message: a malformed WHATSAPP_GROUP_JID is a
   // config mistake worth failing fast on, not a per-message exception (an
@@ -115,6 +184,27 @@ async function main(): Promise<void> {
     log.info({ organization: organization.slug }, "anya: organization loaded");
   }
 
+  // ADR 0013: `chapter_groups` (seeded via an org profile's `groups` list)
+  // replaces a single `WHATSAPP_GROUP_JID` — but the env var still works as
+  // a fallback single group, additive with whatever the profile seeded,
+  // specifically so a fresh deployment can still do initial group-JID
+  // discovery before `pnpm seed:org` has ever run (organization === null,
+  // so there's nothing in `chapter_groups` to read yet).
+  const configuredGroups = new Map<string, ChapterGroup>(
+    organization ? await getChapterGroups(db, organization.id, log) : [],
+  );
+  if (
+    configuredGroupJid !== null &&
+    !configuredGroups.has(configuredGroupJid)
+  ) {
+    configuredGroups.set(configuredGroupJid, {
+      jid: configuredGroupJid,
+      label: "Main Group (WHATSAPP_GROUP_JID)",
+      domainId: null,
+      audienceTiers: [],
+    });
+  }
+
   // ADR 0007: file-based session storage. The `AuthStoreConfig` union exists
   // so switching to the Postgres-backed variant later is a one-line change
   // here plus one function in transport/zaileys/client.ts — never a rewrite.
@@ -130,6 +220,9 @@ async function main(): Promise<void> {
     { log },
   );
 
+  const { rules: groupTriggerRules, volumeTracker } =
+    await buildGroupTriggerSetup(config, { clock: systemClock, log });
+
   const messageHandlerDeps = {
     db,
     clock: systemClock,
@@ -138,14 +231,17 @@ async function main(): Promise<void> {
     transport,
     sourceVendor: TRANSPORT_VENDOR,
     organization,
-    configuredGroupJid,
+    configuredGroups,
     configuredOrganiserDmJid,
     notion: { token: config.notion.token },
     mainModel: config.model.main,
+    provider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
     },
+    groupTriggerRules,
+    volumeTracker,
     dryRun: config.safety.dryRun,
   };
 
@@ -155,16 +251,28 @@ async function main(): Promise<void> {
 
   await transport.start(); // after the listener is attached — no message dropped between construction and first `connected`
 
-  if (configuredGroupJid !== null) {
+  if (configuredGroups.size > 0) {
+    // Every configured group, not just one — each group's own admin flags
+    // matter (ADR 0013 multi-group support). `toJid` re-validates each JID
+    // read back from `chapter_groups`: DB data is external input too.
     const runGroupSync = (): void => {
-      void syncGroupParticipants(
-        transport,
-        db,
-        systemClock,
-        configuredGroupJid,
-      ).catch((err: unknown) => {
-        log.error({ err }, "group participant sync failed");
-      });
+      for (const jid of configuredGroups.keys()) {
+        try {
+          void syncGroupParticipants(
+            transport,
+            db,
+            systemClock,
+            toJid(jid),
+          ).catch((err: unknown) => {
+            log.error({ err, groupJid: jid }, "group participant sync failed");
+          });
+        } catch (err: unknown) {
+          log.error(
+            { err, groupJid: jid },
+            "group JID from chapter_groups failed validation",
+          );
+        }
+      }
     };
     runGroupSync();
     const syncTimer = setInterval(runGroupSync, GROUP_SYNC_INTERVAL_MS);
@@ -172,7 +280,7 @@ async function main(): Promise<void> {
   }
 
   let shuttingDown = false;
-  const shutdown = async (signal: string): Promise<void> => {
+  const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info({ signal }, "shutting down");
@@ -184,7 +292,19 @@ async function main(): Promise<void> {
     await transport.stop();
     await close();
     clearTimeout(watchdog);
-    process.exit(0);
+    process.exit(exitCode);
+  };
+
+  /** Every shutdown trigger below is a `void`ed promise. Without this, a
+   * rejection from `transport.stop()` or `close()` becomes an unhandled
+   * rejection — which Node ≥15 turns into an uncaught exception — so the
+   * process would die mid-shutdown instead of reaching the watchdog that
+   * exists to force the exit cleanly. */
+  const runShutdown = (signal: string, exitCode = 0): void => {
+    void shutdown(signal, exitCode).catch((err: unknown) => {
+      log.fatal({ err, signal }, "shutdown failed — forcing exit");
+      process.exit(1);
+    });
   };
 
   // Defense against reconciliation.md case 9's real failure mode: db/index.ts
@@ -194,20 +314,35 @@ async function main(): Promise<void> {
   // treats a failed re-assert as fatal rather than running headless — this
   // needs empirical confirmation against Neon's actual idle-connection
   // behaviour, not just this design guess.
+  //
+  // The `.catch` is load-bearing: this query is the one most likely to hit a
+  // transient network error, and an unhandled rejection here would kill the
+  // process from inside the very timer whose purpose is surviving connection
+  // drops. A failed *re-assert* is not the same as a lost lock — log it and
+  // let the next tick decide.
   const leadershipTimer = setInterval(() => {
-    void acquireLeadership().then((stillLeader) => {
-      if (!stillLeader) {
-        log.fatal(
-          "lost leadership — another instance may be running; shutting down",
+    void acquireLeadership()
+      .then((stillLeader) => {
+        if (!stillLeader) {
+          log.fatal(
+            "lost leadership — another instance may be running; shutting down",
+          );
+          // Non-zero: losing the lock is a fault, and reporting success to a
+          // supervisor here would suppress the restart this needs.
+          runShutdown("lock-lost", 1);
+        }
+      })
+      .catch((err: unknown) => {
+        log.error(
+          { err },
+          "leadership re-assert failed — will retry on the next tick",
         );
-        void shutdown("lock-lost");
-      }
-    });
+      });
   }, LEADERSHIP_REASSERT_MS);
   leadershipTimer.unref();
 
-  process.once("SIGINT", () => void shutdown("SIGINT"));
-  process.once("SIGTERM", () => void shutdown("SIGTERM"));
+  process.once("SIGINT", () => runShutdown("SIGINT"));
+  process.once("SIGTERM", () => runShutdown("SIGTERM"));
 
   // TODO(build order, docs/architecture.md §9): transport/ + trigger gate +
   // identity/ + agent/ + Notion MCP done (phases 2-4) → social/publish/

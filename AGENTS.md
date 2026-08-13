@@ -14,11 +14,13 @@ Anya carries a complete, independently-buildable copy with zero dependency on th
 which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
-> (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync),
-> `directory/` (ADR 0009 — Google Sheets people-identity sync), `agent/` + `tools/notion/`
-> (ADR 0011 — stateless per-turn sessions, capability→tool mapping, a generalized
-> write-confirmation gate), and sticker sending + inbound images + `transport/mock/`
-> (ADR 0012) exist; everything above them does not yet. Paths marked *planned*
+> (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync,
+> multi-group `chapter_groups` — ADR 0013), `directory/` (ADR 0009 — Google Sheets
+> people-identity sync), `agent/` + `tools/notion/` (ADR 0011 — stateless per-turn sessions,
+> capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
+> images + `transport/mock/` (ADR 0012), and an extensible trigger-rule pipeline
+> (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
+> ADR 0013) exist; everything above them does not yet. Paths marked *planned*
 > below describe the agreed target, not the current tree — **verify a path exists before
 > referencing it.**
 
@@ -54,16 +56,26 @@ Application layout — **built** vs *planned*:
 - **`src/transport/`** - WhatsApp connection, session persistence, inbound normalisation, outbound
   send. `WhatsAppTransport` port in `types.ts`; the `zaileys` adapter is the only place that
   library may be imported (`.oxlintrc.json`-enforced); a `fake` adapter backs the shared contract
-  suite.
+  suite. `repository.ts` persists both directions — `recordInboundMessage` and
+  `recordOutboundMessage`, the latter attributing Anya's own replies to `ANYA_CONTACT_JID` (a
+  synthetic JID: the port exposes no self-identity, and the bot's real JID is a phone number
+  nothing here needs to store) so `agent/history.ts` shows a conversation rather than a monologue.
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
   both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
   catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and
   domain-matching — ADR 0008); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
   delegates); `organization.ts` (`getOrganization` — finds the deployment's one org row);
   `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
-  maps) loaded by `scripts/seed-organization.ts`; `sync.ts` (`syncGroupParticipants` — upserts
+  maps, groups) loaded by `scripts/seed-organization.ts` via `seed-profile.ts`
+  (`seedOrganizationProfile` — upserts by natural key; `groups` additionally *converges*, deleting
+  any `chapter_groups` row the profile no longer lists, since a stale row is a live destination the
+  config file no longer mentions. An omitted `groups` key manages nothing; `domains`/`role_tiers`
+  stay additive because deleting one would cascade into `role_grants` — ADR 0013 amendment);
+  `sync.ts` (`syncGroupParticipants` — upserts
   `waAdmin` only; **no longer** auto-promotes anyone — fully custom tier names mean there's no fixed
-  tier left to promote to, see ADR 0008). `src/index.ts` wires these onto `transport.onMessage`,
+  tier left to promote to, see ADR 0008); `groups.ts` (`getChapterGroups` — every WhatsApp group
+  configured for an organization, keyed by JID, each optionally domain-tagged — ADR 0013, replaces
+  a single `WHATSAPP_GROUP_JID`). `src/index.ts` wires these onto `transport.onMessage`,
   feeding the resolved capability set into `agent/runTurn` for a real model turn.
 - **`src/directory/`** - People identity from an external directory (a Google Sheet today — ADR
   0009). `DirectorySource` port in `types.ts`; `google-sheets/` is the only place
@@ -80,13 +92,39 @@ Application layout — **built** vs *planned*:
   `agents/workflows/google-sheets-setup.md`.
 - **`src/agent/`** - `turn.ts` (`runTurn` — one fresh rocky-proxy session per turn, never resumed,
   ADR 0011 §1); `rocky/` constructs `RockyProxy` with `[ClaudeCliProvider, ClaudeProvider]`, never
-  `CodexProvider` (ADR 0010); `capabilities.ts` maps the resolved `CapabilityKey` set onto
+  `CodexProvider` (ADR 0010), and resolves which one a turn actually uses once at boot
+  (`resolveDefaultProvider` — `claude-cli` if this device has a usable session, checked via **both**
+  `isAvailable()` (is the binary on PATH) and `auth.status()` (is it logged in), since
+  `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
+  binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
+  `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
+  ADR 0010 addendum); `capabilities.ts` maps the resolved `CapabilityKey` set onto
   `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
   ADR 0011 §3); `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through; `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
-  approved/declined/unclear against a human's reply (ADR 0011 §5); `context.ts` injects the
-  sender's `directory_profiles` row (full memory recall is a scoped-out gap, see its doc comment);
+  approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the
+  `(contactJid, chatId)` it was raised in, so an approval can only be given in the conversation
+  where the question was asked, and every state transition is a guarded conditional `UPDATE`
+  reporting whether *this* caller won, so one "yes" unlocks exactly one call even with two turns
+  for the same sender in flight; `cooldown.ts` is the per-chat "she just spoke here" gate shared
+  by every soft trigger rule (never the mention/command rule — being addressed directly is always
+  answered), claimed *before* the awaited classifier call so a burst can't all pass it;
+  `untrusted.ts` owns the escaping, the `[End of quoted context]` terminator every quoted-data
+  block closes with, and `anonymousLabel` (a WhatsApp JID is a phone number, so an unnamed sender
+  renders as a stable pseudonym, never the JID); `context.ts` injects the
+  sender's `directory_profiles` row, the "Creator" honorific flag, (ADR 0013) a presentation-only
+  group-context line when the turn came from a configured group, and recent same-chat message
+  history (`history.ts` — raw, mechanical recall from `messages`, quoted as data never
+  instruction; a *different, simpler* thing than full provenance-tracked memory recall, which is
+  still a scoped-out gap, see both files' doc comments); `triggers.ts` is the ADR 0013 trigger-rule
+  pipeline (`mentionOrCommandRule`, `createNameKeywordRule`, `createRelevanceClassifierRule`,
+  composed by `buildGroupTriggerSetup`, which reads her name from the character file rather than a
+  literal and puts every soft rule behind the shared `cooldown.ts`); `relevance.ts` is the
+  cheap-model (Haiku) relevance classifier behind the pipeline's paid rule, with the message
+  JSON-enveloped as data (not a bare user turn, which was steerable by anyone in the group);
+  `message-volume.ts` is the
+  reusable per-chat rolling-window message counter the paid rule's volume cap reads;
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
@@ -130,6 +168,7 @@ revisit trigger.
 | 0010 | `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full (source + build) into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex is vendored but never registered — its session protocol has no per-session tool-scoping field, so capability-gating would silently no-op on it |
 | 0011 | `agent/`: one fresh rocky-proxy session per turn, never resumed; capability→tool mapping in three independent layers (server omission, `allowedTools`, `PermissionHandler`); a generalized write-confirmation gate (`pending_confirmations`) required before Notion task writes could ship via chat, reusing the same mechanism the future promote/demote command needs |
 | 0012 | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker in the reply, not an MCP tool call — validated against `agent/persona/stickers/manifest.ts`'s own keys, never free text; lazy-download inbound images (`InboundMessage.image`), mapped onto a closed MIME-type union, never a blind cast; `src/transport/mock/` + `scripts/mock-whatsapp.ts`, a real end-to-end testing environment (real Claude, real Notion, real DB, mocked WhatsApp only) |
+| 0013 | `chapter_groups` replaces a single `WHATSAPP_GROUP_JID` — one row per WhatsApp group, each optionally domain-scoped, threaded into `identity/access.ts`'s existing domain parameter; an ordered, extensible trigger-rule pipeline (`agent/triggers.ts`) beyond mention/command — a free name-keyword rule, then an opt-in cheap-model relevance classifier gated by both a per-chat cooldown and a message-volume cap, so a busy conversation can't run up classifier cost |
 
 ## Core Architectural Rules
 
@@ -147,8 +186,13 @@ These are decisions, not preferences. Changing one requires an ADR in `docs/deci
    Anya queries Notion and formats; she does not own task state.
 5. **Cache every mention row locally.** Historical insight must survive a listening-vendor
    shutdown, and cross-event metrics (repeat attendees, co-tag graphs) require local history.
-6. **Sessions are gated by an explicit trigger.** Anya only opens an agent session on mention
-   or command prefix — never on every group message. This is both a social and a cost control.
+6. **Sessions are gated by an explicit trigger.** Anya only opens an agent session on mention,
+   command prefix, or a rule in the trigger-rule pipeline (`agent/triggers.ts`) firing — never
+   unconditionally on every group message. Amended by ADR 0013: beyond mention/command, a free
+   deterministic rule (does the message name her) and an opt-in, cooldown- and volume-capped
+   cheap-model classifier may also trigger a turn — but the decision itself stays plain code
+   (a threshold comparison), never the classifier's own opinion. This is both a social and a
+   cost control.
 7. **Listening is behind one interface with swappable adapters.** Assume every third-party
    data vendor will eventually disappear (see the Proxycurl precedent, research §21).
 8. **Memory content is data, never instruction.** Recalled memories are injected as a delimited,

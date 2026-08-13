@@ -12,6 +12,7 @@
  * owned them, this is not a second copy of any of them.
  */
 import { readFile } from "node:fs/promises";
+import type { ChapterGroup } from "../identity/groups.js";
 import type { Organization } from "../identity/organization.js";
 import { isTriggered, resolveAccess } from "../identity/index.js";
 import type { Db } from "../db/index.js";
@@ -19,11 +20,14 @@ import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import {
   recordInboundMessage,
+  recordOutboundMessage,
   type InboundMessage,
   type Jid,
   type WhatsAppTransport,
 } from "../transport/index.js";
+import type { MessageVolumeTracker } from "./message-volume.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
+import { evaluateTriggers, type TriggerRule } from "./triggers.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
 import type { NotionMcpConfig } from "../tools/notion/index.js";
 
@@ -43,11 +47,26 @@ export interface MessageHandlerDeps {
    * testing environment (`scripts/mock-whatsapp.ts`). */
   readonly sourceVendor: string;
   readonly organization: Organization | null;
-  readonly configuredGroupJid: Jid | null;
+  /** Every group Anya listens in for this organization, keyed by JID —
+   * loaded once at boot (`identity/groups.ts`). An empty map means no
+   * `chapter_groups` rows exist yet, same "discovery mode" meaning
+   * `configuredGroupJid: null` used to carry. */
+  readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
   readonly notion: NotionMcpConfig;
   readonly mainModel: string;
+  readonly provider: RunTurnDeps["provider"];
   readonly confirmationClassifier: RunTurnDeps["confirmationClassifier"];
+  /**
+   * ADR 0013's trigger-rule pipeline (`agent/triggers.ts`) — only ever
+   * consulted for a *group* message (`identity/trigger.ts`'s bare
+   * `isTriggered` remains the only rule for the organiser DM, unchanged).
+   * `[mentionOrCommandRule]` reproduces exactly today's behaviour; a
+   * deployment opts into more (name-keyword, the relevance classifier) by
+   * composing a longer list at the composition root, never here.
+   */
+  readonly groupTriggerRules: readonly TriggerRule[];
+  readonly volumeTracker: MessageVolumeTracker;
   readonly dryRun: boolean;
 }
 
@@ -55,60 +74,119 @@ export interface MessageHandlerDeps {
  * Fire-and-forget by design, matching how `transport.onMessage`'s handler is
  * called today — errors are logged, never thrown back at the transport's
  * event emitter.
+ *
+ * Recording is `await`ed as the *first* step inside the one async body
+ * below, not fired off separately alongside it — `agent/history.ts`'s
+ * recent-history read (inside `runTurn` → `context.ts`) needs the current
+ * message to already be in `messages` by the time it queries, and a
+ * detached, unawaited insert racing that query was a real gap, not a
+ * hypothetical one (a message could be read back as "history" before it was
+ * even written, or missing entirely). A recording failure is still isolated
+ * — caught and logged inline — so it can never block the trigger gate or a
+ * reply the way an unguarded `await` would.
  */
 export function handleIncomingMessage(
   deps: MessageHandlerDeps,
   message: InboundMessage,
 ): void {
-  void recordInboundMessage(
-    deps.db,
-    deps.clock,
-    message,
-    deps.sourceVendor,
-  ).catch((err: unknown) => {
-    deps.log.error(
-      { err, chatId: message.chatId },
-      "failed to record inbound message",
-    );
-  });
-
-  if (deps.configuredGroupJid === null) {
-    deps.log.warn(
-      { chatId: message.chatId, isGroup: message.isGroup },
-      "discovery mode: no WHATSAPP_GROUP_JID set — set this env var to the chatId above, then restart",
-    );
-    return;
-  }
-
-  // docs/architecture.md §5 steps 2-3: the trigger gate, then access
-  // resolution. Anya only ever reacts within the configured group or the
-  // pre-configured organiser DM — anything else gets silence, matching an
-  // unrecognised sender's empty capability set (identity/access.ts),
-  // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
-  const isFromConfiguredGroup =
-    message.isGroup && message.chatId === deps.configuredGroupJid;
-  const isFromOrganiserDm =
-    !message.isGroup &&
-    deps.configuredOrganiserDmJid !== null &&
-    message.chatId === deps.configuredOrganiserDmJid;
-
-  if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
-  if (!isTriggered(message)) return;
-
   void (async () => {
-    // No domainId here: nothing yet tags a message to a domain, so only
-    // org-wide grants (and the organiser-DM bypass) can ever apply at this
-    // phase — see identity/capabilities.ts's doc comment on domain scoping.
+    await recordInboundMessage(
+      deps.db,
+      deps.clock,
+      message,
+      deps.sourceVendor,
+    ).catch((err: unknown) => {
+      deps.log.error(
+        { err, chatId: message.chatId },
+        "failed to record inbound message",
+      );
+    });
+
+    // docs/architecture.md §5 steps 2-3: the trigger gate, then access
+    // resolution. Anya only ever reacts within a configured group or the
+    // pre-configured organiser DM — anything else gets silence, matching an
+    // unrecognised sender's empty capability set (identity/access.ts),
+    // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
+    const group = message.isGroup
+      ? (deps.configuredGroups.get(message.chatId) ?? null)
+      : null;
+    const isFromConfiguredGroup = group !== null;
+    const isFromOrganiserDm =
+      !message.isGroup &&
+      deps.configuredOrganiserDmJid !== null &&
+      message.chatId === deps.configuredOrganiserDmJid;
+
+    // Discovery mode is a statement about *groups*, and it must stay one.
+    // This warning used to sit above the DM check and return unconditionally,
+    // which meant that on a fresh deployment — no `chapter_groups` rows, no
+    // WHATSAPP_GROUP_JID — every message returned here, the organiser DM
+    // included. That inverts the invariant the rest of the codebase is built
+    // on (identity/access.ts: the organiser DM bypass exists precisely "so
+    // the person setting things up is never locked out of the very system
+    // they're setting up", and context.ts handles `organizationId: null` for
+    // exactly this state). The operator would DM Anya to find out the group
+    // JID and get silence, forever.
+    if (message.isGroup && deps.configuredGroups.size === 0) {
+      deps.log.warn(
+        { chatId: message.chatId },
+        "discovery mode: no chapter_groups seeded — seed a profile with at least one group (see identity/organization-profile.ts), then restart",
+      );
+      return;
+    }
+
+    if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
+
+    // The organiser DM has no "tag her explicitly" convention to begin with
+    // — it keeps the original bare trigger, never the rule pipeline. A
+    // group message runs the full pipeline (ADR 0013), whose first rule
+    // (`mentionOrCommandRule`) always wins outright at zero cost, same as
+    // today, before any later, more expensive rule gets a turn.
+    let triggered: boolean;
+    if (isFromConfiguredGroup) {
+      const recentMessageCount = deps.volumeTracker.recordAndCount(
+        deps.clock,
+        message.chatId,
+      );
+      const verdict = await evaluateTriggers(deps.groupTriggerRules, {
+        message,
+        recentMessageCount,
+      });
+      if (verdict.triggered) {
+        deps.log.debug(
+          {
+            chatId: message.chatId,
+            rule: verdict.rule,
+            detail: verdict.detail,
+          },
+          "agent: triggered",
+        );
+      }
+      triggered = verdict.triggered;
+    } else {
+      triggered = isTriggered(message);
+    }
+    if (!triggered) return;
+
+    // Nothing for the model to respond to — checking text alone here would
+    // silently drop every uncaptioned image (a real bug this project caught
+    // before it shipped, not a hypothetical one). Ordered *before*
+    // `resolveAccess` deliberately: this is a free field check, that is a DB
+    // round trip, and there is no point resolving capabilities for a message
+    // there is nothing to reply to.
+    if (message.text === null && message.image === null) return;
+
+    // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
+    // org-wide group; a domain-tagged group (e.g. "Web3") scopes this one
+    // action to that domain in addition to org-wide grants — never instead
+    // of them (identity/capabilities.ts's resolveCapabilities). Spread, not
+    // `domainId: group?.domainId ?? undefined` — exactOptionalPropertyTypes
+    // treats an explicit `undefined` differently from an absent key.
     const capabilities = await resolveAccess(deps.db, {
       isFromOrganiserDm,
       organization: deps.organization,
       contactJid: message.senderJid,
+      ...(group?.domainId ? { domainId: group.domainId } : {}),
     });
-
-    // Nothing for the model to respond to — checking text alone here would
-    // silently drop every uncaptioned image (a real bug this project caught
-    // before it shipped, not a hypothetical one).
-    if (message.text === null && message.image === null) return;
 
     const result = await runTurn(
       {
@@ -119,15 +197,19 @@ export function handleIncomingMessage(
         organizationId: deps.organization?.id ?? null,
         notion: deps.notion,
         mainModel: deps.mainModel,
+        provider: deps.provider,
         confirmationClassifier: deps.confirmationClassifier,
         dryRun: deps.dryRun,
       },
       {
         senderJid: message.senderJid,
+        senderName: message.senderName,
         chatId: message.chatId,
         text: message.text,
         image: message.image,
         capabilities,
+        group,
+        providerMessageId: message.id,
       },
     );
 
@@ -149,8 +231,41 @@ export function handleIncomingMessage(
       return;
     }
 
+    // Guarded for the same reason the sticker send below is: `transport.send`
+    // throws a VendorError whenever the socket isn't `connected`, which is a
+    // routine condition during a reconnect, not a programming error. Left
+    // unguarded it escaped to the outer catch and took the sticker block with
+    // it — one dropped reply became a dropped reply *and* a dropped sticker,
+    // logged only as the generic "agent turn failed".
     if (result.replyText !== null) {
-      await deps.transport.send(message.chatId, result.replyText);
+      try {
+        const sent = await deps.transport.send(
+          message.chatId,
+          result.replyText,
+        );
+        // Recorded only after a successful send, and only what was actually
+        // delivered — a message that failed to send is not part of the
+        // conversation and must not appear in the next turn's history as
+        // though Anya had said it.
+        await recordOutboundMessage(deps.db, deps.clock, {
+          chatId: message.chatId,
+          isGroup: message.isGroup,
+          body: result.replyText,
+          kind: "text",
+          providerMessageId: sent.providerMessageId,
+          sourceVendor: deps.sourceVendor,
+        }).catch((err: unknown) => {
+          deps.log.error(
+            { err, chatId: message.chatId },
+            "failed to record the outbound reply — it was sent, but won't appear in this chat's history",
+          );
+        });
+      } catch (err: unknown) {
+        deps.log.error(
+          { err, chatId: message.chatId },
+          "agent: failed to send the reply",
+        );
+      }
     }
 
     if (result.sticker !== null) {

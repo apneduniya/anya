@@ -129,7 +129,25 @@ export async function applyPlan(
           target: contacts.jid,
           // Deliberately narrow, same reasoning as transport/repository.ts:
           // never touch waAdmin or anything grant-related from here.
-          set: { pushName: sql`excluded.push_name`, lastSeenAt: now },
+          //
+          // `coalesce` for the same reason that file uses it, and it matters
+          // more here because this runs in bulk: `pushName` on `contacts` is a
+          // WhatsApp platform fact learned from actual messages, not something
+          // the sheet owns (the sheet's Name column owns
+          // `directory_profiles.displayName`, set below). A blank Name cell
+          // must not erase a push name we learned from the person's own
+          // messages — especially since `agent/history.ts` falls back to the
+          // JID, i.e. the phone number, when a name is missing.
+          //
+          // Note the contrast with the profile fields below, which *are*
+          // assigned straight from `excluded`: those the sheet does own, and
+          // clearing a cell there is a legitimate way to clear the value.
+          // Level-triggered convergence (AGENTS.md rule 10) is the point of
+          // this function, so `coalesce` would be wrong for them.
+          set: {
+            pushName: sql`coalesce(excluded.push_name, ${contacts.pushName})`,
+            lastSeenAt: now,
+          },
         });
     }
 

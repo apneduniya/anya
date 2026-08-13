@@ -32,6 +32,12 @@ const styleSchema = z
 
 export const personaSchema = z
   .object({
+    /** What she is called. The character file owns her identity, so anything
+     * that needs to recognise her by name reads it from here — notably
+     * `agent/triggers.ts`'s name-keyword rule, which used to hardcode the
+     * literal `"anya"` and would have silently stopped matching if this file
+     * ever named her something else. */
+    name: z.string().min(1),
     /** Operational contract — tool rules, output shape, the verbatim-data
      * rule. Kept separate from voice on purpose (persona.md). */
     system: z.string().min(1),

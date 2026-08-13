@@ -6,11 +6,16 @@
  * parse" idea, applied to a session instead of a vendor response).
  */
 import type { CapabilityKey } from "../identity/capabilities.js";
+import type { ChapterGroup } from "../identity/groups.js";
 import type { InboundImage, Jid } from "../transport/types.js";
 import type { StickerMood } from "./persona/stickers/manifest.js";
 
 export interface AgentTurnInput {
   readonly senderJid: Jid;
+  /** The vendor's push name for this sender (`InboundMessage.senderName`),
+   * `null` if the vendor gave none. Used by `context.ts` to label the live
+   * message when the sender has no directory profile to draw a name from. */
+  readonly senderName: string | null;
   readonly chatId: Jid;
   /** `null` for an image-only message with no caption — check `image`
    * before deciding there's nothing for Anya to respond to (an early
@@ -19,6 +24,14 @@ export interface AgentTurnInput {
   readonly text: string | null;
   readonly image: InboundImage | null;
   readonly capabilities: ReadonlySet<CapabilityKey>;
+  /** `null` for a DM (the organiser DM has no group to name) or when
+   * multi-group support isn't configured for this org yet — `context.ts`
+   * only injects a group-context line when this is non-null. */
+  readonly group: ChapterGroup | null;
+  /** The vendor's own message id (`InboundMessage.id`), `null` when the
+   * vendor gave none — `context.ts`'s recent-history block excludes the
+   * triggering message itself by this when available (`history.ts`). */
+  readonly providerMessageId: string | null;
 }
 
 export interface AgentTurnResult {

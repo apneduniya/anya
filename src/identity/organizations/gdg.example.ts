@@ -15,6 +15,11 @@ const profile: OrganizationProfile = {
   name: "GDG Example Chapter",
   timezone: "Asia/Kolkata",
 
+  // Optional — contact JIDs of whoever set Anya up for this chapter. She may
+  // address them as "Creator" in chat (agents/product/persona.md). Leave
+  // empty/omitted if nobody should get the honorific:
+  // creatorContacts: ["919800000000@s.whatsapp.net"],
+
   domains: [
     { slug: "web-dev", name: "Web Development", category: "tech" },
     { slug: "web3", name: "Web3", category: "tech" },
@@ -80,6 +85,36 @@ const profile: OrganizationProfile = {
       },
     },
   ],
+
+  // Optional — every WhatsApp group Anya listens in (ADR 0013). Left out
+  // here because the JIDs below are necessarily fake: get your real ones by
+  // starting Anya with `WHATSAPP_GROUP_JID` unset and reading the
+  // "discovery mode" log line each group logs on its first message.
+  //
+  // Unlike `domains` and `roleTiers` above, this list is the *complete*
+  // desired set: deleting an entry and re-running `pnpm seed:org` removes
+  // that group's row, so Anya actually stops answering there (after a
+  // restart). Omitting the key entirely, as this file does, manages no
+  // groups at all and leaves any existing rows untouched.
+  //
+  // groups: [
+  //   // Org-wide — no domainSlug. `audienceTiers` is tone context only
+  //   // (agent/context.ts), never an access check.
+  //   {
+  //     jid: "120363000000000001@g.us",
+  //     label: "Core Team",
+  //     audienceTiers: ["top_lead", "domain_lead", "core"],
+  //   },
+  //   // Domain-scoped — must match one of `domains[].slug` above, or the
+  //   // seed fails loudly rather than writing a group scoped to nothing.
+  //   {
+  //     jid: "120363000000000002@g.us",
+  //     label: "Web3 Team",
+  //     domainSlug: "web3",
+  //     audienceTiers: ["domain_lead", "core"],
+  //   },
+  //   { jid: "120363000000000003@g.us", label: "GDG Members" },
+  // ],
 };
 
 export default profile;

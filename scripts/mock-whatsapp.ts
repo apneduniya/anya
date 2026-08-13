@@ -12,11 +12,13 @@
  *
  * Needs a real `DATABASE_URL` and, for Notion-capable people, a real
  * `NOTION_TOKEN`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
- * verified empirically (2026-08-11): a turn succeeds off the `claude`
- * CLI's own already-authenticated session on the machine running this
- * script, exactly the headless-auth path `vendor/rocky-proxy/claude-cli/src/auth.ts`
- * documents, confirmed end to end for the first time in this project via
- * this script. Also set `ANYA_DRY_RUN=false` in `.env` — its default
+ * `agent/rocky/index.ts`'s `resolveDefaultProvider` checks for a usable
+ * `claude` CLI session first (verified empirically, 2026-08-11: a turn
+ * succeeds off the CLI's own already-authenticated session, the headless-auth
+ * path `vendor/rocky-proxy/claude-cli/src/auth.ts` documents) and only falls
+ * back to `ANTHROPIC_API_KEY` if the CLI isn't usable — this script fails
+ * fast at startup, not on the first message, if neither is available. Also
+ * set `ANYA_DRY_RUN=false` in `.env` — its default
  * (`true`) still runs a real turn but only logs the reply instead of
  * printing it. `WHATSAPP_*` env vars are irrelevant here (this script
  * never touches `zaileys`) but `config/index.ts`'s schema still validates
@@ -42,10 +44,14 @@ import {
   handleIncomingMessage,
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
-import { createRockyProxy } from "../src/agent/rocky/index.js";
+import {
+  createRockyProxy,
+  resolveDefaultProvider,
+} from "../src/agent/rocky/index.js";
+import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
-import { getOrganization } from "../src/identity/index.js";
+import { getChapterGroups, getOrganization } from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import {
@@ -55,6 +61,10 @@ import {
 } from "../src/transport/mock/fixtures.js";
 
 const SOURCE_VENDOR = "mock";
+
+/** Set once `connect()` has run, so the top-level failure handler can release
+ * the connection on a path that never reaches the REPL's own cleanup. */
+let releaseDb: (() => Promise<void>) | null = null;
 
 function printCast(
   people: ReturnType<typeof mockContacts>,
@@ -82,8 +92,28 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger({ level: config.logLevel, pretty: false });
 
-  const { db, close } = connect(config.databaseUrl);
+  // Before `connect()`, same as src/index.ts: this spawns two `claude`
+  // subprocesses and needs nothing from the database, so a failure here
+  // should not have to unwind an open connection.
   const sessionFactory = createRockyProxy();
+  const provider = await resolveDefaultProvider(
+    config.model.anthropicApiKey,
+    log,
+  );
+
+  const { db, close } = connect(config.databaseUrl);
+  // src/index.ts wraps its post-connect work in try/catch because a leaked
+  // `max: 1` connection there keeps a *production* instance alive holding the
+  // leadership lock. This script never takes that lock, so the stakes are
+  // only "the REPL hangs instead of exiting" — handled by publishing `close`
+  // to the two paths that can leave without reaching the `:quit` cleanup: an
+  // escaping throw, and Ctrl-C (which previously skipped cleanup entirely,
+  // since there was no signal handler at all).
+  releaseDb = close;
+  process.once("SIGINT", () => {
+    process.stdout.write("\nInterrupted.\n");
+    void close().finally(() => process.exit(130));
+  });
 
   process.stdout.write("Seeding mock environment (org, contacts, roles)...\n");
   await seedMockEnvironment(db);
@@ -101,6 +131,10 @@ async function main(): Promise<void> {
   const organiserDm = people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one mock person");
 
+  const configuredGroups = await getChapterGroups(db, organization.id, log);
+  const { rules: groupTriggerRules, volumeTracker } =
+    await buildGroupTriggerSetup(config, { clock: systemClock, log });
+
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
     clock: systemClock,
@@ -109,28 +143,28 @@ async function main(): Promise<void> {
     transport,
     sourceVendor: SOURCE_VENDOR,
     organization,
-    configuredGroupJid: group.jid,
+    configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
     notion: { token: config.notion.token },
     mainModel: config.model.main,
+    provider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
     },
+    groupTriggerRules,
+    volumeTracker,
     dryRun: config.safety.dryRun,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);
   });
 
-  if (!config.model.anthropicApiKey) {
-    process.stdout.write(
-      "\nNOTE: ANTHROPIC_API_KEY is not set in .env — turns will still work if the\n" +
-        "`claude` CLI itself already has an authenticated session on this machine\n" +
-        "(verified: this is a real, working fallback, not just a theoretical one),\n" +
-        "otherwise a turn will fail and log an error rather than crash this REPL.\n",
-    );
-  }
+  process.stdout.write(
+    `\nNOTE: main model provider resolved to "${provider}" — see the log line just above ` +
+      "for why (rocky/index.ts's resolveDefaultProvider: claude CLI if usable, else " +
+      "ANTHROPIC_API_KEY directly).\n",
+  );
   if (!config.notion.token) {
     process.stdout.write(
       "NOTE: NOTION_TOKEN is not set — Notion-capable people will have no Notion tools this session.\n",
@@ -145,6 +179,21 @@ async function main(): Promise<void> {
         "or not it was confirmed — see docs/decisions/0011-agent-runtime-and-notion-mcp.md §5.5.\n",
     );
   }
+  process.stdout.write(
+    `NOTE: trigger rules in this session — ${groupTriggerRules.length} rule(s): ` +
+      "mention/command (always), " +
+      `${
+        config.relevance.nameKeywordEnabled
+          ? "name-keyword (on), "
+          : "name-keyword (off), "
+      }` +
+      `relevance classifier (${
+        config.relevance.enabled
+          ? "on"
+          : "off — set ANYA_RELEVANCE_ENABLED=true to try it, needs a real ANTHROPIC_API_KEY"
+      }). ` +
+      "See ADR 0013.\n",
+  );
 
   printCast(people, group, organiserDm.pushName);
 
@@ -236,12 +285,16 @@ async function main(): Promise<void> {
 
   rl.close();
   await transport.stop();
+  releaseDb = null;
   await close();
   process.stdout.write("\nGoodbye.\n");
 }
 
-main().catch((error: unknown) => {
+main().catch(async (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`fatal: ${message}\n`);
   process.exitCode = 1;
+  // Without this the process would print the error and then sit there:
+  // postgres.js keeps its socket open, so `exitCode` never takes effect.
+  if (releaseDb) await releaseDb().catch(() => {});
 });

@@ -29,10 +29,48 @@ export interface RoleTierProfile {
   readonly capabilities: Partial<Record<CapabilityKey, boolean>>;
 }
 
+export interface GroupProfile {
+  readonly jid: string;
+  readonly label: string;
+  /** One of `domains[].slug` above, or omitted for an org-wide group (a
+   * leadership group spanning every domain, or the general members group). */
+  readonly domainSlug?: string;
+  /**
+   * Which tiers this group's members are *expected* to hold — presentation
+   * only (tone calibration in `agent/context.ts`), never an access check.
+   * e.g. `["top_lead", "domain_lead", "core"]` for a leadership group,
+   * `["member"]` for the general chapter-wide group. Omit if there's no
+   * particular audience to name.
+   */
+  readonly audienceTiers?: readonly string[];
+}
+
 export interface OrganizationProfile {
   readonly slug: string;
   readonly name: string;
   readonly timezone: string;
   readonly domains: readonly DomainProfile[];
   readonly roleTiers: readonly RoleTierProfile[];
+  /**
+   * Contact JIDs of the person/people who set Anya up for this organization —
+   * presentation-only (agents/product/persona.md's "Creator" concept). Omit
+   * or leave empty if nobody should get the honorific. Never a capability:
+   * it only ever changes how `agent/context.ts` describes the sender to the
+   * model, nothing about what they're permitted to do.
+   */
+  readonly creatorContacts?: readonly string[];
+  /**
+   * Every WhatsApp group Anya listens in for this organization — replaces a
+   * single `WHATSAPP_GROUP_JID` env var. A message from a group not listed
+   * here is not addressed to Anya at all, same as today's single-group gate.
+   *
+   * The **complete** desired set, unlike `domains`/`roleTiers` above: removing
+   * an entry and re-running `pnpm seed:org` deletes that `chapter_groups` row,
+   * so this list is always the honest answer to "where is Anya live". Omitting
+   * the key entirely means "don't manage groups here" and touches nothing;
+   * `groups: []` means "no groups" and removes them all. See
+   * `identity/seed-profile.ts` for why groups converge and the other two
+   * tables don't.
+   */
+  readonly groups?: readonly GroupProfile[];
 }

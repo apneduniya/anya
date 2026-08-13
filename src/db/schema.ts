@@ -162,6 +162,14 @@ export const contacts = pgTable("contacts", {
  * `timezone` is a declarative record matching the profile config, not the
  * runtime source of truth — `config.chapterTimezone` (env, read at boot) is,
  * so the process can start before any DB read.
+ *
+ * `creatorContacts` is presentation-only data, same discipline as
+ * `directory_profiles`: a list of contact JIDs Anya may address with the
+ * "Creator" honorific in her chat voice (persona.md's "Creator" concept,
+ * standing in for Papa/Mama — the person(s) who set her up for this
+ * organization). Injected into the per-turn context block by
+ * `agent/context.ts`, never a capability grant — addressing someone as
+ * "Creator" changes wording only, never what she's permitted to do.
  */
 export const organizations = pgTable(
   "organizations",
@@ -170,6 +178,10 @@ export const organizations = pgTable(
     slug: text("slug").notNull(),
     name: text("name").notNull(),
     timezone: text("timezone").notNull().default("Asia/Kolkata"),
+    creatorContacts: jsonb("creator_contacts")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     createdAt: now(),
   },
   (t) => [uniqueIndex("organizations_slug_key").on(t.slug)],
@@ -195,6 +207,52 @@ export const domains = pgTable(
     createdAt: now(),
   },
   (t) => [uniqueIndex("domains_org_slug_key").on(t.organizationId, t.slug)],
+);
+
+/**
+ * One row per WhatsApp group Anya is present in — replaces a single
+ * `WHATSAPP_GROUP_JID` env var with organization data (same reasoning as
+ * `domains`/`roleTiers`: a different chapter has a completely different
+ * group list, added by seeding a profile, never a code change).
+ *
+ * `domainId` null means org-wide (the main/leadership group, the general
+ * "GDG members" group); non-null scopes it to one domain (a "Web3" group).
+ * Threaded into `identity/access.ts`'s `resolveAccess` the same way a
+ * domain-scoped action already is — a message from a domain-tagged group
+ * resolves that domain's grants *in addition to* org-wide ones, never
+ * instead of them, matching `resolveCapabilities`'s existing rule that an
+ * org-wide grant (a top lead) is never narrowed by which group they're
+ * posting from.
+ *
+ * `audienceTiers` is presentation-only, same discipline as
+ * `organizations.creatorContacts`: which tiers a group's members are
+ * *expected* to hold (e.g. `["top_lead","domain_lead","core"]` for a
+ * leadership group), injected into context so Anya can calibrate tone —
+ * never an access check. WhatsApp group membership is the real access
+ * control; a person's actual capabilities always come from their own
+ * `role_grants`, regardless of what this column says.
+ */
+export const chapterGroups = pgTable(
+  "chapter_groups",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    jid: text("jid").notNull(),
+    label: text("label").notNull(),
+    domainId: uuid("domain_id").references(() => domains.id, {
+      onDelete: "set null",
+    }),
+    audienceTiers: jsonb("audience_tiers")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    createdAt: now(),
+  },
+  (t) => [
+    uniqueIndex("chapter_groups_org_jid_key").on(t.organizationId, t.jid),
+  ],
 );
 
 /**
@@ -601,6 +659,17 @@ export const pendingConfirmations = pgTable(
     contactJid: text("contact_jid")
       .notNull()
       .references(() => contacts.jid),
+    /**
+     * The chat the confirmation was raised in. A confirmation is only ever
+     * answerable *in the conversation where it was asked* — without this
+     * column, a row opened in the organiser DM could be approved by an
+     * unrelated message the same person sent in a group, since every lookup
+     * was keyed on `contactJid` alone. That mattered little while the only
+     * trigger was an explicit @mention; ADR 0013's name-keyword rule widened
+     * the set of messages that reach the classifier, making it reachable
+     * without anyone deliberately addressing Anya.
+     */
+    chatId: text("chat_id").notNull(),
     toolName: text("tool_name").notNull(),
     /** Human-readable summary the model was instructed to have already
      * stated in chat before this row was created — what the classifier
@@ -615,6 +684,7 @@ export const pendingConfirmations = pgTable(
   (t) => [
     index("pending_confirmations_contact_open_idx").on(
       t.contactJid,
+      t.chatId,
       t.resolvedAt,
     ),
   ],

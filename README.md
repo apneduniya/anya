@@ -16,14 +16,15 @@ underneath are never paraphrased.
 
 > **Status:** implementation in progress. The floor (`config/`, `lib/`, `db/`), `transport/`
 > (phase 2), `identity/` (phase 3 — trigger gate, organizations/domains/role-tiers, capability
-> resolution), `directory/` (ADR 0009 — Google Sheets people-identity sync), and `agent/` +
-> `tools/notion/` (ADR 0011 — stateless per-turn sessions, capability→tool mapping, a generalized
-> write-confirmation gate for the first live MCP integration) are built, along with sticker
-> sending, inbound images, and a mock WhatsApp environment for real end-to-end testing with no
-> phone (ADR 0012). Anya self-deploys one instance per organization; domains and role tiers are
-> fully custom per-org config, not fixed to GDG (ADR 0008). Every load-bearing decision is
-> recorded in [`docs/decisions/`](docs/decisions/) with its rejected alternatives and its revisit
-> trigger.
+> resolution, multi-group support — ADR 0013), `directory/` (ADR 0009 — Google Sheets
+> people-identity sync), and `agent/` + `tools/notion/` (ADR 0011 — stateless per-turn sessions,
+> capability→tool mapping, a generalized write-confirmation gate for the first live MCP
+> integration) are built, along with sticker sending, inbound images, and a mock WhatsApp
+> environment for real end-to-end testing with no phone (ADR 0012), and an extensible trigger-rule
+> pipeline for multi-group, beyond-@mention responding (ADR 0013). Anya self-deploys one instance
+> per organization; domains and role tiers are fully custom per-org config, not fixed to GDG
+> (ADR 0008). Every load-bearing decision is recorded in [`docs/decisions/`](docs/decisions/) with
+> its rejected alternatives and its revisit trigger.
 
 ## The shape of it
 
@@ -78,6 +79,7 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0010](docs/decisions/0010-vendoring-rocky-proxy.md) | `@rocky-proxy/*` vendored in full into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex vendored but never registered (no per-session tool-scoping field) |
 | [0011](docs/decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn rocky-proxy sessions; capability→tool mapping in three layers; a generalized write-confirmation gate required before Notion task writes could ship via chat |
 | [0012](docs/decisions/0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
+| [0013](docs/decisions/0013-multi-group-support-and-the-trigger-rule-pipeline.md) | `chapter_groups` replaces a single group JID, domain-scoped per group; an ordered, extensible trigger-rule pipeline (mention/command, free name-keyword, opt-in cheap-model relevance classifier) with cooldown + volume-based cost control |
 
 ## Repository layout
 
@@ -89,7 +91,7 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0012 + template
+│   └── decisions/             ADRs 0001–0013 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
