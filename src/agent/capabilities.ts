@@ -7,7 +7,6 @@
  * than only indirectly through a full session construction.
  */
 import type { McpServerConfig } from "@rocky-proxy/sdk";
-import type { CapabilityKey } from "../identity/capabilities.js";
 import {
   ARCHIVE_MCP_SERVER_NAME,
   ARCHIVE_TOOL_NAMES,
@@ -17,21 +16,27 @@ import {
   MEMORY_TOOL_NAMES,
 } from "../tools/memory/server.js";
 import {
-  buildNotionMcpServerConfig,
-  NOTION_MCP_SERVER_NAME,
-  type NotionMcpConfig,
-} from "../tools/notion/index.js";
+  connectionIdFromServerName,
+  pipedreamServerName,
+  PIPEDREAM_SERVER_PREFIX,
+} from "../tools/pipedream/index.js";
+import type { ConnectionScopeRow } from "../tools/pipedream/scope.js";
 import {
-  readToolNames,
-  writeToolNames,
-} from "../tools/notion/tool-classification.js";
+  isShareableConnectionScope,
+  resolveConnectionScope,
+} from "../tools/pipedream/scope.js";
+import {
+  classifyPipedreamTool,
+  type PipedreamToolAnnotations,
+} from "../tools/pipedream/tool-classification.js";
+import type { Asker, TurnScope } from "../scope/types.js";
+import { visibleTo } from "../scope/visible.js";
 
-/** Every MCP server name this codebase can construct a session with — the
- * fixed list `mcpServerNameOf`/`unqualifyMcpTool` check a qualified tool
- * name against. New servers register themselves here, not by teaching this
- * module their name some other way. */
+/** The MCP servers this codebase can construct a session with whose *name* is
+ * known at compile time — Pipedream servers are runtime data (one per
+ * connection) and are recognised by {@link PIPEDREAM_SERVER_PREFIX} instead,
+ * never added to this list. */
 const KNOWN_MCP_SERVER_NAMES = [
-  NOTION_MCP_SERVER_NAME,
   MEMORY_MCP_SERVER_NAME,
   ARCHIVE_MCP_SERVER_NAME,
 ] as const;
@@ -120,58 +125,137 @@ export function qualifyMcpTool(serverName: string, toolName: string): string {
   return `mcp__${serverName}__${toolName}`;
 }
 
+/** One connection's data, already loaded from the database by the caller
+ * (`turn.ts`, alongside `groupJids`/`roleTierIds` — the same fresh-per-turn
+ * reasoning applies: a revoked connection or a widened scope must take effect
+ * on the very next message). Kept as plain data so
+ * {@link resolvePipedreamSessionTools} stays pure and unit-testable without a
+ * database, matching this module's own header note. */
+export interface PipedreamConnectionData {
+  readonly connectionId: string;
+  readonly appSlug: string;
+  readonly connectorJid: Asker["jid"];
+  readonly scopes: readonly ConnectionScopeRow[];
+  readonly tools: readonly {
+    readonly toolName: string;
+    readonly annotations: PipedreamToolAnnotations | null;
+  }[];
+}
+
 /**
- * Layer 1 (server omission) + layer 2 (allowedTools restriction).
+ * Layer 1 (server omission) + layer 2 (`permittedTools`/`preApprovedTools`
+ * restriction), generalised from one hardcoded vendor (Notion) to however
+ * many Pipedream connections this organization currently has active.
  *
- * No Notion capability at all → the server is never included in
- * `mcpServers` — not "disallowed," absent. Either Notion capability granted
- * → the server is included, but `allowedTools` restricts to exactly the
- * classified tool names that capability covers: read-only names for
- * `ask_status` alone, read+write names when `notion_write` is also held.
- * `notion_write` alone (without `ask_status`) still gets read tools too —
- * write access without the ability to look anything up first would be a
- * strange, unusable grant, and nothing in the capability catalog's intent
- * suggests `notion_write` should exclude reading.
+ * One server is mounted **per connection**, not per app — a member's personal
+ * Gmail and the chapter's shared Gmail are two distinct connections of the
+ * same `appSlug` and must never collapse into one server name, or whichever
+ * connection happened to load last would silently win (plan 0003 §5, edge
+ * case 9). Each tool within each connection is independently checked against
+ * that connection's own resolved scope for this asker and this room — a
+ * connection with zero visible tools is omitted entirely (layer 1), exactly
+ * like the Notion server used to be omitted when no capability covered it.
+ *
+ * `buildServerConfig` is a callback rather than this function importing
+ * `tools/pipedream/index.ts`'s config builder directly, so the actual
+ * Pipedream client config, minted access token, and `NODE_ENV` resolution —
+ * all of them async or environment-reading concerns — stay in `turn.ts`
+ * alongside the rest of this turn's setup, and this function stays a pure
+ * function of its inputs, testable with a fake builder.
  */
-export function resolveSessionTools(
-  capabilities: ReadonlySet<CapabilityKey>,
-  notion: NotionMcpConfig,
+export function resolvePipedreamSessionTools(
+  connections: readonly PipedreamConnectionData[],
+  asker: Asker,
+  turn: TurnScope,
+  buildServerConfig: (target: {
+    readonly appSlug: string;
+    readonly externalUserId: string;
+  }) => McpServerConfig,
 ): SessionToolConfig {
-  const hasNotionAccess =
-    capabilities.has("ask_status") || capabilities.has("notion_write");
-  const empty = { mcpServers: {}, permittedTools: [], preApprovedTools: [] };
-  if (!hasNotionAccess) return empty;
+  const mcpServers: Record<string, McpServerConfig> = {};
+  const permittedTools: string[] = [];
+  const preApprovedTools: string[] = [];
 
-  const notionServer = buildNotionMcpServerConfig(notion);
-  if (!notionServer) return empty;
+  for (const connection of connections) {
+    const serverName = pipedreamServerName(connection.connectionId);
+    let visibleCount = 0;
 
-  const reads = readToolNames().map((name) =>
-    qualifyMcpTool(NOTION_MCP_SERVER_NAME, name),
-  );
-  const writes = capabilities.has("notion_write")
-    ? writeToolNames().map((name) =>
-        qualifyMcpTool(NOTION_MCP_SERVER_NAME, name),
-      )
-    : [];
+    for (const tool of connection.tools) {
+      const classification = classifyPipedreamTool(
+        connection.appSlug,
+        tool.toolName,
+        tool.annotations,
+      );
+      const resolvedScope = resolveConnectionScope(
+        connection.scopes,
+        tool.toolName,
+        classification,
+        connection.connectorJid,
+      );
+      // Defence in depth: scope-setting is meant to refuse `internal`
+      // already (`tools/pipedream/scope.ts`'s `isShareableConnectionScope`),
+      // but re-checking here costs nothing and means a bug in that refusal
+      // cannot turn into a mounted tool.
+      if (!isShareableConnectionScope(resolvedScope)) continue;
+      if (!visibleTo(asker, turn, resolvedScope)) continue;
 
-  return {
-    mcpServers: { [NOTION_MCP_SERVER_NAME]: notionServer },
-    // Writes are permitted but never pre-approved — see `preApprovedTools`.
-    permittedTools: [...reads, ...writes],
-    preApprovedTools: reads,
-  };
+      const qualified = qualifyMcpTool(serverName, tool.toolName);
+      permittedTools.push(qualified);
+      if (classification === "read") preApprovedTools.push(qualified);
+      visibleCount += 1;
+    }
+
+    if (visibleCount === 0) continue;
+    mcpServers[serverName] = buildServerConfig({
+      appSlug: connection.appSlug,
+      externalUserId: externalUserIdFor(connection.connectionId),
+    });
+  }
+
+  return { mcpServers, permittedTools, preApprovedTools };
+}
+
+/** Deterministic from the connection's own id — see
+ * `db/schema.ts`'s `pipedreamConnections` header note on why this is a
+ * derived value rather than a stored column, and why it must never be a
+ * `contacts.jid`: this crosses to a third party (Pipedream), and a JID is a
+ * phone number. */
+function externalUserIdFor(connectionId: string): string {
+  return `anya_${connectionId}`;
 }
 
 /** Which known server a qualified tool name belongs to, or `null` if it
- * doesn't match any of `KNOWN_MCP_SERVER_NAMES` — `permissions.ts` uses
- * this to pick the right classifier (Notion's vendor-verified one, or
- * `tools/memory/tool-classification.ts`'s self-authored one) instead of
- * assuming every tool is Notion's. */
+ * doesn't match any of `KNOWN_MCP_SERVER_NAMES` and isn't a Pipedream server
+ * either — `permissions.ts` uses this to pick the right classifier. Pipedream
+ * servers are recognised by prefix, since their names are per-connection
+ * runtime data rather than a fixed compile-time list. */
 export function mcpServerNameOf(qualifiedName: string): string | null {
   for (const serverName of KNOWN_MCP_SERVER_NAMES) {
     if (qualifiedName.startsWith(`mcp__${serverName}__`)) return serverName;
   }
+  const withoutPrefix = qualifiedName.startsWith("mcp__")
+    ? qualifiedName.slice("mcp__".length)
+    : null;
+  if (withoutPrefix?.startsWith(PIPEDREAM_SERVER_PREFIX)) {
+    // The server name itself may contain `__` (a connection id is a uuid,
+    // hex + hyphens, so it never does today, but this does not rely on
+    // that): find the *last* `__` separating the server name from the tool
+    // name, matching how `qualifyMcpTool` constructs it.
+    const separator = withoutPrefix.lastIndexOf("__");
+    if (separator > 0) return withoutPrefix.slice(0, separator);
+  }
   return null;
+}
+
+/** The Pipedream connection id embedded in a qualified tool name's server
+ * portion, or `null` if the tool did not come from a Pipedream server —
+ * `permissions.ts` needs this to look up which app (and therefore which
+ * cached classification) a Pipedream tool call belongs to, since a
+ * connection's server name carries no app slug directly. */
+export function pipedreamConnectionIdOf(qualifiedName: string): string | null {
+  const serverName = mcpServerNameOf(qualifiedName);
+  if (serverName === null) return null;
+  return connectionIdFromServerName(serverName);
 }
 
 /** The bare tool name a `PermissionRequest.toolName` arrives as, stripped of

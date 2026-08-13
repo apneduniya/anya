@@ -12,7 +12,11 @@
  * which a `PermissionRequest` has no access to.
  */
 import type { PermissionDecision, PermissionRequest } from "@rocky-proxy/sdk";
-import { mcpServerNameOf, unqualifyMcpTool } from "./capabilities.js";
+import {
+  mcpServerNameOf,
+  pipedreamConnectionIdOf,
+  unqualifyMcpTool,
+} from "./capabilities.js";
 import {
   createPendingConfirmation,
   loadApprovedConfirmation,
@@ -23,10 +27,13 @@ import { ARCHIVE_MCP_SERVER_NAME } from "../tools/archive/server.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
-import { classifyTool } from "../tools/notion/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
+import { pipedreamConnections } from "../db/schema.js";
+import { eq } from "drizzle-orm";
+import { loadCachedTool } from "../tools/pipedream/repository.js";
+import { classifyPipedreamTool } from "../tools/pipedream/tool-classification.js";
 import type { Jid } from "../transport/types.js";
 
 export interface PermissionHandlerDeps {
@@ -185,7 +192,11 @@ async function decide(
         ? classifyMemoryTool(bareToolName)
         : serverName === ARCHIVE_MCP_SERVER_NAME
           ? classifyArchiveTool(bareToolName)
-          : classifyTool(bareToolName);
+          : await classifyPipedreamRequest(
+              deps.db,
+              request.toolName,
+              bareToolName,
+            );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through
@@ -253,4 +264,38 @@ async function decide(
         `The action, as a quoted description: "${quoted(description)}"`,
     };
   }
+}
+
+/**
+ * Classifies a tool that came from a Pipedream server — the "unrecognised
+ * server" branch above, generalised from Notion's single hardcoded fallback
+ * to a per-connection lookup, since which app (and therefore which cached
+ * classification) applies depends on *which connection* the tool's server
+ * name encodes.
+ *
+ * Fails closed to `"write"` at every step, matching ADR 0011 §4's posture for
+ * an unreviewed tool: a connection the database no longer has a row for
+ * (revoked, or a stale `permittedTools` entry from before a revoke), or a
+ * tool with no cached annotation, both resolve to the safe default rather
+ * than throwing — a thrown error here is already caught by
+ * `buildPermissionHandler`'s outer try/catch and denies the call, so this
+ * "soft" fallback exists only to avoid an unnecessary confirmation prompt
+ * when the answer is knowable, not to avoid the deny path.
+ */
+async function classifyPipedreamRequest(
+  db: Db,
+  qualifiedName: string,
+  bareToolName: string,
+): Promise<"read" | "write"> {
+  const connectionId = pipedreamConnectionIdOf(qualifiedName);
+  if (connectionId === null) return "write";
+
+  const [connection] = await db
+    .select({ appSlug: pipedreamConnections.appSlug })
+    .from(pipedreamConnections)
+    .where(eq(pipedreamConnections.id, connectionId));
+  if (!connection) return "write";
+
+  const cached = await loadCachedTool(db, connection.appSlug, bareToolName);
+  return classifyPipedreamTool(connection.appSlug, bareToolName, cached);
 }

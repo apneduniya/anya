@@ -16,7 +16,7 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
 > (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync,
 > multi-group `chapter_groups` — ADR 0013), `directory/` (ADR 0009 — Google Sheets
-> people-identity sync), `agent/` + `tools/notion/` (ADR 0011 — stateless per-turn sessions,
+> people-identity sync), `agent/` + `tools/pipedream/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
 > images + `transport/mock/` (ADR 0012), and an extensible trigger-rule pipeline
 > (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
@@ -128,12 +128,28 @@ Application layout — **built** vs *planned*:
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
-- **`src/tools/notion/`** - `buildNotionMcpServerConfig` (stdio, `npx @notionhq/notion-mcp-server`,
-  `NOTION_TOKEN` env — no OAuth needed); `tool-classification.ts` is reviewed, tested data — real
-  tool names verified by actually connecting and listing them
-  (`scripts/inspect-mcp-tools.ts`), never guessed from documentation (two independent research
-  passes on this exact package both produced wrong tool names). An unreviewed tool name defaults
-  to `"write"`, never `"read"` (ADR 0011 §4).
+- **`src/tools/pipedream/`** (plan 0003, replaces the per-app `tools/notion/` server) - one hosted
+  MCP endpoint for every third-party app, never a server per vendor: `index.ts` builds the
+  `McpServerConfig` (streamable HTTP, `x-pd-app-slug`/`x-pd-external-user-id`/`x-pd-project-id`/
+  `x-pd-environment` headers — `externalUserId` is derived from a connection's own uuid, **never**
+  a `contacts.jid`, since that header crosses to a third party and a JID is a phone number);
+  `client.ts` mints Pipedream's own OAuth client-credentials token and lists one app's real actions
+  (`docs/research/platform-research.md` §28.5 — unverified against a live account, no Pipedream
+  account exists yet; every shape is sourced from Pipedream's own docs, never guessed); `sync.ts`
+  refreshes `pipedream_tool_cache` from that live listing; `tool-classification.ts` classifies a
+  tool through a hand-reviewed override table first, then a cached MCP annotation
+  (`readOnlyHint`/`destructiveHint` — a pre-fill, never the authority: measured 12 of 24 Notion
+  tools carrying no annotation at all, including two genuine reads), then `"write"` unconditionally
+  (ADR 0011 §4's same fail-safe, generalised from one hardcoded map to a per-app cache since a
+  broker's tool set is genuinely dynamic); `scope.ts` resolves one connection's visibility —
+  per-tool override, then per-classification default, then the connection's own owner alone —
+  reusing `scope/types.ts`'s `ResourceScope` rather than a second vocabulary, and enforces the same
+  group-attenuation rule `scope/grants.ts`'s rule 3 does (widening to a group you are not in is
+  refused); `repository.ts` is the `pipedream_connections` / `pipedream_connection_scopes` /
+  `pipedream_tool_cache` DB surface. `agent/capabilities.ts`'s `resolvePipedreamSessionTools`
+  mounts **one server per connection**, never per app — two connections of the same app (a
+  member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
+  name, or whichever loaded last would silently win.
 - **`src/transport/mock/`** - `createMockTransport` (ADR 0012) — a `WhatsAppTransport` adapter
   driven by a human via `scripts/mock-whatsapp.ts`'s terminal REPL, not by test code (`fake/`'s
   role). `fixtures.ts` seeds a self-contained mock organization (`slug: "anya-mock"`) with six

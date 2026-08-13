@@ -14,15 +14,15 @@ import { connect, type DbHandle } from "../db/index.js";
 import {
   contacts,
   domains,
+  groupParticipants,
   messages,
   organizations,
-  roleGrants,
-  roleTiers,
 } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { createFakeTransport } from "../transport/fake/index.js";
 import { toJid } from "../transport/jid.js";
 import type { InboundMessage } from "../transport/types.js";
+import { qualifyMcpTool } from "./capabilities.js";
 import { createFakeRockySession } from "./fake/index.js";
 import {
   handleIncomingMessage,
@@ -30,6 +30,12 @@ import {
 } from "./handle-message.js";
 import { createMessageVolumeTracker } from "./message-volume.js";
 import { mentionOrCommandRule } from "./triggers.js";
+import { pipedreamServerName } from "../tools/pipedream/index.js";
+import {
+  createConnection,
+  replaceToolCache,
+  setConnectionScope,
+} from "../tools/pipedream/repository.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -68,7 +74,12 @@ function baseDeps(
     },
     configuredGroups: new Map([[groupJid, testGroup]]),
     configuredOrganiserDmJid: null,
-    notion: { token: "" },
+    pipedream: null,
+    nodeEnv: "test",
+    mintPipedreamToken: () =>
+      Promise.reject(
+        new Error("mintPipedreamToken should not be called: pipedream is null"),
+      ),
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
     confirmationClassifier: {
@@ -511,19 +522,24 @@ describe("handleIncomingMessage", () => {
   });
 
   describe("multi-group domain threading", () => {
-    it("honours a domain-scoped grant from a group tagged with that domain, and denies it from an org-wide group", async () => {
-      // Several sequential inserts plus two full handleIncomingMessage
-      // cycles against a real DB — the default 5000ms proved too tight
-      // against a network-hop DB (Neon), same reasoning as flush()'s delay.
+    it("honours a Pipedream connection scoped to one domain-tagged group, and denies it from an org-wide group", async () => {
+      // Rewritten 2026-08-13 (plan 0003): this used to prove a domain-scoped
+      // `notion_write` role_grant threading into `resolveSessionTools`'
+      // Notion server. Notion is gone; third-party tool visibility is now
+      // governed entirely by a Pipedream connection's own scope row, never by
+      // a `CapabilityKey` — `identity/capabilities.live.test.ts` already
+      // covers domain-scoped role_grant resolution on its own, independent of
+      // any MCP server, so that half of the original intent has coverage
+      // elsewhere. What still needs proving end to end is that a connection
+      // scoped to `group:<X>` is visible from a message in X and denied from
+      // an org-wide group — the same "multi-group domain threading" shape,
+      // on the mechanism that actually governs it now.
       const web3Jid = toJid("919876500061@s.whatsapp.net");
       await handle.db
         .insert(contacts)
         .values({ jid: web3Jid })
         .onConflictDoNothing({ target: contacts.jid });
 
-      // Idempotent for the same reason the organization insert above is: a
-      // run that dies partway leaves this row behind, and a bare insert then
-      // fails every subsequent run on the unique (organization_id, slug).
       const [web3Domain] = await handle.db
         .insert(domains)
         .values({ organizationId, slug: "web3", name: "Web3" })
@@ -534,41 +550,63 @@ describe("handleIncomingMessage", () => {
         .returning();
       if (!web3Domain) throw new Error("expected an inserted domain");
 
-      const [domainLeadTier] = await handle.db
-        .insert(roleTiers)
-        .values({
-          organizationId,
-          slug: "domain_lead",
-          name: "Domain Lead",
-          capabilities: { notion_write: true },
-        })
-        .returning();
-      if (!domainLeadTier) throw new Error("expected an inserted role tier");
-
-      await handle.db.insert(roleGrants).values({
-        organizationId,
-        contactJid: web3Jid,
-        domainId: web3Domain.id,
-        roleTierId: domainLeadTier.id,
-        source: "manual",
-      });
-
       const web3Group = {
         jid: toJid("120363111111111111@g.us"),
         label: "Web3",
         domainId: web3Domain.id,
-        audienceTiers: ["domain_lead"],
+        audienceTiers: [],
       };
-      const permissionRequest = [
-        {
-          id: "req-1" as const,
-          kind: "tool" as const,
-          toolName: "mcp__notion__API-retrieve-a-page",
-          input: {},
-        },
-      ];
 
-      // From the Web3 group: the domain-scoped grant applies — allowed.
+      // Entitlement half of `visibleTo`: web3Jid must currently be a member of
+      // web3Group, matching `identity/sync.ts`'s `loadGroupMemberships` read.
+      await handle.db
+        .insert(groupParticipants)
+        .values({ groupJid: web3Group.jid, contactJid: web3Jid })
+        .onConflictDoNothing({
+          target: [groupParticipants.groupJid, groupParticipants.contactJid],
+        });
+
+      const connection = await createConnection(handle.db, {
+        organizationId,
+        appSlug: "test_app",
+        connectorJid: web3Jid,
+      });
+      await setConnectionScope(handle.db, {
+        connectionId: connection.id,
+        target: { kind: "classification", classification: "read" },
+        scope: `group:${web3Group.jid}`,
+        setByJid: web3Jid,
+        reason: "live test",
+      });
+      await replaceToolCache(handle.db, () => new Date(), "test_app", [
+        {
+          toolName: "list_items",
+          description: null,
+          readOnlyHint: true,
+          destructiveHint: null,
+          idempotentHint: null,
+        },
+      ]);
+
+      const toolName = qualifyMcpTool(
+        pipedreamServerName(connection.id),
+        "list_items",
+      );
+      const permissionRequest = [
+        { id: "req-1" as const, kind: "tool" as const, toolName, input: {} },
+      ];
+      const pipedreamDeps: Partial<MessageHandlerDeps> = {
+        pipedream: {
+          clientId: "fake",
+          clientSecret: "fake",
+          projectId: "fake",
+          environment: "development",
+        },
+        mintPipedreamToken: () => Promise.resolve("fake-token-for-test"),
+      };
+
+      // From the Web3 group: the connection's group-scoped visibility
+      // applies — allowed.
       {
         const transport = createFakeTransport();
         await transport.start();
@@ -579,11 +617,7 @@ describe("handleIncomingMessage", () => {
         handleIncomingMessage(
           baseDeps(transport, factory, {
             configuredGroups: new Map([[web3Group.jid, web3Group]]),
-            // A non-empty token so resolveSessionTools actually includes the
-            // Notion server — baseDeps' default `{ token: "" }` means "no
-            // Notion server at all" (tools/notion/index.ts), which would
-            // make every scenario deny regardless of capabilities.
-            notion: { token: "fake-token-for-test" },
+            ...pipedreamDeps,
           }),
           groupMessage({ chatId: web3Group.jid, senderJid: web3Jid }),
         );
@@ -593,8 +627,8 @@ describe("handleIncomingMessage", () => {
         );
       }
 
-      // From the plain (org-wide) test group: the Web3-scoped grant does
-      // not apply — denied, same as having no grant at all.
+      // From the plain (org-wide) test group: the connection's scope does not
+      // cover this room — denied, same as having no connection at all.
       {
         const transport = createFakeTransport();
         await transport.start();
@@ -603,9 +637,7 @@ describe("handleIncomingMessage", () => {
           permissionRequest,
         );
         handleIncomingMessage(
-          baseDeps(transport, factory, {
-            notion: { token: "fake-token-for-test" },
-          }),
+          baseDeps(transport, factory, pipedreamDeps),
           groupMessage({ senderJid: web3Jid }),
         );
         await flushQuiet();

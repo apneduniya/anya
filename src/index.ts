@@ -7,6 +7,7 @@
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
+import { mintAccessToken } from "./tools/pipedream/client.js";
 import {
   createRockyProxy,
   resolveDefaultProvider,
@@ -144,13 +145,12 @@ async function start({
     log.warn("ANYA_DRY_RUN is on — nothing will be sent");
   if (config.safety.shadowMode)
     log.warn("ANYA_SHADOW_MODE is on — proactive output goes to DM");
-  // `scripts/mock-whatsapp.ts` has warned about this since it was written;
-  // production did not, so a deploy with no token silently had no Notion
-  // capability at all and nothing said why (tools/notion/index.ts returns
-  // `undefined`, and capabilities.ts then resolves to no tools).
-  if (!config.notion.token)
+  // Same absent-means-disabled posture Notion used to have: an unconfigured
+  // deployment logs once, at boot, rather than every turn silently reaching
+  // for a broker that was never set up.
+  if (!config.pipedream.clientId)
     log.warn(
-      "NOTION_TOKEN is not set — Anya will have no Notion tools; anyone asking her to read or write the task board will be told the tool isn't available",
+      "PIPEDREAM_CLIENT_ID is not set — Anya will have no third-party app tools at all (Notion, Calendar, and everything else now route through Pipedream, plan 0003)",
     );
 
   // Same absent-means-disabled posture as Notion above — an unconfigured
@@ -273,7 +273,16 @@ async function start({
     organization,
     configuredGroups,
     configuredOrganiserDmJid,
-    notion: { token: config.notion.token },
+    pipedream: config.pipedream.clientId
+      ? {
+          clientId: config.pipedream.clientId,
+          clientSecret: config.pipedream.clientSecret,
+          projectId: config.pipedream.projectId,
+          environment: config.pipedream.environment,
+        }
+      : null,
+    nodeEnv: config.nodeEnv,
+    mintPipedreamToken: mintAccessToken,
     embedder,
     mainModel: config.model.main,
     provider,

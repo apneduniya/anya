@@ -120,6 +120,13 @@
       "when": 1786574082753,
       "tag": "0016_sparkling_sentinel",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1786637136068,
+      "tag": "0017_shiny_wraith",
+      "breakpoints": true
     }
   ]
 }

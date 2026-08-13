@@ -28,7 +28,7 @@ export interface R2Config {
 }
 
 /** `false` when any field is blank — same "absent means disabled" posture
- * as `tools/notion/index.ts`'s token check, so a deployment without R2
+ * as `tools/pipedream/index.ts`'s client-id check, so a deployment without R2
  * configured doesn't fail boot, it just doesn't get attachment storage. */
 export function isR2Configured(config: R2Config): boolean {
   return (

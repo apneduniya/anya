@@ -49,6 +49,7 @@ import {
   resolveDefaultProvider,
 } from "../src/agent/rocky/index.js";
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
+import { mintAccessToken } from "../src/tools/pipedream/client.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
@@ -196,7 +197,16 @@ async function main(): Promise<void> {
     organization,
     configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
-    notion: { token: config.notion.token },
+    pipedream: config.pipedream.clientId
+      ? {
+          clientId: config.pipedream.clientId,
+          clientSecret: config.pipedream.clientSecret,
+          projectId: config.pipedream.projectId,
+          environment: config.pipedream.environment,
+        }
+      : null,
+    nodeEnv: config.nodeEnv,
+    mintPipedreamToken: mintAccessToken,
     embedder,
     mainModel: config.model.main,
     provider,
@@ -223,9 +233,9 @@ async function main(): Promise<void> {
       "for why (rocky/index.ts's resolveDefaultProvider: claude CLI if usable, else " +
       "ANTHROPIC_API_KEY directly).\n",
   );
-  if (!config.notion.token) {
+  if (!config.pipedream.clientId) {
     process.stdout.write(
-      "NOTE: NOTION_TOKEN is not set — Notion-capable people will have no Notion tools this session.\n",
+      "NOTE: PIPEDREAM_CLIENT_ID is not set — nobody will have any third-party app tools this session (Notion, Calendar, and everything else now route through Pipedream, plan 0003).\n",
     );
   }
   if (config.safety.dryRun) {

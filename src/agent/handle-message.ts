@@ -40,7 +40,7 @@ import { loadOpenConfirmation } from "./confirmation.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
 import type { Embedder } from "../embeddings/index.js";
-import type { NotionMcpConfig } from "../tools/notion/index.js";
+import type { PipedreamConfig } from "../tools/pipedream/index.js";
 
 export interface MessageHandlerDeps {
   readonly db: Db;
@@ -69,7 +69,9 @@ export interface MessageHandlerDeps {
    * `configuredGroupJid: null` used to carry. */
   readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
-  readonly notion: NotionMcpConfig;
+  readonly pipedream: PipedreamConfig | null;
+  readonly nodeEnv: string;
+  readonly mintPipedreamToken: RunTurnDeps["mintPipedreamToken"];
   /** ADR 0014 — see `RunTurnDeps.embedder`. Passed straight through. */
   readonly embedder: Embedder | null;
   readonly mainModel: string;
@@ -391,7 +393,9 @@ export function handleIncomingMessage(
         log: deps.log,
         sessionFactory: deps.sessionFactory,
         organizationId: deps.organization?.id ?? null,
-        notion: deps.notion,
+        pipedream: deps.pipedream,
+        nodeEnv: deps.nodeEnv,
+        mintPipedreamToken: deps.mintPipedreamToken,
         embedder: deps.embedder,
         mainModel: deps.mainModel,
         provider: deps.provider,

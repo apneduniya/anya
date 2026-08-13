@@ -38,7 +38,13 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     log,
     sessionFactory,
     organizationId,
-    notion: { token: "" }, // no Notion capability exercised in these scenarios
+    pipedream: null, // no third-party app tools exercised in these scenarios
+    nodeEnv: "test",
+    mintPipedreamToken: () => {
+      throw new Error(
+        "mintPipedreamToken should never be called: pipedream is null",
+      );
+    },
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
     confirmationClassifier: {

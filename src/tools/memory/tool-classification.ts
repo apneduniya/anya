@@ -1,5 +1,5 @@
 /**
- * Unlike `tools/notion/tool-classification.ts` (real tool names verified by
+ * Unlike `tools/pipedream/tool-classification.ts` (real tool names verified by
  * connecting to a package this codebase doesn't control), these two names
  * are entirely self-authored (`server.ts`) — there is no vendor surface to
  * misread, so this is a plain, reviewed mapping rather than provenance-

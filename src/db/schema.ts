@@ -1022,3 +1022,162 @@ export const scopeGrants = pgTable(
     ),
   ],
 );
+
+// ── Pipedream connections ───────────────────────────────────────────────────
+
+/**
+ * A connected third-party account, reachable through Pipedream's hosted MCP
+ * endpoint (plan 0003 — this table replaces the `NOTION_TOKEN`-style single
+ * env-var connection, generalised to any app and to more than one connection of
+ * the same app at once).
+ *
+ * `connectorJid` is always a real person — a bot cannot click an OAuth consent
+ * screen — so it doubles as the connection's default scope owner (§`pipedream_
+ * connection_scopes` below) even when the connection is conceptually "for the
+ * group": the operator's own worked example is an org-lead-connected mailbox
+ * that others may only *read* from, never send through, which is exactly the
+ * per-classification scope split that table expresses. There is deliberately no
+ * `ownerKind` column distinguishing "personal" from "shared" — that would be
+ * state that must stay in sync with what the scope rows actually grant, and a
+ * flag that can silently disagree with the enforcement is worse than no flag at
+ * all (the same trap `agents/architecture/memory.md`'s corrected doc comments
+ * were written to stop recurring). Whether a connection reads as personal or
+ * shared is entirely a property of what scope was configured for it.
+ */
+export const pipedreamConnections = pgTable(
+  "pipedream_connections",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Pipedream's own app identifier, e.g. `"notion"`, `"gmail"`,
+     * `"google_calendar"` — the `x-pd-app-slug` header value
+     * (platform-research.md §28.5). Free text: Pipedream's own catalogue, not a
+     * closed set this codebase enumerates. */
+    appSlug: text("app_slug").notNull(),
+    /** Who ran the OAuth flow. Always a real contact — see the header note on
+     * why this is not the same thing as "who this connection is for". */
+    connectorJid: text("connector_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    /** What is sent as `x-pd-external-user-id`. **Never a JID** — that header
+     * crosses to a third party, and a JID is a phone number
+     * (platform-research.md §28.5, point 2). Derived from this row's own `id`,
+     * not stored redundantly; kept as a generated-at-read-time value rather
+     * than a column so there is only one source of truth for it. */
+    connectedAt: ts("connected_at").notNull().defaultNow(),
+    /** Non-null once revoked. Same tombstone posture as `scope_grants` —
+     * revocation stops future use, never rewrites history. */
+    revokedAt: ts("revoked_at"),
+    createdAt: now(),
+  },
+  (t) => [
+    index("pipedream_connections_org_app_idx").on(
+      t.organizationId,
+      t.appSlug,
+      t.revokedAt,
+    ),
+    index("pipedream_connections_connector_idx").on(t.connectorJid),
+  ],
+);
+
+/**
+ * Per-connection visibility, resolved in this order (plan 0003 §3):
+ * a row naming an exact `toolName` first, else a row naming the tool's
+ * `classification` bucket, else the connection's owner alone.
+ *
+ * Reuses `ResourceScope`'s own serialized form (`scope/types.ts`'s
+ * `serializeScope`/`parseScope`) rather than inventing a second scope
+ * vocabulary — a connection's visibility is the same two-axis question memories
+ * and messages already answer, so it is stored and enforced the same way,
+ * through `scope/visible.ts`'s existing predicate.
+ */
+export const pipedreamConnectionScopes = pgTable(
+  "pipedream_connection_scopes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => pipedreamConnections.id, { onDelete: "cascade" }),
+    /** Non-null for a classification-level default; null for a tool override. */
+    classification: text("classification"),
+    /** Non-null for a tool-specific override; null for a classification
+     * default. The *bare* tool name, matching what
+     * `tools/pipedream/tool-classification.ts` classifies. */
+    toolName: text("tool_name"),
+    /** `scope/types.ts`'s `SerializedScope` — e.g. `private:<jid>`,
+     * `group:<jid>`, `organisers`. Never `internal`: that scope has no human
+     * audience at all and a connection exists precisely to be used by someone. */
+    scope: text("scope").notNull(),
+    /** Who set this row and why — the same audit reasoning `scope_grants.reason`
+     * already carries, since a connection's scope is a share in the same sense a
+     * memory's is. */
+    setByJid: text("set_by_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    reason: text("reason"),
+    createdAt: now(),
+  },
+  (t) => [
+    index("pipedream_connection_scopes_connection_idx").on(t.connectionId),
+    uniqueIndex("pipedream_connection_scopes_classification_key")
+      .on(t.connectionId, t.classification)
+      .where(sql`${t.toolName} IS NULL`),
+    uniqueIndex("pipedream_connection_scopes_tool_key")
+      .on(t.connectionId, t.toolName)
+      .where(sql`${t.classification} IS NULL`),
+    /** Exactly one of `classification`/`toolName` set — same discriminator
+     * shape as `scope_grants_subject_exactly_one`, and enforced for the same
+     * reason: a row satisfying neither would silently match nothing, and a row
+     * satisfying both would make resolution order ambiguous. */
+    check(
+      "pipedream_connection_scopes_exactly_one",
+      sql`(
+        (${t.classification} IS NOT NULL AND ${t.toolName} IS NULL)
+        OR (${t.classification} IS NULL AND ${t.toolName} IS NOT NULL)
+      )`,
+    ),
+    check(
+      "pipedream_connection_scopes_classification_valid",
+      sql`${t.classification} IS NULL OR ${t.classification} IN ('read', 'write', 'immediate')`,
+    ),
+  ],
+);
+
+/**
+ * Cache of one app's live `tools/list` — name plus whatever MCP annotations
+ * Pipedream returned — refreshed by connecting and listing, never guessed
+ * (ADR 0011 §4). Existing solely so `permissions.ts`'s classify call can stay a
+ * cheap, synchronous-shaped lookup instead of a live network call on every
+ * permission check; the DB row *is* the "verified by connecting" evidence, with
+ * `refreshedAt` recording when that was last true.
+ *
+ * Deliberately separate from a hand-reviewed override table
+ * (`tools/pipedream/tool-classification.ts`'s `PIPEDREAM_TOOL_OVERRIDES`):
+ * this table is unreviewed vendor data and can disagree with itself between
+ * refreshes; the override table is human-reviewed and always wins. See
+ * `platform-research.md` §28.3 on why an annotation is a pre-fill, never the
+ * authority — measured at 12/24 Notion tools carrying no annotation at all,
+ * including two genuine reads.
+ */
+export const pipedreamToolCache = pgTable(
+  "pipedream_tool_cache",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appSlug: text("app_slug").notNull(),
+    toolName: text("tool_name").notNull(),
+    description: text("description"),
+    /** Nullable per the MCP spec itself — `readOnlyHint`/`destructiveHint`/
+     * `idempotentHint` are all optional hints, not guarantees
+     * (modelcontextprotocol.io/specification/2025-06-18/server/tools). */
+    readOnlyHint: boolean("read_only_hint"),
+    destructiveHint: boolean("destructive_hint"),
+    idempotentHint: boolean("idempotent_hint"),
+    refreshedAt: ts("refreshed_at").notNull().defaultNow(),
+    createdAt: now(),
+  },
+  (t) => [
+    uniqueIndex("pipedream_tool_cache_app_tool_key").on(t.appSlug, t.toolName),
+  ],
+);

@@ -181,6 +181,20 @@ const schema = z.object({
   }),
 
   /**
+   * Pipedream Connect (plan 0003) — the single MCP broker replacing per-app
+   * servers. Same absent-means-disabled posture as `notion` above: an empty
+   * `clientId` means the feature simply does not activate rather than this
+   * failing boot, which matters because a chapter may run for a while with
+   * zero third-party integrations connected.
+   */
+  pipedream: z.object({
+    clientId: z.string().default(""),
+    clientSecret: z.string().default(""),
+    projectId: z.string().default(""),
+    environment: z.enum(["development", "production"]).default("development"),
+  }),
+
+  /**
    * Attachment storage (Cloudflare R2, S3-compatible). Optional, same
    * absent-means-disabled posture as `notion` above — `attachments/r2.ts`
    * treats an empty `accountId`/`accessKeyId`/etc. as "not configured" and
@@ -300,6 +314,12 @@ function read(env: NodeJS.ProcessEnv) {
       token: env.NOTION_TOKEN,
       tasksDbId: env.NOTION_TASKS_DB_ID,
       eventOpsDbId: env.NOTION_EVENT_OPS_DB_ID,
+    },
+    pipedream: {
+      clientId: env.PIPEDREAM_CLIENT_ID,
+      clientSecret: env.PIPEDREAM_CLIENT_SECRET,
+      projectId: env.PIPEDREAM_PROJECT_ID,
+      environment: env.PIPEDREAM_ENVIRONMENT,
     },
     attachments: {
       r2AccountId: env.R2_ACCOUNT_ID,

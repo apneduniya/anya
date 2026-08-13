@@ -11,10 +11,11 @@
 import type { MessageInput, ProviderId, RockyEvent } from "@rocky-proxy/sdk";
 import {
   qualifyMcpTool,
-  resolveSessionTools,
+  resolvePipedreamSessionTools,
   ARCHIVE_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
   DENIED_BUILTIN_TOOLS,
+  type PipedreamConnectionData,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
 import {
@@ -53,7 +54,15 @@ import {
   startMemoryToolServer,
   type MemoryToolServerHandle,
 } from "../tools/memory/server.js";
-import type { NotionMcpConfig } from "../tools/notion/index.js";
+import {
+  buildPipedreamMcpServerConfig,
+  type PipedreamConfig,
+} from "../tools/pipedream/index.js";
+import {
+  loadActiveConnections,
+  loadCachedTools,
+  loadConnectionScopes,
+} from "../tools/pipedream/repository.js";
 import type { WhatsAppTransport } from "../transport/types.js";
 
 export interface RunTurnDeps {
@@ -64,7 +73,22 @@ export interface RunTurnDeps {
   /** `null` before `pnpm seed:org` has run — see `context.ts`'s doc comment
    * on why the organiser-DM bypass must still work in that state. */
   readonly organizationId: string | null;
-  readonly notion: NotionMcpConfig;
+  /** `null` when Pipedream is not configured for this deployment — same
+   * absent-means-disabled posture as `notion`/R2 used to have, and
+   * `resolvePipedreamSessionTools` degrades to an empty tool set rather than
+   * this being a special case callers need to know about. */
+  readonly pipedream: PipedreamConfig | null;
+  /** `config.nodeEnv` — threaded through rather than read from `process.env`
+   * here (AGENTS.md: `config/` is the only reader of it), and required so
+   * `buildPipedreamMcpServerConfig`'s environment check cannot be skipped by
+   * a caller forgetting to pass one. */
+  readonly nodeEnv: string;
+  /** Injected rather than imported directly — same reasoning as
+   * `sessionFactory`: a real network call to Pipedream's own token endpoint
+   * has no place running inside a test that only wants to prove the scope
+   * and permission logic. `index.ts` wires `client.ts`'s real
+   * `mintAccessToken`; tests substitute a fake token generator. */
+  readonly mintPipedreamToken: (config: PipedreamConfig) => Promise<string>;
   readonly mainModel: string;
   /** Resolved once at boot (`rocky/index.ts`'s `resolveDefaultProvider`) —
    * `claude-cli` if this device has a usable session, else `claude` if
@@ -207,10 +231,77 @@ export async function runTurn(
           input.senderJid,
         );
 
-  const { mcpServers, permittedTools, preApprovedTools } = resolveSessionTools(
-    input.capabilities,
-    deps.notion,
-  );
+  // Loaded fresh per turn, same reasoning as `groupJids`/`roleTierIds` above:
+  // a revoked connection or a newly widened scope must take effect on the very
+  // next message, not whenever some other cache expires.
+  //
+  // Wrapped the same way the memory/archive servers below are: Pipedream being
+  // unreachable must degrade this turn to no third-party tools, never fail the
+  // whole turn (plan 0003 §5, edge case 13 — "every integration dies at once"
+  // is the accepted cost of the broker, but it must not also take down memory
+  // recall and the reply itself).
+  let pipedreamConnectionData: readonly PipedreamConnectionData[] = [];
+  let mintedPipedreamToken: string | null = null;
+  if (deps.pipedream !== null && deps.organizationId !== null) {
+    try {
+      const activeConnections = await loadActiveConnections(
+        deps.db,
+        deps.organizationId,
+      );
+      if (activeConnections.length > 0) {
+        mintedPipedreamToken = await deps.mintPipedreamToken(deps.pipedream);
+        pipedreamConnectionData = await Promise.all(
+          activeConnections.map(async (connection) => ({
+            connectionId: connection.id,
+            appSlug: connection.appSlug,
+            connectorJid: connection.connectorJid,
+            scopes: await loadConnectionScopes(deps.db, connection.id),
+            tools: (await loadCachedTools(deps.db, connection.appSlug)).map(
+              (t) => ({ toolName: t.toolName, annotations: t.annotations }),
+            ),
+          })),
+        );
+      }
+    } catch (err: unknown) {
+      deps.log.error(
+        { err },
+        "agent: failed to load Pipedream connections for this turn — continuing with none",
+      );
+      pipedreamConnectionData = [];
+      mintedPipedreamToken = null;
+    }
+  }
+
+  const pipedreamConfig = deps.pipedream;
+  const pipedreamToken = mintedPipedreamToken;
+  const { mcpServers, permittedTools, preApprovedTools } =
+    resolvePipedreamSessionTools(
+      pipedreamToken === null ? [] : pipedreamConnectionData,
+      {
+        jid: input.senderJid,
+        isOrganiser: input.capabilities.has("event_admin"),
+        groupJids,
+        roleTierIds,
+      },
+      turnScope,
+      (target) => {
+        // `pipedreamConfig`/`pipedreamToken` are non-null whenever this
+        // callback is actually invoked — `resolvePipedreamSessionTools` only
+        // calls it for a connection that had at least one visible tool, which
+        // cannot happen when `pipedreamConnectionData` was left empty above.
+        if (pipedreamConfig === null || pipedreamToken === null) {
+          throw new Error(
+            "resolvePipedreamSessionTools: server builder invoked with no Pipedream config or token",
+          );
+        }
+        return buildPipedreamMcpServerConfig(
+          pipedreamConfig,
+          pipedreamToken,
+          target,
+          deps.nodeEnv,
+        );
+      },
+    );
 
   // Started fresh for this turn, closed over `input.senderJid` specifically
   // — see `tools/memory/server.ts`'s doc comment on why this can never be a
