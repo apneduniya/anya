@@ -105,6 +105,14 @@ export {
  * it must not be what makes the system safe. The boundary stays
  * `permissions.ts`'s deny for any name absent from `permittedTools`, which covers
  * a tool that does not exist yet precisely because it enumerates nothing.
+ *
+ * **Refreshed 2026-08-14** against a real, currently-installed `claude` CLI's
+ * own system-prompt tool list, after `"Task"` was found stale — Claude Code
+ * renamed that tool to `"Agent"` at some point, which had silently made the
+ * old entry inert. Kept `"Task"` alongside `"Agent"` (a name that no longer
+ * exists is a harmless no-op here) and added every other built-in and
+ * deferred tool observed on that install. Same staleness risk applies to this
+ * list too — it is a point-in-time transcription, not a generated one.
  */
 export const DENIED_BUILTIN_TOOLS = [
   "Bash",
@@ -112,12 +120,43 @@ export const DENIED_BUILTIN_TOOLS = [
   "Read",
   "Write",
   "Edit",
+  "NotebookEdit",
   "Glob",
   "Grep",
   "WebFetch",
   "WebSearch",
   "Task",
+  "Agent",
   "AskUserQuestion",
+  "ListAgents",
+  "SendMessage",
+  "ReportFindings",
+  "ScheduleWakeup",
+  "ToolSearch",
+  "Workflow",
+  "Artifact",
+  "ShareOnboardingGuide",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "DesignSync",
+  "EndConversation",
+  "EnterPlanMode",
+  "ExitPlanMode",
+  "EnterWorktree",
+  "ExitWorktree",
+  "ListMcpResourcesTool",
+  "Monitor",
+  "PushNotification",
+  "ReadMcpResourceDirTool",
+  "ReadMcpResourceTool",
+  "RemoteTrigger",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskOutput",
+  "TaskStop",
+  "TaskUpdate",
 ] as const;
 
 /** The Agent SDK / Claude CLI convention for an MCP-server tool name in
