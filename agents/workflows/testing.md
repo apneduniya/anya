@@ -48,8 +48,13 @@ guard (chat-only flavor never reaching `post`/`report`), the telepathy safety ru
 same specification-by-assertion idea the original design called for, same mechanical/deterministic
 posture, just without a second test framework alongside `vitest`.
 
-This is the mechanical enforcement of rule 2 in `AGENTS.md` — persona never touches data. Without
-it that rule is a sentence; with it, it is enforced. Cheap, deterministic, no grader model. Blocks.
+These checks mechanically enforce the structural persona properties listed above. Rule 2 in
+`AGENTS.md` — persona never touches data — remains a prompt-level contract (`style.all`'s "copy
+dates, owners, IDs, numbers verbatim") rather than an assertion in this suite: no test here feeds a
+known value through and checks the generated reply still contains it unchanged. Closing that gap
+would need a real model call, since `fake/`'s test double never actually generates text — the same
+limitation this codebase already lives with elsewhere. Cheap, deterministic, no grader model.
+Blocks what it does check.
 
 ## Persona: voice-quality review — a human pass, not `llm-rubric`
 
@@ -60,9 +65,10 @@ names (reminder, nudge, conflict de-escalation, celebration, jargon confusion, t
 capability refusal, "Creator" address, a "~nya" flourish, a setback delivered lightly, group
 banter, genuine distress, welcome, mission framing) — structurally checked by
 `verification-corpus.test.ts` (no Markdown, no em dash, a length ceiling, the telepathy disclaimer
-present, "Creator" scoped to its one example), then **read through by a human** via
-`pnpm mock:whatsapp` against the `anya-mock` fixtures, scored against persona.md's own Anya-likeness
-checklist.
+present, "Creator" scoped to its one example). For the human voice-quality pass: `mock:whatsapp` is
+a free-text REPL and does not load or drive the corpus itself — a human manually retypes each
+corpus scenario into it against the `anya-mock` fixtures, then scores the resulting reply against
+persona.md's own Anya-likeness checklist.
 
 The reasoning for not automating the voice-quality half is the same the original `llm-rubric` plan
 gave for staying small: rubric grading has variance, and `fake/` (the test double used everywhere

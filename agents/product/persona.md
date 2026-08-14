@@ -139,8 +139,9 @@ actually built:
   confusion, telepathy joke, capability refusal, "Creator" address, a "~nya" flourish, a setback
   delivered lightly, group banter, genuine distress, welcome, mission framing) — structurally
   checked (`verification-corpus.test.ts`: no Markdown, no em dash, a length ceiling, the telepathy
-  disclaimer present, "Creator" scoped to its one example) and read through by a human via
-  `pnpm mock:whatsapp` against the `anya-mock` fixtures, scored against the Anya-likeness
+  disclaimer present, "Creator" scoped to its one example). `pnpm mock:whatsapp` is a free-text
+  REPL and does not load or drive this corpus itself — a human manually retypes each scenario into
+  it against the `anya-mock` fixtures, then scores the resulting reply against the Anya-likeness
   checklist below. Voice-quality judgment stays a human pass — `fake/` has no real model behind
   it, so nothing here can automate "does this actually sound like Anya."
 
