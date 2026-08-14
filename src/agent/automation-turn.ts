@@ -239,6 +239,18 @@ export async function runAutomationTurn(
       dryRun: false,
     });
 
+    // See `turn.ts`'s own `sessionEnv` doc comment for the full incident —
+    // two stacked leaks, both needed fixing together: generic environment
+    // inheritance into a spawned `claude-cli` subprocess, and (separately,
+    // now patched — `vendor/rocky-proxy/README.md`'s patch-tracking list)
+    // `ClaudeCliProvider.createSession` itself re-injecting the key on top
+    // of whatever `env` a caller set. This override is the half only a
+    // caller can do.
+    const sessionEnv = {
+      ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+      ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
+    };
+
     const session = await deps.sessionFactory.createSession(
       deps.provider,
       {
@@ -253,9 +265,7 @@ export async function runAutomationTurn(
           },
         },
         permissionMode: "default",
-        ...(deps.claudeConfigDir
-          ? { env: { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } }
-          : {}),
+        ...(Object.keys(sessionEnv).length > 0 ? { env: sessionEnv } : {}),
       },
       { onPermission },
     );

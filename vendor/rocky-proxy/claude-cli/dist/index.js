@@ -918,9 +918,7 @@ var ClaudeCliProvider = class {
     }
   }
   async createSession(options, handlers = {}) {
-    const apiKey = this.auth.getApiKey();
-    const merged = apiKey ? { ...options, env: { ...options.env, ANTHROPIC_API_KEY: apiKey } } : options;
-    return new ClaudeCliSession(merged, handlers.onPermission ?? denyAll2);
+    return new ClaudeCliSession(options, handlers.onPermission ?? denyAll2);
   }
 };
 

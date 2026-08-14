@@ -1033,14 +1033,36 @@ export async function runTurn(
   // Merged rather than two separate `env` writers: `SessionOptions.env` is
   // one object, and `exactOptionalPropertyTypes` means it must be omitted
   // entirely (not `undefined`) when there's nothing to set at all.
+  //
+  // Two independent leaks stacked here (found and fixed together,
+  // 2026-08-15 — a real incident, not a hypothetical): (1) a spawned
+  // `claude-cli` subprocess inherits this process's full environment by
+  // default (`vendor/rocky-proxy/core/src/profile.ts`'s `withClaudeProfile`'s
+  // `{...process.env, ...extra}` merge), including a real
+  // `ANTHROPIC_API_KEY` if `.env` has one; AND (2) upstream
+  // `ClaudeCliProvider.createSession` used to *also* unconditionally
+  // re-inject `process.env.ANTHROPIC_API_KEY` into `options.env` on top of
+  // whatever this call site set, clobbering any override before it ever
+  // reached the subprocess. Fixing only (2) (the vendor patch — see
+  // `vendor/rocky-proxy/README.md`'s patch-tracking list) left (1) fully
+  // intact and the incident fully reproducible; the override below alone,
+  // tried before (2) was found, did nothing because (2) silently overwrote
+  // it. Both together, verified live: a real session with a real
+  // (empty-balance) `ANTHROPIC_API_KEY` present in `.env` reported
+  // `account.apiKeySource: "none"` and completed successfully on the
+  // subscription. Empty string, not `undefined` — `SessionOptions.env` is
+  // typed `Record<string, string>`, and empty string was separately
+  // verified (a raw `claude -p` call) to be treated identically to "unset"
+  // by Claude Code's own key check, so no unsafe cast is needed for a
+  // `undefined` this codebase doesn't actually require. Conditional on the
+  // provider because `"claude"` (the *other* registered provider) is the
+  // direct API-key path and legitimately needs this key.
   const sessionEnv = {
     ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+    ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     ...(execSandbox?.env ?? {}),
   };
 
-  // Built once, reused verbatim for a fallback retry — the options
-  // describing *what the model should be able to do* don't change based on
-  // which provider ends up running the turn.
   const sessionOptions = {
     model: deps.mainModel,
     systemPrompt,

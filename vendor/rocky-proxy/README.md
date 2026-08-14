@@ -65,3 +65,23 @@ preserve. Check this list against the diff before committing a re-vendor.
   configured sandbox (bubblewrap/Seatbelt/Docker/gVisor tiers, `sandbox.credentials: mask`) is
   configured through — added because `tools/exec/`'s shell primitive needs it; upstream `rocky`
   had no reason to wire it since it has no equivalent primitive.
+
+- **`claude-cli/src/provider.ts` — `createSession` no longer injects `ANTHROPIC_API_KEY`
+  (2026-08-15, real incident).** Upstream unconditionally injected
+  `this.auth.getApiKey()` (`process.env.ANTHROPIC_API_KEY`, captured once at provider
+  *construction*) into every session's `env` whenever an API key was present anywhere in the
+  host process's environment — silently switching this provider's billing from the subscription
+  to metered API usage regardless of what a caller's own `SessionOptions.env` said, and
+  regardless of the fact that this provider's entire reason to exist (vs. the separate
+  `ClaudeProvider`/`"claude"`) is using the subscription instead. Real incident: Anya's
+  `claude-cli` sessions kept failing with "credit balance too low" — an API-billing message —
+  on a provider explicitly chosen because it uses the subscription, because `ANTHROPIC_API_KEY`
+  happened to also be configured (for an unrelated, since-removed mid-turn fallback feature) and
+  that account's API credit balance was empty. Verified live, twice: the injection reproduced
+  reliably with a real (empty-balance) key present even after a per-call `env` override attempt
+  (which does nothing — the injection happens *after* any such override, inside this method), and
+  a real conversational turn succeeded on the subscription alone once this patch was applied, key
+  still present in `.env`. **Applied to both `src/provider.ts` and the pre-built
+  `dist/index.js`** (no sibling `rocky` repo was available to re-run the real build) — re-apply
+  to both on every re-vendor, and prefer running a real build over hand-patching `dist/` again if
+  the sibling repo is available next time.
