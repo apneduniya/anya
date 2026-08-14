@@ -7,10 +7,12 @@
 import { randomUUID } from "node:crypto";
 import { VendorError } from "../../lib/errors.js";
 import type {
+  AttachmentKind,
   ConnectionState,
   GroupParticipant,
   InboundMessage,
   Jid,
+  SendAttachmentOptions,
   SendOptions,
   SendResult,
   TransportCapabilities,
@@ -29,6 +31,14 @@ export interface SentSticker {
   readonly options: { readonly animated?: boolean } | undefined;
 }
 
+export interface SentAttachment {
+  readonly chatId: Jid;
+  readonly kind: AttachmentKind;
+  readonly body: Buffer;
+  readonly mimeType: string;
+  readonly options: SendAttachmentOptions | undefined;
+}
+
 export interface FakeTransport extends WhatsAppTransport {
   /** Delivers a message to every current `onMessage` subscriber. */
   emitMessage(message: InboundMessage): void;
@@ -41,6 +51,19 @@ export interface FakeTransport extends WhatsAppTransport {
   ): void;
   readonly sentMessages: readonly SentMessage[];
   readonly sentStickers: readonly SentSticker[];
+  readonly sentAttachments: readonly SentAttachment[];
+  /** Every `deleteMessage` call, so a test can assert Anya retracted the right
+   * message rather than merely that she said something apologetic. */
+  readonly deletedMessages: readonly DeletedMessage[];
+  /** Makes the next `deleteMessage` resolve `false`, standing in for WhatsApp
+   * refusing an unsend past its window — the branch where Anya has to say she
+   * could not take it back. */
+  failNextDelete(): void;
+}
+
+export interface DeletedMessage {
+  readonly chatId: Jid;
+  readonly providerMessageId: string;
 }
 
 const DEFAULT_CAPABILITIES: TransportCapabilities = {
@@ -50,6 +73,8 @@ const DEFAULT_CAPABILITIES: TransportCapabilities = {
   fetchHistory: true,
   groupAdminFlags: true,
   stickers: true,
+  attachments: true,
+  deleteForEveryone: true,
 };
 
 /**
@@ -69,6 +94,9 @@ export function createFakeTransport(
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const sent: SentMessage[] = [];
   const sentStickers: SentSticker[] = [];
+  const sentAttachments: SentAttachment[] = [];
+  const deletedMessages: DeletedMessage[] = [];
+  let nextDeleteFails = false;
   const groupParticipants = new Map<Jid, readonly GroupParticipant[]>();
   let state: ConnectionState = { status: "disconnected" };
 
@@ -116,6 +144,15 @@ export function createFakeTransport(
       return { providerMessageId: randomUUID() };
     },
 
+    async deleteMessage(chatId: Jid, providerMessageId: string) {
+      if (nextDeleteFails) {
+        nextDeleteFails = false;
+        return false;
+      }
+      deletedMessages.push({ chatId, providerMessageId });
+      return true;
+    },
+
     async sendSticker(
       chatId: Jid,
       source: Buffer,
@@ -130,6 +167,25 @@ export function createFakeTransport(
         });
       }
       sentStickers.push({ chatId, source, options });
+      return { providerMessageId: randomUUID() };
+    },
+
+    async sendAttachment(
+      chatId: Jid,
+      kind: AttachmentKind,
+      body: Buffer,
+      mimeType: string,
+      options?: SendAttachmentOptions,
+    ): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw new VendorError({
+          vendor: "fake",
+          failure: "unavailable",
+          message: `cannot send while transport is ${state.status}`,
+          context: { chatId, status: state.status },
+        });
+      }
+      sentAttachments.push({ chatId, kind, body, mimeType, options });
       return { providerMessageId: randomUUID() };
     },
 
@@ -155,6 +211,18 @@ export function createFakeTransport(
 
     get sentStickers() {
       return sentStickers;
+    },
+
+    get sentAttachments() {
+      return sentAttachments;
+    },
+
+    get deletedMessages() {
+      return deletedMessages;
+    },
+
+    failNextDelete() {
+      nextDeleteFails = true;
     },
   };
 }

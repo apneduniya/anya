@@ -83,15 +83,50 @@ answerable.
 
 The chapter group contains real people who did not sign up to be profiled. Non-negotiable:
 
-- **`/whatdoyouknow`** — Anya lists everything she holds about the asker, with sources. If a person
-  cannot inspect their own record, the record should not exist.
-- **`/forget <id>`** — tombstones a memory (`valid_to = now`, reason recorded). Tombstone rather
-  than hard-delete so an audit still shows something was removed and by whom.
-- **No inferred sensitive attributes.** Store what people said, not conclusions drawn about them.
-  `kind` is a closed enum for exactly this reason — there is no `personality` or `sentiment_about`
-  kind.
+- **`whatdoyouknow`** — a model-callable tool (`tools/memory/server.ts`), not a slash command; asked
+  for in plain conversation, and Anya lists everything she holds about the asker, with sources. If a
+  person cannot inspect their own record, the record should not exist.
+- **`forget <id>`** — same server, same natural-language invocation; tombstones a memory
+  (`valid_to = now`, reason recorded). Tombstone rather than hard-delete so an audit still shows
+  something was removed and by whom.
+- **No inferred sensitive attributes, with one narrow, deliberate exception (below).** Store what
+  people said, not conclusions drawn about them. `kind` stays a closed enum for exactly this
+  reason.
 - **Reports aggregate; they do not profile.** "12 attendees posted" is fine. A named per-person
   engagement ranking of community members is not.
+
+## The `rapport` exception — decided 2026-08-11
+
+The org explicitly chose to allow one inferred-attribute kind, scoped narrowly rather than opened
+generally:
+
+- **`kind: "rapport"`** — "how this person communicates, how to approach them." This is the one
+  exception to "no personality or sentiment_about kind" above; every other kind stays fact-only.
+- **A `rapport` row can be written about *anyone***, any tier, same as every other kind — being a
+  base `member` doesn't exempt someone from being the *subject* of a rapport note.
+- **Querying a rapport row *about someone else*** requires the asker to hold the `ask_rapport_memory`
+  capability — granted to `top_lead` / `domain_lead` / `core` in the example org profile
+  (`gdg.example.ts`), withheld from `member`. This is an asker-side restriction, resolved through
+  `identity/capabilities.ts`'s existing per-org capability map (ADR 0008) — never a hardcoded tier
+  name, since tier names are fully custom per organization.
+- **Self-inspection stays absolute regardless of the above.** `whatdoyouknow` shows a person every
+  `rapport` row where *they* are the subject, with no capability check — the asker-tier gate only
+  ever applies to asking about *other* people. This follows directly from this document's own
+  non-negotiable two sections up ("if a person cannot inspect their own record, the record should
+  not exist") — a base member is not exempted from seeing their own record just because they're
+  exempted from seeing someone else's.
+
+## Who counts as "the organiser role," concretely
+
+The scope table above says `organisers` is visible to "the subject + anyone with the organiser
+role" — but role tiers are fully custom per organization (ADR 0008), so there is no tier literally
+named `"organiser"` to check against. The implementation resolves this through capability, not tier
+name: an asker counts as holding the organiser role for recall purposes **if they hold the
+`event_admin` capability, org-wide** (the existing capability closest to "senior organiser
+judgment" — changing an event's dates, cancelling it, overriding a proactive rule). A tier that
+should count as "organiser" for memory purposes must be granted `event_admin`; a tier that
+shouldn't, mustn't be. This is a design call made during implementation, not a separate decision
+requiring its own sign-off — flagged here so it's written down rather than left implicit in code.
 
 ## Injection safety — the sharp edge
 
@@ -138,6 +173,12 @@ Extraction is a good Batch API candidate — it is not latency-sensitive, and Ba
 
 ## Deliberately deferred
 
-Vector embeddings, a knowledge graph, and cross-event entity resolution. All three are reasonable at
-scale and premature here. The schema above does not block any of them: `content` can be embedded
-later, and rows can be linked into a graph later, without a migration that loses provenance.
+A knowledge graph and cross-event entity resolution. Both are reasonable at scale and premature
+here. The schema above does not block either: rows can be linked into a graph later without a
+migration that loses provenance.
+
+**Vector embeddings are no longer deferred** — built 2026-08-12, ADR 0014 (accepted): `content` is
+embedded via `src/embeddings/` (OpenAI `text-embedding-3-small`, 512 dimensions, a `fake` adapter
+for tests) into `memories.embedding`, and recall reranks similarity-only matches against it.
+`OPENAI_API_KEY` unset degrades this to the pre-embedding full-text-plus-trigram behaviour rather
+than failing — embeddings are additive, never required.

@@ -12,13 +12,22 @@
  * owned them, this is not a second copy of any of them.
  */
 import { readFile } from "node:fs/promises";
+import { recordAttachment } from "../attachments/repository.js";
+import type { AttachmentStore } from "../attachments/types.js";
 import type { ChapterGroup } from "../identity/groups.js";
 import type { Organization } from "../identity/organization.js";
-import { isTriggered, resolveAccess } from "../identity/index.js";
+import {
+  isTriggered,
+  loadGroupMemberships,
+  resolveAccess,
+} from "../identity/index.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import {
+  countMessagesSince,
+  loadLastOutboundRun,
+  markRetracted,
   recordInboundMessage,
   recordOutboundMessage,
   type InboundMessage,
@@ -27,9 +36,11 @@ import {
 } from "../transport/index.js";
 import type { MessageVolumeTracker } from "./message-volume.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
+import { loadOpenConfirmation } from "./confirmation.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
-import type { NotionMcpConfig } from "../tools/notion/index.js";
+import type { Embedder } from "../embeddings/index.js";
+import type { PipedreamConfig } from "../tools/pipedream/index.js";
 
 export interface MessageHandlerDeps {
   readonly db: Db;
@@ -38,10 +49,15 @@ export interface MessageHandlerDeps {
   readonly sessionFactory: RunTurnDeps["sessionFactory"];
   /** Narrower than the full `WhatsAppTransport` port — this function's
    * dependency surface stays exactly what it uses. `capabilities` is
-   * needed to check `stickers` before ever attempting `sendSticker`. */
+   * needed to check `stickers`/`attachments` before ever attempting
+   * `sendSticker`/`sendAttachment`. `sendAttachment` itself is only ever
+   * called from inside `runTurn` (via `tools/archive/server.ts`'s
+   * `send_attachment` tool, threaded through as `RunTurnDeps.whatsapp`) —
+   * kept in this same Pick rather than a second one, since it's still the
+   * same "exactly what this module's dependency surface uses" posture. */
   readonly transport: Pick<
     WhatsAppTransport,
-    "send" | "sendSticker" | "capabilities"
+    "send" | "sendSticker" | "sendAttachment" | "deleteMessage" | "capabilities"
   >;
   /** `messages.sourceVendor` — "zaileys" in production, "mock" for the local
    * testing environment (`scripts/mock-whatsapp.ts`). */
@@ -53,7 +69,12 @@ export interface MessageHandlerDeps {
    * `configuredGroupJid: null` used to carry. */
   readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
-  readonly notion: NotionMcpConfig;
+  readonly pipedream: PipedreamConfig | null;
+  readonly nodeEnv: string;
+  readonly mintPipedreamToken: RunTurnDeps["mintPipedreamToken"];
+  readonly defaultCountry: RunTurnDeps["defaultCountry"];
+  /** ADR 0014 — see `RunTurnDeps.embedder`. Passed straight through. */
+  readonly embedder: Embedder | null;
   readonly mainModel: string;
   readonly provider: RunTurnDeps["provider"];
   readonly confirmationClassifier: RunTurnDeps["confirmationClassifier"];
@@ -67,7 +88,67 @@ export interface MessageHandlerDeps {
    */
   readonly groupTriggerRules: readonly TriggerRule[];
   readonly volumeTracker: MessageVolumeTracker;
+  /**
+   * Separate from `volumeTracker`, and separate on purpose. That one counts a
+   * *group's* traffic to decide whether the paid relevance classifier is worth
+   * running (ADR 0013); this one counts one *person's* DMs to bound cost now
+   * that a DM needs no mention. Sharing one tracker would let a busy group
+   * silence someone's DMs, which are unrelated conversations.
+   */
+  readonly dmVolumeTracker: MessageVolumeTracker;
+  /** How many DM turns one contact may open per tracker window before Anya
+   * pauses. Configured rather than hardcoded because the right number depends
+   * on the chapter, not on this file. */
+  readonly maxDmTurnsPerWindow: number;
   readonly dryRun: boolean;
+  /** `null` when R2 isn't configured (`attachments/r2.ts`'s `isR2Configured`)
+   * — the feature simply doesn't activate, same posture as `notion` above. */
+  readonly attachmentStore: AttachmentStore | null;
+}
+
+/**
+ * Unconditional — every chat the account is in, independent of the trigger
+ * gate and the configured-group check below, matching how
+ * `recordInboundMessage` already behaves and the chat archive plan's own
+ * "capture scope: every chat" decision. `sourceMessageId` being `null`
+ * (recording failed, or this was a redelivered duplicate) means there is no
+ * `messages` row to attach a captured object to, so this is skipped rather
+ * than attempted with no FK target.
+ *
+ * Calls `message.attachment.download()` independently of whatever
+ * `turn.ts` does with `message.image` later for the same message — see
+ * `InboundAttachment`'s doc comment (`transport/types.ts`) on why calling
+ * `download()` twice on the same message is a real but small bandwidth
+ * cost, not a correctness risk, confirmed by reading zaileys' actual
+ * implementation rather than assumed.
+ */
+export async function captureAttachment(
+  deps: Pick<MessageHandlerDeps, "db" | "log" | "attachmentStore">,
+  message: InboundMessage,
+  sourceMessageId: string | null,
+): Promise<void> {
+  if (deps.attachmentStore === null) return;
+  if (message.attachment === null) return;
+  if (sourceMessageId === null) return;
+
+  try {
+    const bytes = await message.attachment.download();
+    const key = `attachments/${sourceMessageId}`;
+    await deps.attachmentStore.put(key, bytes, message.attachment.mimeType);
+    await recordAttachment(deps.db, {
+      messageId: sourceMessageId,
+      r2Key: key,
+      kind: message.attachment.kind,
+      mimeType: message.attachment.mimeType,
+      fileSize: bytes.byteLength,
+      fileName: message.attachment.fileName,
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, chatId: message.chatId, kind: message.attachment.kind },
+      "failed to capture an inbound attachment",
+    );
+  }
 }
 
 /**
@@ -90,7 +171,7 @@ export function handleIncomingMessage(
   message: InboundMessage,
 ): void {
   void (async () => {
-    await recordInboundMessage(
+    const sourceMessageId = await recordInboundMessage(
       deps.db,
       deps.clock,
       message,
@@ -100,7 +181,10 @@ export function handleIncomingMessage(
         { err, chatId: message.chatId },
         "failed to record inbound message",
       );
+      return null;
     });
+
+    await captureAttachment(deps, message, sourceMessageId);
 
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
     // resolution. Anya only ever reacts within a configured group or the
@@ -115,6 +199,26 @@ export function handleIncomingMessage(
       !message.isGroup &&
       deps.configuredOrganiserDmJid !== null &&
       message.chatId === deps.configuredOrganiserDmJid;
+
+    // Any member of a configured group may DM her, not just the organiser.
+    //
+    // Until now every DM but the organiser's was dropped here, silently, which
+    // made `whatdoyouknow` / `forget` / `share` unreachable for everyone else —
+    // and memory.md's own principle is that "if a person cannot inspect their
+    // own record, the record should not exist". It also made §4.1's "want to
+    // continue in DM?" an offer Anya could never honour.
+    //
+    // Membership is the admission test, read fresh (`loadGroupMemberships`),
+    // never a stored flag: someone who has left every group stops being able to
+    // DM her on their next message, the same rule `scope/visible.ts` applies to
+    // reading a group's memories. An unknown number gets silence rather than a
+    // refusal — a stranger should learn nothing about whether this deployment
+    // exists.
+    const isFromKnownMemberDm =
+      !message.isGroup &&
+      !isFromOrganiserDm &&
+      message.chatId === message.senderJid &&
+      (await loadGroupMemberships(deps.db, message.senderJid)).size > 0;
 
     // Discovery mode is a statement about *groups*, and it must stay one.
     // This warning used to sit above the DM check and return unconditionally,
@@ -134,7 +238,102 @@ export function handleIncomingMessage(
       return;
     }
 
-    if (!isFromConfiguredGroup && !isFromOrganiserDm) return;
+    if (!isFromConfiguredGroup && !isFromOrganiserDm && !isFromKnownMemberDm) {
+      return;
+    }
+
+    // A DM is a two-party chat; there is nobody else in it to be talking to, so
+    // requiring "@anya" there is the reason ordinary back-and-forth kept
+    // stalling — including a plain "yes" answering her own question. Groups keep
+    // the full trigger discipline, which is where the social and cost problem
+    // actually lives.
+    //
+    // The cap is what replaces the mention as cost control. One person cannot
+    // run up an unbounded number of sessions by messaging her repeatedly, and
+    // going over it is said out loud rather than met with silence — being
+    // ignored by a bot you were just talking to reads as broken.
+    if (isFromKnownMemberDm) {
+      const recentDms = deps.dmVolumeTracker.recordAndCount(
+        deps.clock,
+        message.chatId,
+      );
+      if (recentDms > deps.maxDmTurnsPerWindow) {
+        deps.log.warn(
+          { senderJid: message.senderJid, recentDms },
+          "agent: DM rate cap reached for this contact — replying once, then staying quiet",
+        );
+        if (recentDms === deps.maxDmTurnsPerWindow + 1) {
+          await deps.transport.send(
+            message.chatId,
+            "Anya's had a lot of messages from you in a short while, so she's going to pause here. Try again a bit later.",
+          );
+        }
+        return;
+      }
+    }
+
+    // If Anya asked this person a yes/no question in this chat and is still
+    // waiting, their next message here IS the answer, and it must be heard.
+    //
+    // Found by walking the confirmation flow through `pnpm mock:whatsapp`, and
+    // it made the whole gate unreachable rather than merely awkward.
+    // `checkPendingConfirmation` lives inside `runTurn` (`turn.ts`), which only
+    // runs *after* the trigger gate below — so a perfectly natural "yes go
+    // ahead", carrying no mention and no command prefix, was dropped here and
+    // the classifier never saw it. Anya asked "confirm and I'll do it?", the
+    // person said yes, and nothing happened, forever. No unit or live test could
+    // catch it: every one of them (this file's included) calls `runTurn` or
+    // `checkPendingConfirmation` directly and so starts *past* this gate.
+    //
+    // Still deterministic code deciding whether to open a session, not a model
+    // opinion (core rule 1, and rule 6's "sessions are gated by an explicit
+    // trigger") — the trigger is "a row exists", a plain indexed lookup. It also
+    // cannot be used to get Anya's attention unprompted: the row only exists
+    // because she herself opened it one turn earlier.
+    //
+    // Checked before the rule pipeline rather than as a rule inside it because
+    // it must apply to the organiser DM too, and the pipeline is group-only.
+    // One indexed read per otherwise-untriggered message, on a path that already
+    // does a write per message (`recordInboundMessage`) — not a new order of
+    // magnitude.
+    // Bounded to the *next* message, not "while a row is open".
+    //
+    // `loadOpenConfirmation` matches any unresolved row, and the classifier
+    // returns early on "unclear" without resolving one. So a single ambiguous
+    // reply used to turn the confirmation into a standing trigger: every later
+    // message from that sender opened a full session, skipping the trigger
+    // pipeline entirely — no cooldown, no volume cap, no mention needed — in a
+    // group, and paying a classifier call per message. It also self-renewed,
+    // because a retried write opens a fresh row with a new expiry, so chatting
+    // about anything else kept the loop alive indefinitely. That defeats core
+    // rule 6, whose whole point is that a session is a deliberate cost.
+    //
+    // The intent was always "their next message is the answer", which is a
+    // position in the conversation rather than a duration — so it is counted.
+    // The current message is already recorded by the time this runs, hence `<= 1`.
+    const open =
+      message.text === null
+        ? null
+        : await loadOpenConfirmation(
+            deps.db,
+            deps.clock,
+            message.senderJid,
+            message.chatId,
+          );
+    const awaitingReply =
+      open !== null &&
+      (await countMessagesSince(
+        deps.db,
+        message.chatId,
+        message.senderJid,
+        open.createdAt,
+      )) <= 1;
+    if (awaitingReply) {
+      deps.log.debug(
+        { chatId: message.chatId, senderJid: message.senderJid },
+        "agent: triggered by an open write-confirmation awaiting this person's reply",
+      );
+    }
 
     // The organiser DM has no "tag her explicitly" convention to begin with
     // — it keeps the original bare trigger, never the rule pipeline. A
@@ -163,9 +362,9 @@ export function handleIncomingMessage(
       }
       triggered = verdict.triggered;
     } else {
-      triggered = isTriggered(message);
+      triggered = isFromKnownMemberDm || isTriggered(message);
     }
-    if (!triggered) return;
+    if (!triggered && !awaitingReply) return;
 
     // Nothing for the model to respond to — checking text alone here would
     // silently drop every uncaptioned image (a real bug this project caught
@@ -195,11 +394,17 @@ export function handleIncomingMessage(
         log: deps.log,
         sessionFactory: deps.sessionFactory,
         organizationId: deps.organization?.id ?? null,
-        notion: deps.notion,
+        pipedream: deps.pipedream,
+        nodeEnv: deps.nodeEnv,
+        mintPipedreamToken: deps.mintPipedreamToken,
+        defaultCountry: deps.defaultCountry,
+        embedder: deps.embedder,
         mainModel: deps.mainModel,
         provider: deps.provider,
         confirmationClassifier: deps.confirmationClassifier,
         dryRun: deps.dryRun,
+        whatsapp: deps.transport,
+        attachmentStore: deps.attachmentStore,
       },
       {
         senderJid: message.senderJid,
@@ -210,6 +415,9 @@ export function handleIncomingMessage(
         capabilities,
         group,
         providerMessageId: message.id,
+        sourceMessageId,
+        sentAt: message.sentAt,
+        isGroup: message.isGroup,
       },
     );
 
@@ -231,18 +439,43 @@ export function handleIncomingMessage(
       return;
     }
 
+    // Retraction runs BEFORE the new reply is sent, and that ordering is the
+    // point: the leaked message should stop being visible at the earliest
+    // possible moment, not after Anya has finished composing an apology about
+    // it.
+    //
+    // Its outcome then changes what she says. Her reply was written before the
+    // delete was attempted, so it may promise something that did not happen —
+    // and "I've removed that" when the message is still on everyone's screen is
+    // a worse failure than the leak itself, because the person stops worrying
+    // about it. So a failure appends one deterministic sentence rather than
+    // leaving her prose to speak for a result it could not know (core rule 2:
+    // the persona wraps prose, facts are copied verbatim).
+    let retractionNote = "";
+    if (result.retract) {
+      retractionNote = await retractPreviousTurn(deps, message);
+    }
+
     // Guarded for the same reason the sticker send below is: `transport.send`
     // throws a VendorError whenever the socket isn't `connected`, which is a
     // routine condition during a reconnect, not a programming error. Left
     // unguarded it escaped to the outer catch and took the sticker block with
     // it — one dropped reply became a dropped reply *and* a dropped sticker,
     // logged only as the generic "agent turn failed".
-    if (result.replyText !== null) {
+    // `retractionNote` alone is enough to send. A reply consisting only of
+    // `[[retract]]` strips to empty text, and appending the note inside this
+    // branch meant a failed unsend produced total silence — the one outcome the
+    // note exists to prevent.
+    const outgoingText =
+      result.replyText !== null
+        ? result.replyText + retractionNote
+        : retractionNote.length > 0
+          ? retractionNote.trim()
+          : null;
+    if (outgoingText !== null) {
       try {
-        const sent = await deps.transport.send(
-          message.chatId,
-          result.replyText,
-        );
+        const replyText = outgoingText;
+        const sent = await deps.transport.send(message.chatId, replyText);
         // Recorded only after a successful send, and only what was actually
         // delivered — a message that failed to send is not part of the
         // conversation and must not appear in the next turn's history as
@@ -250,7 +483,7 @@ export function handleIncomingMessage(
         await recordOutboundMessage(deps.db, deps.clock, {
           chatId: message.chatId,
           isGroup: message.isGroup,
-          body: result.replyText,
+          body: replyText,
           kind: "text",
           providerMessageId: sent.providerMessageId,
           sourceVendor: deps.sourceVendor,
@@ -288,7 +521,30 @@ export function handleIncomingMessage(
         } else {
           try {
             const bytes = await readFile(entry.path);
-            await deps.transport.sendSticker(message.chatId, bytes);
+            const sentSticker = await deps.transport.sendSticker(
+              message.chatId,
+              bytes,
+            );
+            // Recorded like any other outbound message, which it had not been.
+            // Without a row there is no `providerMessageId`, so
+            // `loadLastOutboundRun` cannot see it and a `[[retract]]` deletes
+            // the text while leaving the sticker sitting in the group pointing
+            // at a message that no longer exists — a partial retraction that
+            // looks complete. Observed in the mock: one delete for a two-message
+            // turn.
+            await recordOutboundMessage(deps.db, deps.clock, {
+              chatId: message.chatId,
+              isGroup: message.isGroup,
+              body: `[sticker: ${result.sticker}]`,
+              kind: "sticker",
+              providerMessageId: sentSticker.providerMessageId,
+              sourceVendor: deps.sourceVendor,
+            }).catch((err: unknown) => {
+              deps.log.error(
+                { err, chatId: message.chatId },
+                "failed to record the outbound sticker — it was sent, but can't be retracted later",
+              );
+            });
           } catch (err: unknown) {
             deps.log.error(
               { err, chatId: message.chatId, sticker: result.sticker },
@@ -301,4 +557,78 @@ export function handleIncomingMessage(
   })().catch((err: unknown) => {
     deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
   });
+}
+
+/**
+ * Unsends Anya's previous turn in this chat, returning a sentence to append to
+ * her reply when it did not fully work (empty string when it did).
+ *
+ * Every outcome is reported rather than any of them being silent. Nothing to
+ * retract is itself worth saying: the model asked to take something back and
+ * there was nothing there, so staying quiet would let her imply a deletion that
+ * never happened.
+ */
+async function retractPreviousTurn(
+  deps: MessageHandlerDeps,
+  message: InboundMessage,
+): Promise<string> {
+  if (!deps.transport.capabilities.deleteForEveryone) {
+    deps.log.warn(
+      { chatId: message.chatId },
+      "agent: [[retract]] requested but this transport cannot delete for everyone",
+    );
+    return " (Anya can't unsend messages here, so please disregard the message above.)";
+  }
+
+  const run = await loadLastOutboundRun(deps.db, deps.clock, message.chatId);
+  if (run.length === 0) {
+    deps.log.info(
+      { chatId: message.chatId },
+      "agent: [[retract]] requested but there was nothing of Anya's left to delete",
+    );
+    // Said, not swallowed. Her run can fall outside the lookback window in a busy
+    // chat — more than ten other messages landing in the seconds a turn takes is
+    // ordinary in a forty-person group — and returning "" there failed closed on
+    // the deletion but open on the disclosure: nothing removed, and nothing said
+    // about it, so the person believes the leak is gone.
+    return " (Anya couldn't find that message to unsend — please disregard anything of hers above.)";
+  }
+
+  const deleted: string[] = [];
+  for (const row of run) {
+    try {
+      const ok = await deps.transport.deleteMessage(
+        message.chatId,
+        row.providerMessageId,
+      );
+      if (ok) deleted.push(row.id);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, chatId: message.chatId },
+        "agent: failed to delete one of Anya's messages during a retraction",
+      );
+    }
+  }
+
+  // Only what actually disappeared is marked. A row marked retracted while the
+  // message is still on screen would make the audit trail say the opposite of
+  // what the room can see.
+  await markRetracted(
+    deps.db,
+    deps.clock,
+    deleted,
+    // The requester's own words are deliberately NOT stored here. This reason is
+    // written by this codebase; the message that prompted it is already in
+    // `messages` with its own row, so nothing is lost and no untrusted text
+    // enters a column that later gets rendered.
+    "retracted at a participant's request",
+  ).catch((err: unknown) => {
+    deps.log.error(
+      { err, chatId: message.chatId },
+      "agent: deleted the messages but failed to mark them retracted",
+    );
+  });
+
+  if (deleted.length === run.length) return "";
+  return " (Anya couldn't unsend all of that — WhatsApp only allows it for a short while after sending — so please disregard anything of hers still above.)";
 }

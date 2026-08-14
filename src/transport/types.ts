@@ -84,6 +84,43 @@ export interface InboundImage {
   download(): Promise<Buffer>;
 }
 
+/** Every media kind zaileys' real `MediaAttachment.type` union actually
+ * carries (verified against `node_modules/zaileys/dist/events/context.d.ts`
+ * while building the chat archive — `type: 'image' | 'video' | 'audio' |
+ * 'document' | 'sticker'`), not assumed from documentation. */
+export type AttachmentKind =
+  | "image"
+  | "video"
+  | "audio"
+  | "document"
+  | "sticker";
+
+/**
+ * The generalized inbound attachment — every media kind, for archival
+ * capture (the chat/attachment archive), distinct from `InboundImage`
+ * above (vision-specific, a closed mimetype union, only ever downloaded
+ * post-trigger). `mimeType` here is a plain string, not a closed union: this
+ * is for storing whatever was actually sent, not for feeding a vision API
+ * with a fixed accepted-type list — the two constraints are genuinely
+ * different, so they stay two different types rather than one type serving
+ * both masters.
+ *
+ * `download()` here may be called independently of, and in addition to,
+ * `InboundImage.download()` on the same message — confirmed safe by reading
+ * zaileys' actual implementation (not assumed): each call re-invokes
+ * Baileys' `downloadMediaMessage` fresh against the message's own
+ * encryption keys, not a single-use stream tied to one JS object, so
+ * calling it twice costs a second network fetch, never a "stream already
+ * consumed" error or an empty second result.
+ */
+export interface InboundAttachment {
+  readonly kind: AttachmentKind;
+  readonly mimeType: string;
+  readonly fileName: string | null;
+  readonly fileSize: number | null;
+  download(): Promise<Buffer>;
+}
+
 export interface InboundMessage {
   /**
    * Provider-supplied message id, if the vendor exposed one. Nullable — some
@@ -105,6 +142,13 @@ export interface InboundMessage {
    * `null` for an image whose mimetype didn't map (degrades safely, same
    * "unsupported" convention as `MessageKind`, never a thrown error). */
   readonly image: InboundImage | null;
+  /** Present for any of `AttachmentKind`, independent of `image` above — see
+   * `InboundAttachment`'s doc comment on why these are two separate fields
+   * rather than one serving both the vision and archival use cases. `null`
+   * for kinds with no media at all (text, poll, system, unsupported), and
+   * also `null` when the vendor's media object doesn't structurally match
+   * (same degrade-safely convention as everything else in this file). */
+  readonly attachment: InboundAttachment | null;
   /** Raw "was Anya tagged" signal. transport makes no decision from this — it is
    * the trigger-gate's input (phase 3), not transport's business. */
   readonly isMentioned: boolean;
@@ -158,6 +202,25 @@ export interface TransportCapabilities {
   readonly groupAdminFlags: boolean;
   /** Can `sendSticker` actually deliver one? */
   readonly stickers: boolean;
+  /** Can `sendAttachment` actually deliver one? */
+  readonly attachments: boolean;
+  /** Can `deleteMessage` actually unsend for everyone? A `false` here is not a
+   * degraded mode to work around — `handle-message.ts` says out loud that it
+   * could not unsend, because silently failing to retract a leak is worse than
+   * admitting it. */
+  readonly deleteForEveryone: boolean;
+}
+
+/** Options for `sendAttachment` — a `caption` is meaningful for
+ * image/video/document; `fileName` is meaningful (indeed, mandatory
+ * downstream — WhatsApp's own document-message shape requires one) only
+ * for `kind: "document"`. Neither applies to `sticker`; the adapter simply
+ * ignores whichever doesn't apply to the given kind rather than rejecting
+ * the call — see `AttachmentKind`'s doc comment on why send and capture
+ * share this vocabulary. */
+export interface SendAttachmentOptions {
+  readonly caption?: string;
+  readonly fileName?: string;
 }
 
 /**
@@ -195,9 +258,11 @@ export interface WhatsAppTransport {
   /**
    * Sends a text message. Rejects fast with a `VendorError` (never queues, never
    * blocks) if the socket is not connected — deciding whether to retry is the
-   * caller's business, not transport's. See the outbox design in
-   * agents/architecture/reconciliation.md case 10 for where retry policy for
-   * proactive sends actually belongs (a later phase, not this one).
+   * caller's business, not transport's. `tools/automations/`'s firings are
+   * currently best-effort (a failed send is logged, not retried); a retry-safe
+   * outbox was designed for this once (`agents/architecture/reconciliation.md`
+   * case 10) but that schema was removed 2026-08-14, never having been wired to
+   * a writer — revisit if guaranteed delivery is ever actually needed.
    */
   send(chatId: Jid, text: string, options?: SendOptions): Promise<SendResult>;
 
@@ -209,10 +274,43 @@ export interface WhatsAppTransport {
    * every adapter supports it (rule 4, same as every other capability
    * here). Rejects fast, same posture as `send()`, if not connected.
    */
+  /**
+   * Deletes one of Anya's **own** previously-sent messages for everyone in the
+   * chat, backing the `[[retract]]` marker (`agent/retract-marker.ts`).
+   *
+   * `providerMessageId` is the id `send`/`sendSticker` returned, which is why
+   * `SendResult` carries one at all. The adapter reconstructs whatever key shape
+   * its vendor needs; no vendor type crosses this boundary (rule 11).
+   *
+   * Resolves `false` rather than throwing when the platform refuses — most often
+   * because the message is older than WhatsApp's unsend window. That window is
+   * deliberately **not** modelled here: published figures disagree (48h / 60h /
+   * 68h across sources, none authoritative) and it is WhatsApp's to change, so
+   * this attempts the delete and reports what happened instead of pre-judging it
+   * against a constant this codebase would have guessed.
+   */
+  deleteMessage(chatId: Jid, providerMessageId: string): Promise<boolean>;
+
   sendSticker(
     chatId: Jid,
     source: Buffer,
     options?: { readonly animated?: boolean },
+  ): Promise<SendResult>;
+
+  /**
+   * Sends a real attachment — an image/video/audio/document/sticker Anya
+   * is handing back, e.g. something `tools/archive/`'s `send_attachment`
+   * tool retrieved from the chat archive. Backs `capabilities.attachments`;
+   * callers must check the flag rather than assume every adapter supports
+   * it (rule 4, same as `stickers`). Rejects fast, same posture as
+   * `send()`/`sendSticker()`, if not connected.
+   */
+  sendAttachment(
+    chatId: Jid,
+    kind: AttachmentKind,
+    body: Buffer,
+    mimeType: string,
+    options?: SendAttachmentOptions,
   ): Promise<SendResult>;
 
   /**

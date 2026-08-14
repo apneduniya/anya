@@ -38,7 +38,14 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     log,
     sessionFactory,
     organizationId,
-    notion: { token: "" }, // no Notion capability exercised in these scenarios
+    pipedream: null, // no third-party app tools exercised in these scenarios
+    nodeEnv: "test",
+    mintPipedreamToken: () => {
+      throw new Error(
+        "mintPipedreamToken should never be called: pipedream is null",
+      );
+    },
+    defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
     confirmationClassifier: {
@@ -46,6 +53,11 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
       model: "claude-haiku-4-5-20251001",
     },
     dryRun: false,
+    // Not under test here — no scenario in this file grants
+    // ask_chat_history with a real send in mind.
+    whatsapp: null,
+    attachmentStore: null,
+    embedder: null,
   };
 }
 
@@ -61,6 +73,13 @@ function turnInput(
     capabilities: new Set(),
     group: null,
     providerMessageId: null,
+    // `null` deliberately — no `messages` row exists for these fixtures, so
+    // the memory extraction write path (gated on this being non-null) stays
+    // a no-op here rather than failing a foreign-key insert against a row
+    // that was never created.
+    sourceMessageId: null,
+    sentAt: new Date(),
+    isGroup: false,
   };
 }
 
@@ -108,6 +127,7 @@ describe("runTurn", () => {
     expect(result).toEqual({
       replyText: "Anya found three tasks.",
       sticker: null,
+      retract: false,
       isError: false,
     });
     expect(recorder.closed).toEqual([true]);

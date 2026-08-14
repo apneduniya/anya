@@ -1,7 +1,18 @@
 # 0006. Publish through the vendor's shared platform apps (Model A)
 
-- **Status:** accepted
+- **Status:** accepted; mechanism superseded 2026-08-14 (see note below) — the Model A *decision*
+  still holds
 - **Date:** 2026-08-10
+
+> **2026-08-14 note:** the vendor providing Model A is now Pipedream, reached through its own
+> connect flow (`tools/connections/`, `tools/pipedream/` — plan 0003), not Upload-Post through a
+> dedicated `social/publish/` module. `social/publish/`'s planned `Publisher` interface was removed
+> the same day (`AGENTS.md`'s note) — redundant now that Pipedream's connections already give any
+> connected app a real, per-account, scope-governed presence, social or otherwise. The reasoning
+> below (shared rate limits, platform-level single point of failure, a permission ceiling, no
+> connection portability) still applies; it just applies to Pipedream's shared app instead of
+> Upload-Post's, and the mitigation is Pipedream's own connection model rather than a bespoke
+> `Publisher` port.
 
 ## Context
 
@@ -48,9 +59,10 @@ working within days instead of a month.
 and vendor lock **on the write path** — which is the half deliberately designed to be the reliable
 one. That asymmetry is the real cost of this decision and is accepted knowingly.
 
-**Committed to:** `social/publish/` keeps its `Publisher` interface with per-platform adapters even
-though one vendor currently serves two platforms. Model A raises, not lowers, the value of that
-abstraction — a vendor-level suspension is exactly the event it exists to absorb.
+**Committed to (superseded 2026-08-14):** ~~`social/publish/` keeps its `Publisher` interface with
+per-platform adapters even though one vendor currently serves two platforms.~~ No bespoke interface
+was ever built; Pipedream's own per-connection scope model (`tools/pipedream/scope.ts`) absorbs a
+vendor-level suspension the same way this was meant to, without a second abstraction on top of it.
 
 **Trigger to revisit:** hitting the scope ceiling, a shared-quota failure during an event push, or
 a vendor-app suspension. Any of those means registering our own Meta app and accepting the review

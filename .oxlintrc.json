@@ -1,15 +1,40 @@
 {
-  "plugins": ["eslint", "typescript", "import"],
-  "env": { "node": true, "es2023": true },
-  "categories": { "correctness": "error" },
-  "ignorePatterns": ["dist/**", "node_modules/**", "drizzle/**", "vendor/**"],
+  "plugins": [
+    "eslint",
+    "typescript",
+    "import"
+  ],
+  "env": {
+    "node": true,
+    "es2023": true
+  },
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": [
+    "dist/**",
+    "node_modules/**",
+    "drizzle/**",
+    "vendor/**"
+  ],
   "rules": {
-    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
     "prefer-const": "error",
     "no-console": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
-    "typescript/consistent-type-imports": ["warn", { "prefer": "type-imports" }],
+    "typescript/consistent-type-imports": [
+      "warn",
+      {
+        "prefer": "type-imports"
+      }
+    ],
     "no-restricted-imports": [
       "error",
       {
@@ -19,20 +44,16 @@
             "message": "zaileys may only be imported inside src/transport/zaileys/ (agents/conventions/vendor-adapters.md rule 1)."
           },
           {
-            "name": "google-spreadsheet",
-            "message": "google-spreadsheet may only be imported inside src/directory/google-sheets/ (agents/conventions/vendor-adapters.md rule 1)."
-          },
-          {
-            "name": "google-auth-library",
-            "message": "google-auth-library may only be imported inside src/directory/google-sheets/ (agents/conventions/vendor-adapters.md rule 1)."
-          },
-          {
             "name": "@anthropic-ai/sdk",
-            "message": "@anthropic-ai/sdk may only be imported inside src/lib/anthropic-errors.ts, src/directory/llm/, src/agent/confirmation.ts, or src/agent/relevance.ts (agents/conventions/vendor-adapters.md rule 1)."
+            "message": "@anthropic-ai/sdk may only be imported inside src/lib/anthropic-errors.ts, src/agent/confirmation.ts, src/agent/relevance.ts, src/agent/classifier-readiness.ts, or src/memory/extract.ts (agents/conventions/vendor-adapters.md rule 1)."
+          },
+          {
+            "name": "@aws-sdk/client-s3",
+            "message": "@aws-sdk/client-s3 may only be imported inside src/attachments/r2.ts (agents/conventions/vendor-adapters.md rule 1)."
           },
           {
             "name": "@modelcontextprotocol/sdk",
-            "message": "@modelcontextprotocol/sdk may only be imported inside scripts/inspect-mcp-tools.ts — a one-off inspection tool, not a runtime dependency of the main process (agents/conventions/vendor-adapters.md rule 1)."
+            "message": "@modelcontextprotocol/sdk may only be imported inside scripts/inspect-mcp-tools.ts (a one-off inspection tool), src/tools/memory/server.ts (whatdoyouknow/forget), or src/tools/archive/server.ts (search_chat_history) (agents/conventions/vendor-adapters.md rule 1)."
           }
         ]
       }
@@ -40,36 +61,101 @@
   },
   "overrides": [
     {
-      "files": ["src/**/*.test.ts"],
-      "rules": { "typescript/no-explicit-any": "off" }
+      "files": [
+        "src/**/*.test.ts"
+      ],
+      "rules": {
+        "typescript/no-explicit-any": "off"
+      }
     },
     {
-      "files": ["src/transport/zaileys/**/*.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/transport/zaileys/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/directory/google-sheets/**/*.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/lib/anthropic-errors.ts",
+        "src/lib/anthropic-errors.test.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/directory/llm/**/*.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/agent/confirmation.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/lib/anthropic-errors.ts", "src/lib/anthropic-errors.test.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/agent/classifier-readiness.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/agent/confirmation.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/agent/relevance.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["src/agent/relevance.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/memory/extract.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     },
     {
-      "files": ["scripts/inspect-mcp-tools.ts"],
-      "rules": { "no-restricted-imports": "off" }
+      "files": [
+        "src/memory/rerank.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "scripts/inspect-mcp-tools.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "src/tools/memory/server.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "src/tools/archive/server.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "src/attachments/r2.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
     }
   ]
 }

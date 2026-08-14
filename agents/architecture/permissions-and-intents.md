@@ -31,13 +31,16 @@ catalog instead — `src/identity/capabilities.ts`'s `CapabilityKey`:
 | Key | What it gates |
 |---|---|
 | `ask_status` | What's happening, who owns what |
-| `ask_own_memory` | `/whatdoyouknow`, `/forget` |
+| `ask_own_memory` | `whatdoyouknow`, `forget` (model-callable tools, not slash commands) |
 | `ask_insight_summary` | Event analytics, aggregates only |
 | `ask_insight_full` | Event analytics, including per-person breakdowns |
-| `notion_write` | Create/edit tasks, assign owners |
+| `notion_write` | Create/edit tasks, assign owners (via a Pipedream connection, plan 0003 — not a dedicated Notion module) |
 | `publish_social` | Post to LinkedIn / X / Instagram |
 | `event_admin` | Change event dates, cancel, override a proactive rule |
 | `memory_promote` | Widen a memory's scope |
+| `ask_rapport_memory` | Query a `rapport`-kind memory about someone *else* — never gates self-inspection |
+| `manage_roles` | Create/rank role tiers, grant or revoke them (chat-driven, `tools/roles/`) — bounded by `role_tiers.rank`, never just this key alone |
+| `ask_chat_history` | Search the raw chat/attachment archive (`tools/archive/`) — universally granted; the real protection is inside the query, not this key |
 
 **Which tier holds which key is organization data**, not code — `role_tiers.capabilities` (jsonb),
 set by that organization's profile file and loaded by `pnpm seed:org`
@@ -120,13 +123,14 @@ different action — unlocks one retried call, consumed on use. No separate appr
 out-of-band channel, no escalation path that a member's message alone can complete without a human
 confirming the specific thing that was named to them.
 
-**The future chat-driven promote/demote command** (still not built — it needs real intent
-recognition this codebase doesn't have yet, `docs/decisions/0008-organizations-and-role-tiers.md`,
-`agents/architecture/directory-sync.md`) reuses this exact mechanism when it is built, rather than
-inventing its own: a promotion/demotion becomes a `pending_confirmations` row the same way a Notion
-write does, gated the same way, calling the same grant-reconciliation function
-`scripts/sync-directory.ts` already uses — only how the intent is recognised (a script run today, a
-confirmed chat command later) differs.
+**Chat-driven role granting is now built** (plan 0001 §6b, `tools/roles/server.ts`'s
+`grant_role`/`revoke_role`/`add_or_update_member`) and reuses this exact confirmation mechanism
+rather than inventing its own: a promotion/demotion is a write-classified tool call, gated by
+`pending_confirmations` the same way a Notion write is. What it adds on top: `loadBestRankForDomain`/
+`canAssignRank` enforce the Discord-copied rule (strictly below, never equal) directly against
+`role_tiers.rank`, and authority is re-resolved against the action's own *named target*, never the
+ambient chat domain — the same distinction §"Domain scoping" above draws for capability resolution
+in general.
 
 ## Notion permissions are not a substitute
 

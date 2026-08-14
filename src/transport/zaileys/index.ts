@@ -17,6 +17,7 @@ import type {
   ConnectionState,
   GroupParticipant,
   InboundMessage,
+  SendAttachmentOptions,
   SendOptions,
   SendResult,
   WhatsAppTransport,
@@ -221,6 +222,8 @@ export function createZaileysTransport(
       fetchHistory: true,
       groupAdminFlags: true,
       stickers: true,
+      attachments: true,
+      deleteForEveryone: true,
     },
 
     async start() {
@@ -278,6 +281,40 @@ export function createZaileysTransport(
       }
     },
 
+    async deleteMessage(chatId, providerMessageId) {
+      if (state.status !== "connected") {
+        // Thrown, unlike a refusal below: "not connected" is a transport fault
+        // the caller should see, not WhatsApp declining an old unsend.
+        throw toVendorError(
+          new Error(`cannot delete while transport is ${state.status}`),
+          { event: "deleteMessage", chatId, status: state.status },
+        );
+      }
+      try {
+        // `fromMe: true` is what makes the key reconstructible from a bare id at
+        // all. The neighbouring `send` note explains why *replies* cannot be
+        // rebuilt this way — quoting an inbound group message needs
+        // `participant`, identifying which member sent it. Anya's own message
+        // has no such ambiguity: she is the sender, so `remoteJid` + `fromMe` +
+        // `id` fully identify it.
+        await client.delete(
+          { remoteJid: chatId, fromMe: true, id: providerMessageId },
+          { forEveryone: true },
+        );
+        return true;
+      } catch (cause) {
+        // Reported, never thrown. The overwhelmingly likely cause is WhatsApp
+        // refusing an unsend past its window, which is an ordinary outcome
+        // rather than a transport fault — and the caller has a real fallback
+        // (saying she could not unsend it) that a thrown error would skip.
+        log.warn(
+          { err: toVendorError(cause, { event: "deleteMessage", chatId }) },
+          "transport: delete-for-everyone was refused — the message stays visible",
+        );
+        return false;
+      }
+    },
+
     async sendSticker(
       chatId,
       source,
@@ -300,6 +337,64 @@ export function createZaileysTransport(
         return { providerMessageId: key.id ?? null };
       } catch (cause) {
         throw toVendorError(cause, { event: "sendSticker", chatId });
+      }
+    },
+
+    async sendAttachment(
+      chatId,
+      kind,
+      body,
+      mimeType,
+      options?: SendAttachmentOptions,
+    ): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw toVendorError(
+          new Error(`cannot send while transport is ${state.status}`),
+          { event: "sendAttachment", chatId, status: state.status },
+        );
+      }
+      try {
+        // Verified (`node_modules/zaileys/dist/builder/builder.d.ts`):
+        // `.image()`/`.video()`/`.audio()`/`.document()`/`.sticker()` all
+        // accept a Buffer directly via `MediaSource`, same as `.sticker()`
+        // already did above. `.document()`'s `DocumentOptions.fileName` is
+        // the one truly mandatory field in that whole family — WhatsApp's
+        // own document-message shape requires a name — so a capture that
+        // never learned one (`InboundAttachment.fileName` is nullable)
+        // falls back to a generic name rather than sending `undefined`
+        // through to the vendor call.
+        const builder = client.send(chatId);
+        let key: Awaited<ReturnType<typeof builder.text>>;
+        switch (kind) {
+          case "image":
+            key = await builder.image(
+              body,
+              options?.caption ? { caption: options.caption } : undefined,
+            );
+            break;
+          case "video":
+            key = await builder.video(
+              body,
+              options?.caption ? { caption: options.caption } : undefined,
+            );
+            break;
+          case "audio":
+            key = await builder.audio(body);
+            break;
+          case "document":
+            key = await builder.document(body, {
+              fileName: options?.fileName ?? "file",
+              mimetype: mimeType,
+              ...(options?.caption ? { caption: options.caption } : {}),
+            });
+            break;
+          case "sticker":
+            key = await builder.sticker(body);
+            break;
+        }
+        return { providerMessageId: key.id ?? null };
+      } catch (cause) {
+        throw toVendorError(cause, { event: "sendAttachment", chatId, kind });
       }
     },
 

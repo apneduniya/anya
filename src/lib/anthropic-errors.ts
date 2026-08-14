@@ -35,6 +35,20 @@ function classify(cause: unknown): {
     cause instanceof Anthropic.BadRequestError ||
     cause instanceof Anthropic.UnprocessableEntityError
   ) {
+    // Anthropic returns billing problems as a 400 with `invalid_request_error`,
+    // indistinguishable by class from a genuinely malformed request — so the
+    // message is the only signal available. Matched on the stable part of the
+    // string ("credit balance"), not the whole sentence, which is marketing
+    // copy and will be reworded.
+    //
+    // Worth the string match because the two failures need opposite responses:
+    // a schema mismatch is a bug in our request, a billing failure is a valid
+    // request the account cannot pay for. Logging the second as the first sent
+    // this session debugging a request shape that was never wrong.
+    const message = cause instanceof Error ? cause.message : "";
+    if (/credit balance|billing|insufficient.*quota/i.test(message)) {
+      return { failure: "billing", retryable: false };
+    }
     return { failure: "schema_mismatch", retryable: false };
   }
   if (

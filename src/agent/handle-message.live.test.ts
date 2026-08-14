@@ -5,6 +5,7 @@
  * transport (`transport/fake/`) and fake rocky-proxy session
  * (`agent/fake/`) — no real WhatsApp socket, no real `claude` CLI.
  */
+import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RockyEvent } from "@rocky-proxy/sdk";
@@ -13,15 +14,15 @@ import { connect, type DbHandle } from "../db/index.js";
 import {
   contacts,
   domains,
+  groupParticipants,
   messages,
   organizations,
-  roleGrants,
-  roleTiers,
 } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { createFakeTransport } from "../transport/fake/index.js";
 import { toJid } from "../transport/jid.js";
 import type { InboundMessage } from "../transport/types.js";
+import { qualifyMcpTool } from "./capabilities.js";
 import { createFakeRockySession } from "./fake/index.js";
 import {
   handleIncomingMessage,
@@ -29,6 +30,12 @@ import {
 } from "./handle-message.js";
 import { createMessageVolumeTracker } from "./message-volume.js";
 import { mentionOrCommandRule } from "./triggers.js";
+import { pipedreamServerName } from "../tools/pipedream/index.js";
+import {
+  createConnection,
+  replaceToolCache,
+  setConnectionScope,
+} from "../tools/pipedream/repository.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -67,7 +74,13 @@ function baseDeps(
     },
     configuredGroups: new Map([[groupJid, testGroup]]),
     configuredOrganiserDmJid: null,
-    notion: { token: "" },
+    pipedream: null,
+    nodeEnv: "test",
+    mintPipedreamToken: () =>
+      Promise.reject(
+        new Error("mintPipedreamToken should not be called: pipedream is null"),
+      ),
+    defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
     confirmationClassifier: {
@@ -80,14 +93,26 @@ function baseDeps(
     // nothing here asserts on volume across multiple `baseDeps()` calls.
     groupTriggerRules: [mentionOrCommandRule],
     volumeTracker: createMessageVolumeTracker(60 * 60_000),
+    dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
+    maxDmTurnsPerWindow: 60,
     dryRun: false,
+    // Not under test here — every fixture message is `kind: "text"`,
+    // `attachment: null`, so `captureAttachment` no-ops regardless.
+    attachmentStore: null,
+    embedder: null,
     ...overrides,
   };
 }
 
 function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
   return {
-    id: "msg-1",
+    // Unique per call. A constant id collides with
+    // `messages_chat_provider_key`, so only the first inbound message in a chat
+    // was ever stored and every later one was silently treated as a redelivery
+    // — which left this chat looking like an unbroken run of Anya's own
+    // messages, and made the retraction tests below sweep five turns instead of
+    // one.
+    id: randomUUID(),
     chatId: groupJid,
     senderJid,
     senderName: "Test Sender",
@@ -95,6 +120,7 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     kind: "text",
     text: "@anya hello",
     image: null,
+    attachment: null,
     isMentioned: true,
     isCommand: false,
     sentAt: new Date(),
@@ -103,18 +129,48 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
   };
 }
 
-async function flush(): Promise<void> {
-  // handleIncomingMessage is fire-and-forget (void async IIFE) — give its
-  // async chain (several sequential/parallel DB round trips: record, resolve
-  // access, check confirmation, assemble context, then record the reply)
-  // time to finish before asserting. 20ms was fine against a fast local
-  // Postgres but proved too short against a real network-hop DB (Neon) —
-  // measured flaky here, not a hypothetical margin (2026-08-11). Raised again
-  // when the chain grew another round trip: the sticker tests intermittently
-  // asserted on `sentMessages` while `transport.send` was still in flight,
-  // which reads as "no reply was sent" and is indistinguishable from a real
-  // regression. A fixed sleep is the wrong shape for this and a settle-poll
-  // would be better; the margin is the cheap fix, not the right one.
+/**
+ * Waits until `predicate` holds, polling — for every assertion that something
+ * *did* happen.
+ *
+ * `handleIncomingMessage` is fire-and-forget, so a test has to wait for a chain
+ * it holds no handle on. That used to be a fixed 8-second sleep, which is wrong
+ * in both directions at once: it makes the suite slow when the chain finishes in
+ * 200ms, and it still loses the race when a network-hop database is having a bad
+ * minute. Four tests failed that way in one run and passed on a re-run, which is
+ * the worst possible outcome — a suite that cries wolf trains people to re-run it
+ * rather than read it.
+ *
+ * Polling fixes both: it returns the moment the thing happens, and it tolerates a
+ * slow round trip up to a ceiling far above any plausible one. On timeout it
+ * fails with what it was waiting for, rather than leaving the caller to assert on
+ * an empty array and report "expected 1, got 0".
+ */
+async function flushUntil(
+  predicate: () => boolean,
+  what: string,
+  timeoutMs = 20_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(
+    `flushUntil timed out after ${timeoutMs}ms waiting for: ${what}`,
+  );
+}
+
+/**
+ * The fixed wait, kept **only** for assertions that something did *not* happen.
+ *
+ * Absence cannot be polled for — there is no moment at which "nothing will ever
+ * arrive" becomes true, so the only honest option is to wait longer than the
+ * chain could plausibly take and then look. Every positive assertion should use
+ * `flushUntil` instead; reach for this one only when the test's whole point is
+ * that the pipeline stayed silent.
+ */
+async function flushQuiet(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 8000));
 }
 
@@ -183,7 +239,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory),
       groupMessage({ chatId: outsideGroupJid }),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
   });
@@ -197,7 +253,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory),
       groupMessage({ isMentioned: false, isCommand: false }),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
   });
@@ -212,7 +268,10 @@ describe("handleIncomingMessage", () => {
     const { factory } = createFakeRockySession({ events });
 
     handleIncomingMessage(baseDeps(transport, factory), groupMessage());
-    await flush();
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya says hi.");
@@ -232,7 +291,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, { dryRun: true }),
       groupMessage(),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
   });
@@ -246,7 +305,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, { configuredGroups: new Map() }),
       groupMessage(),
     );
-    await flush();
+    await flushQuiet();
 
     expect(recorder.providerIdsRequested).toEqual([]);
     expect(transport.sentMessages).toEqual([]);
@@ -288,7 +347,10 @@ describe("handleIncomingMessage", () => {
         isCommand: true,
       }),
     );
-    await flush();
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
   });
@@ -306,7 +368,13 @@ describe("handleIncomingMessage", () => {
     const { factory } = createFakeRockySession({ events });
 
     handleIncomingMessage(baseDeps(transport, factory), groupMessage());
-    await flush();
+    // The sticker is a *second* send, after the text — polling on the text alone
+    // returns while the sticker is still in flight, which then reads as "no
+    // sticker was sent" and is indistinguishable from a real regression.
+    await flushUntil(
+      () => transport.sentStickers.length >= 1,
+      "transport.sentStickers to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya found three tasks.");
@@ -325,7 +393,7 @@ describe("handleIncomingMessage", () => {
     const { factory } = createFakeRockySession({ events });
 
     handleIncomingMessage(baseDeps(transport, factory), groupMessage());
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages[0]?.text).toBe("hello");
     expect(transport.sentStickers).toEqual([]);
@@ -344,7 +412,7 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, { dryRun: true }),
       groupMessage(),
     );
-    await flush();
+    await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
     expect(transport.sentStickers).toEqual([]);
@@ -369,7 +437,10 @@ describe("handleIncomingMessage", () => {
         },
       }),
     );
-    await flush();
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya sees a picture!");
@@ -394,7 +465,10 @@ describe("handleIncomingMessage", () => {
         }),
         groupMessage({ isMentioned: false, isCommand: false }),
       );
-      await flush();
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
 
       expect(transport.sentMessages).toHaveLength(1);
       expect(transport.sentMessages[0]?.text).toBe("Anya jumps in uninvited.");
@@ -411,7 +485,7 @@ describe("handleIncomingMessage", () => {
         }),
         groupMessage({ isMentioned: false, isCommand: false }),
       );
-      await flush();
+      await flushQuiet();
 
       expect(transport.sentMessages).toEqual([]);
     });
@@ -441,7 +515,7 @@ describe("handleIncomingMessage", () => {
           isCommand: false,
         }),
       );
-      await flush();
+      await flushQuiet();
 
       expect(ruleCalled).toBe(false);
       expect(transport.sentMessages).toEqual([]);
@@ -449,19 +523,24 @@ describe("handleIncomingMessage", () => {
   });
 
   describe("multi-group domain threading", () => {
-    it("honours a domain-scoped grant from a group tagged with that domain, and denies it from an org-wide group", async () => {
-      // Several sequential inserts plus two full handleIncomingMessage
-      // cycles against a real DB — the default 5000ms proved too tight
-      // against a network-hop DB (Neon), same reasoning as flush()'s delay.
+    it("honours a Pipedream connection scoped to one domain-tagged group, and denies it from an org-wide group", async () => {
+      // Rewritten 2026-08-13 (plan 0003): this used to prove a domain-scoped
+      // `notion_write` role_grant threading into `resolveSessionTools`'
+      // Notion server. Notion is gone; third-party tool visibility is now
+      // governed entirely by a Pipedream connection's own scope row, never by
+      // a `CapabilityKey` — `identity/capabilities.live.test.ts` already
+      // covers domain-scoped role_grant resolution on its own, independent of
+      // any MCP server, so that half of the original intent has coverage
+      // elsewhere. What still needs proving end to end is that a connection
+      // scoped to `group:<X>` is visible from a message in X and denied from
+      // an org-wide group — the same "multi-group domain threading" shape,
+      // on the mechanism that actually governs it now.
       const web3Jid = toJid("919876500061@s.whatsapp.net");
       await handle.db
         .insert(contacts)
         .values({ jid: web3Jid })
         .onConflictDoNothing({ target: contacts.jid });
 
-      // Idempotent for the same reason the organization insert above is: a
-      // run that dies partway leaves this row behind, and a bare insert then
-      // fails every subsequent run on the unique (organization_id, slug).
       const [web3Domain] = await handle.db
         .insert(domains)
         .values({ organizationId, slug: "web3", name: "Web3" })
@@ -472,41 +551,63 @@ describe("handleIncomingMessage", () => {
         .returning();
       if (!web3Domain) throw new Error("expected an inserted domain");
 
-      const [domainLeadTier] = await handle.db
-        .insert(roleTiers)
-        .values({
-          organizationId,
-          slug: "domain_lead",
-          name: "Domain Lead",
-          capabilities: { notion_write: true },
-        })
-        .returning();
-      if (!domainLeadTier) throw new Error("expected an inserted role tier");
-
-      await handle.db.insert(roleGrants).values({
-        organizationId,
-        contactJid: web3Jid,
-        domainId: web3Domain.id,
-        roleTierId: domainLeadTier.id,
-        source: "manual",
-      });
-
       const web3Group = {
         jid: toJid("120363111111111111@g.us"),
         label: "Web3",
         domainId: web3Domain.id,
-        audienceTiers: ["domain_lead"],
+        audienceTiers: [],
       };
-      const permissionRequest = [
-        {
-          id: "req-1" as const,
-          kind: "tool" as const,
-          toolName: "mcp__notion__API-retrieve-a-page",
-          input: {},
-        },
-      ];
 
-      // From the Web3 group: the domain-scoped grant applies — allowed.
+      // Entitlement half of `visibleTo`: web3Jid must currently be a member of
+      // web3Group, matching `identity/sync.ts`'s `loadGroupMemberships` read.
+      await handle.db
+        .insert(groupParticipants)
+        .values({ groupJid: web3Group.jid, contactJid: web3Jid })
+        .onConflictDoNothing({
+          target: [groupParticipants.groupJid, groupParticipants.contactJid],
+        });
+
+      const connection = await createConnection(handle.db, {
+        organizationId,
+        appSlug: "test_app",
+        connectorJid: web3Jid,
+      });
+      await setConnectionScope(handle.db, {
+        connectionId: connection.id,
+        target: { kind: "classification", classification: "read" },
+        scope: `group:${web3Group.jid}`,
+        setByJid: web3Jid,
+        reason: "live test",
+      });
+      await replaceToolCache(handle.db, () => new Date(), "test_app", [
+        {
+          toolName: "list_items",
+          description: null,
+          readOnlyHint: true,
+          destructiveHint: null,
+          idempotentHint: null,
+        },
+      ]);
+
+      const toolName = qualifyMcpTool(
+        pipedreamServerName(connection.id),
+        "list_items",
+      );
+      const permissionRequest = [
+        { id: "req-1" as const, kind: "tool" as const, toolName, input: {} },
+      ];
+      const pipedreamDeps: Partial<MessageHandlerDeps> = {
+        pipedream: {
+          clientId: "fake",
+          clientSecret: "fake",
+          projectId: "fake",
+          environment: "development",
+        },
+        mintPipedreamToken: () => Promise.resolve("fake-token-for-test"),
+      };
+
+      // From the Web3 group: the connection's group-scoped visibility
+      // applies — allowed.
       {
         const transport = createFakeTransport();
         await transport.start();
@@ -517,22 +618,18 @@ describe("handleIncomingMessage", () => {
         handleIncomingMessage(
           baseDeps(transport, factory, {
             configuredGroups: new Map([[web3Group.jid, web3Group]]),
-            // A non-empty token so resolveSessionTools actually includes the
-            // Notion server — baseDeps' default `{ token: "" }` means "no
-            // Notion server at all" (tools/notion/index.ts), which would
-            // make every scenario deny regardless of capabilities.
-            notion: { token: "fake-token-for-test" },
+            ...pipedreamDeps,
           }),
           groupMessage({ chatId: web3Group.jid, senderJid: web3Jid }),
         );
-        await flush();
+        await flushQuiet();
         expect(recorder.permissionExchanges[0]?.decision.behavior).toBe(
           "allow",
         );
       }
 
-      // From the plain (org-wide) test group: the Web3-scoped grant does
-      // not apply — denied, same as having no grant at all.
+      // From the plain (org-wide) test group: the connection's scope does not
+      // cover this room — denied, same as having no connection at all.
       {
         const transport = createFakeTransport();
         await transport.start();
@@ -541,14 +638,149 @@ describe("handleIncomingMessage", () => {
           permissionRequest,
         );
         handleIncomingMessage(
-          baseDeps(transport, factory, {
-            notion: { token: "fake-token-for-test" },
-          }),
+          baseDeps(transport, factory, pipedreamDeps),
           groupMessage({ senderJid: web3Jid }),
         );
-        await flush();
+        await flushQuiet();
         expect(recorder.permissionExchanges[0]?.decision.behavior).toBe("deny");
       }
     }, 20_000);
+  });
+});
+
+describe("[[retract]] — unsending a leak", () => {
+  /** Says something, then retracts it on the next turn. Returns a marker unique
+   * to this call, so an assertion can find *this* test's leak — these tests
+   * share one chat and retracted rows accumulate across them. */
+  async function leakThenRetract(
+    transport: ReturnType<typeof createFakeTransport>,
+    marker = randomUUID().slice(0, 8),
+  ) {
+    const leak = createFakeRockySession({
+      events: [
+        {
+          type: "text_delta",
+          text: `Rahul is vegetarian and avoids dairy ${marker}.`,
+        },
+        { type: "result", subtype: "success", isError: false },
+      ],
+    });
+    handleIncomingMessage(baseDeps(transport, leak.factory), groupMessage());
+    // Poll for the leak's own send rather than sleeping past it: the retract turn
+    // below can only find a run to delete once this message is recorded.
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "the leak to be sent",
+    );
+
+    const retract = createFakeRockySession({
+      events: [
+        {
+          type: "text_delta",
+          text: "You're right, that wasn't mine to say here. [[retract]]",
+        },
+        { type: "result", subtype: "success", isError: false },
+      ],
+    });
+    handleIncomingMessage(baseDeps(transport, retract.factory), groupMessage());
+    // Wait for the retract turn's own reply, which `handle-message.ts` sends
+    // *after* the delete attempt and the `markRetracted` that follows it — so its
+    // arrival is the signal that the whole retraction path has run, in both the
+    // succeeded and the refused case.
+    //
+    // Both of the callers that read the database rather than the transport were
+    // failing before this. They ran their query the moment the helper returned,
+    // and the helper's fixed 8s wait was not enough for the retract turn's chain
+    // to reach `markRetracted` — so "no retracted row" and "no couldn't-unsend
+    // note" were both just reads that arrived early. The sibling test that polls
+    // `deletedMessages` passed throughout, which is what made this look like a
+    // product bug rather than a racing assertion.
+    await flushUntil(
+      () => transport.sentMessages.length >= 2,
+      "the retract turn's reply",
+    );
+    return marker;
+  }
+
+  it("deletes the leaked message and strips the marker from what it says", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    await leakThenRetract(transport);
+
+    // The leak is gone from the chat...
+    expect(transport.deletedMessages).toHaveLength(1);
+    expect(transport.deletedMessages[0]?.chatId).toBe(groupJid);
+    expect(transport.deletedMessages[0]?.providerMessageId).toBeTruthy();
+
+    // ...and the marker never reaches the group as literal text.
+    const reply = transport.sentMessages[1]?.text ?? "";
+    expect(reply).not.toContain("[[");
+    expect(reply).toContain("wasn't mine to say here");
+  });
+
+  it("marks the row retracted but keeps its body, so the record outlives the message", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    const marker = await leakThenRetract(transport);
+
+    const rows = await handle.db
+      .select({
+        body: messages.body,
+        retractedAt: messages.retractedAt,
+      })
+      .from(messages)
+      .where(eq(messages.chatId, groupJid));
+
+    const retracted = rows.filter(
+      (r) => r.retractedAt !== null && (r.body ?? "").includes(marker),
+    );
+    expect(retracted).toHaveLength(1);
+    // Deliberately still readable: retraction removes it from WhatsApp, not
+    // from the record, or "delete that" becomes a way to erase what Anya
+    // disclosed.
+    expect(retracted[0]?.body).toContain("vegetarian");
+  });
+
+  it("says it could not unsend when WhatsApp refuses, instead of implying it worked", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    transport.failNextDelete();
+    await leakThenRetract(transport);
+
+    expect(transport.deletedMessages).toHaveLength(0);
+    // "I've removed that" while the message is still on everyone's screen is a
+    // worse failure than the leak, because the person stops worrying about it.
+    expect(transport.sentMessages[1]?.text ?? "").toMatch(/couldn't unsend/i);
+  });
+
+  it("never reaches back past the last human message", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+
+    // An older exchange of Anya's, then a human message, then the leak.
+    const older = createFakeRockySession({
+      events: [
+        { type: "text_delta", text: "An earlier, unrelated answer." },
+        { type: "result", subtype: "success", isError: false },
+      ],
+    });
+    handleIncomingMessage(baseDeps(transport, older.factory), groupMessage());
+    // Waits for the *older* turn's own reply, not for a deletion — nothing has
+    // been retracted at this point, and polling for one here waited out the
+    // whole timeout.
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "the older turn's reply",
+    );
+
+    await leakThenRetract(transport);
+    await flushUntil(
+      () => transport.deletedMessages.length >= 1,
+      "the retraction to delete something",
+    );
+
+    // Only the leak. Retraction is for what she just said — not a way to sweep
+    // a conversation.
+    expect(transport.deletedMessages).toHaveLength(1);
   });
 });

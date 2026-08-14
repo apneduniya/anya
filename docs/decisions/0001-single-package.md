@@ -12,7 +12,7 @@ between repos without friction.
 But Anya is architecturally different: it is **one long-running process** holding a WhatsApp
 socket (`architecture.md` §1). There is no second deployable, no library published for external
 consumption, and no independent release cadence between parts. The module boundaries that matter
-— `transport/`, `social/publish/`, `social/listen/` — are enforced by a one-way dependency rule
+— `transport/`, `tools/pipedream/`, `agent/` — are enforced by a one-way dependency rule
 and explicit public surfaces, not by package manifests.
 
 Rocky's workspace exists because it genuinely ships several artifacts (an Electron app plus four

@@ -6,13 +6,19 @@
  * directory plus one line here.
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
+import { runSchedulerTick } from "./scheduler/tick.js";
+import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
+import { mintAccessToken } from "./tools/pipedream/client.js";
 import {
   createRockyProxy,
   resolveDefaultProvider,
 } from "./agent/rocky/index.js";
+import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
+import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
+import { createOpenAiEmbedder } from "./embeddings/index.js";
 import type { ChapterGroup } from "./identity/groups.js";
 import {
   getChapterGroups,
@@ -41,6 +47,10 @@ const GROUP_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
 /** Force-exit if graceful shutdown hasn't completed within this long. */
 const SHUTDOWN_WATCHDOG_MS = 10_000;
+
+/** How often the scheduler checks for due automations (plan 0004) — cron
+ * granularity is minute-level, so anything finer buys nothing. */
+const AUTOMATION_SCHEDULER_INTERVAL_MS = 60 * 1000;
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -74,6 +84,14 @@ async function main(): Promise<void> {
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
+  );
+
+  // Non-fatal, unlike the provider check above: a deployment with no usable
+  // API key still replies, it just cannot learn or accept a confirmation. Said
+  // loudly at boot so that degraded mode is a choice rather than a discovery.
+  await checkClassifierReadiness(
+    { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+    { log },
   );
 
   const handle = connect(config.databaseUrl);
@@ -132,14 +150,33 @@ async function start({
     log.warn("ANYA_DRY_RUN is on — nothing will be sent");
   if (config.safety.shadowMode)
     log.warn("ANYA_SHADOW_MODE is on — proactive output goes to DM");
-  // `scripts/mock-whatsapp.ts` has warned about this since it was written;
-  // production did not, so a deploy with no token silently had no Notion
-  // capability at all and nothing said why (tools/notion/index.ts returns
-  // `undefined`, and capabilities.ts then resolves to no tools).
-  if (!config.notion.token)
+  // Same absent-means-disabled posture Notion used to have: an unconfigured
+  // deployment logs once, at boot, rather than every turn silently reaching
+  // for a broker that was never set up.
+  if (!config.pipedream.clientId)
     log.warn(
-      "NOTION_TOKEN is not set — Anya will have no Notion tools; anyone asking her to read or write the task board will be told the tool isn't available",
+      "PIPEDREAM_CLIENT_ID is not set — Anya will have no third-party app tools at all (Notion, Calendar, and everything else now route through Pipedream, plan 0003)",
     );
+
+  // Same absent-means-disabled posture as Notion above — an unconfigured
+  // deployment logs once, at boot, and simply never captures attachments,
+  // rather than every single inbound message silently failing to capture
+  // with no explanation anywhere.
+  const r2Config = {
+    accountId: config.attachments.r2AccountId,
+    accessKeyId: config.attachments.r2AccessKeyId,
+    secretAccessKey: config.attachments.r2SecretAccessKey,
+    bucketName: config.attachments.r2BucketName,
+    endpoint: config.attachments.r2Endpoint,
+  };
+  const attachmentStore = isR2Configured(r2Config)
+    ? createR2AttachmentStore(r2Config)
+    : null;
+  if (attachmentStore === null) {
+    log.warn(
+      "R2 attachment storage is not fully configured — inbound images/documents/etc. will not be captured for the chat archive",
+    );
+  }
 
   // Resolved once at boot, not per message: a malformed WHATSAPP_GROUP_JID is a
   // config mistake worth failing fast on, not a per-message exception (an
@@ -223,6 +260,14 @@ async function start({
   const { rules: groupTriggerRules, volumeTracker } =
     await buildGroupTriggerSetup(config, { clock: systemClock, log });
 
+  // ADR 0014: the only place an embedding vendor is chosen. `null` when
+  // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram
+  // rather than failing — the pre-embedding behaviour.
+  const embedder =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
+
   const messageHandlerDeps = {
     db,
     clock: systemClock,
@@ -233,7 +278,18 @@ async function start({
     organization,
     configuredGroups,
     configuredOrganiserDmJid,
-    notion: { token: config.notion.token },
+    pipedream: config.pipedream.clientId
+      ? {
+          clientId: config.pipedream.clientId,
+          clientSecret: config.pipedream.clientSecret,
+          projectId: config.pipedream.projectId,
+          environment: config.pipedream.environment,
+        }
+      : null,
+    nodeEnv: config.nodeEnv,
+    mintPipedreamToken: mintAccessToken,
+    defaultCountry: config.phoneDefaultCountry,
+    embedder,
     mainModel: config.model.main,
     provider,
     confirmationClassifier: {
@@ -242,7 +298,13 @@ async function start({
     },
     groupTriggerRules,
     volumeTracker,
+    // A rolling 24-hour window per contact. Generous enough that a real
+    // conversation never notices it, small enough that a stuck client or a
+    // bored member cannot open unbounded sessions overnight.
+    dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
+    maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
+    attachmentStore,
   };
 
   transport.onMessage((message) => {
@@ -277,6 +339,32 @@ async function start({
     runGroupSync();
     const syncTimer = setInterval(runGroupSync, GROUP_SYNC_INTERVAL_MS);
     syncTimer.unref();
+  }
+
+  // Needs a resolved organization (`automations.organization_id` is NOT
+  // NULL) — absent that, there is nowhere for a `create_automation` call to
+  // have stored anything yet, so there is nothing to poll for.
+  if (organization) {
+    const orgId = organization.id;
+    const runTick = (): void => {
+      void runSchedulerTick({
+        db,
+        clock: systemClock,
+        log,
+        sessionFactory,
+        mainModel: config.model.main,
+        provider,
+        whatsapp: transport,
+        organizationId: orgId,
+      }).catch((err: unknown) => {
+        log.error({ err }, "scheduler tick failed");
+      });
+    };
+    const schedulerTimer = setInterval(
+      runTick,
+      AUTOMATION_SCHEDULER_INTERVAL_MS,
+    );
+    schedulerTimer.unref();
   }
 
   let shuttingDown = false;
@@ -345,8 +433,11 @@ async function start({
   process.once("SIGTERM", () => runShutdown("SIGTERM"));
 
   // TODO(build order, docs/architecture.md §9): transport/ + trigger gate +
-  // identity/ + agent/ + Notion MCP done (phases 2-4) → social/publish/
-  // (X first) → social/listen/ + insights/ → scheduler/ + rules/
+  // identity/ + agent/ + Pipedream MCP (tools/pipedream/, tools/connections/,
+  // tools/automations/) done (phases 2-4, plans 0003-0004) → scheduler/ +
+  // rules/. social/publish/, social/listen/, and insights/ were removed
+  // entirely 2026-08-14 — see AGENTS.md's note — in favour of going through a
+  // real Pipedream connection directly.
 }
 
 main().catch((error: unknown) => {

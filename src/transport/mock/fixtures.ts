@@ -43,6 +43,20 @@ const PRIYA_JID = toJid("919999000010@s.whatsapp.net");
  * `mockGroup()` further down can never silently drift apart either. */
 const MOCK_GROUP_JID = toJid("999900000001@g.us");
 
+/**
+ * A **second** group, added 2026-08-12 so the mock can exercise the thing
+ * plan 0001 Phase 2 actually fixed: a memory or message scoped to one group
+ * must not surface in another (finding D1, scenarios S3/S4/S8). With a single
+ * group that is untestable by construction — every group JID matches — so the
+ * headline change of the phase had no end-to-end coverage at all.
+ *
+ * Domain-tagged to `design` while the first is org-wide, which also puts a
+ * domain-scoped group on the walkable path rather than only in a live test.
+ * Deliberately a *subset* of the cast (Priya, Rahul, Sara) so "member of A but
+ * not B" is a state the mock can actually reach.
+ */
+const MOCK_GROUP_2_JID = toJid("999900000002@g.us");
+
 export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
   slug: "anya-mock",
   name: "Anya Mock Testing Environment",
@@ -54,7 +68,14 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
   // end to end via `pnpm mock:whatsapp` even with just the one group; the
   // domain-scoped-group case is covered directly in
   // `handle-message.live.test.ts`'s "multi-group domain threading" test.
-  groups: [{ jid: MOCK_GROUP_JID, label: "GDG Example Chapter (mock)" }],
+  groups: [
+    { jid: MOCK_GROUP_JID, label: "GDG Example Chapter (mock)" },
+    {
+      jid: MOCK_GROUP_2_JID,
+      label: "Design Guild (mock)",
+      domainSlug: "design",
+    },
+  ],
   domains: [
     { slug: "web3", name: "Web3", category: "tech" },
     { slug: "design", name: "Design", category: "non-tech" },
@@ -179,7 +200,33 @@ export function mockGroup(): MockGroup {
   };
 }
 
-export { MOCK_GROUP_JID };
+/**
+ * The second group, with only part of the cast — Priya, Rahul and Sara. The
+ * exclusions are the point: Ananya, Vikram and Aditya are in the main group
+ * and not this one, which is the only way to test that a fact stated here
+ * stays here (S3), and that a non-member is refused (S4).
+ */
+export function mockGroup2(): MockGroup {
+  const members = new Set([
+    MOCK_PEOPLE[0]?.jid,
+    MOCK_PEOPLE[1]?.jid,
+    MOCK_PEOPLE[4]?.jid,
+  ]);
+  return {
+    jid: MOCK_GROUP_2_JID,
+    name: "Design Guild (mock)",
+    participants: MOCK_PEOPLE.filter((p) => members.has(p.jid)).map((p, i) => ({
+      jid: p.jid,
+      isAdmin: i === 0,
+    })),
+  };
+}
+
+export function mockGroups(): readonly MockGroup[] {
+  return [mockGroup(), mockGroup2()];
+}
+
+export { MOCK_GROUP_JID, MOCK_GROUP_2_JID };
 
 const SOURCE_SYSTEM = "mock_fixture";
 

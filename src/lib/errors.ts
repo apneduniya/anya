@@ -14,6 +14,20 @@ export type VendorFailure =
   | "not_found"
   | "unavailable"
   | "schema_mismatch"
+  /**
+   * The credential is valid but the account cannot pay — no credits, spend cap
+   * reached, plan expired.
+   *
+   * Distinct from `unauthorized` and from `schema_mismatch`, both of which it
+   * was previously conflated with, because the *operator action* differs and
+   * that is the only reason this taxonomy exists. `unauthorized` says "fix the
+   * key", `schema_mismatch` says "fix the request", and this says "the key and
+   * request are fine, go add credits". Observed 2026-08-12: an Anthropic
+   * billing failure arrived as HTTP 400 and was logged as `schema_mismatch`,
+   * which would send someone debugging the request shape for a problem that
+   * lives in a billing console.
+   */
+  | "billing"
   | "unknown";
 
 export interface ErrorContext {
@@ -71,6 +85,11 @@ function defaultRetryable(failure: VendorFailure): boolean {
     case "unauthorized":
     case "not_found":
     case "schema_mismatch":
+    // Not retryable on purpose, and not on a backoff either: retrying a
+    // billing failure burns a request per attempt and cannot succeed until a
+    // human tops up an account. The exhaustive switch is what forced this
+    // decision to be made rather than defaulted.
+    case "billing":
     case "unknown":
       return false;
   }
@@ -78,29 +97,3 @@ function defaultRetryable(failure: VendorFailure): boolean {
 
 /** Configuration or wiring is wrong. Never retryable; fail fast at boot. */
 export class ConfigError extends AnyaError {}
-
-/**
- * A guardrail refused an action: the FSM disallowed the rule in this state, the
- * proactive budget was spent, a dedupe key already existed, or a Notion override
- * suppressed it. Expected in normal operation — log at info, never at error.
- */
-export class SuppressedError extends AnyaError {
-  readonly reason: string;
-
-  constructor(reason: string, context: ErrorContext = {}) {
-    super(`suppressed: ${reason}`, context);
-    this.reason = reason;
-  }
-}
-
-/** The asker's role does not permit the requested intent (permissions-and-intents.md). */
-export class NotPermittedError extends AnyaError {
-  readonly intent: string;
-  readonly role: string;
-
-  constructor(intent: string, role: string) {
-    super(`role '${role}' may not '${intent}'`, { intent, role });
-    this.intent = intent;
-    this.role = role;
-  }
-}

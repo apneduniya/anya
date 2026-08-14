@@ -8,12 +8,21 @@
  * `confirmation.live.test.ts`) — a query keyed only by contact + tool name
  * would otherwise see another test's leftover rows.
  */
-import { eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PermissionRequest } from "@rocky-proxy/sdk";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import { contacts, pendingConfirmations } from "../db/schema.js";
+import { createLogger } from "../lib/logger.js";
+import {
+  contacts,
+  organizations,
+  pendingConfirmations,
+  pipedreamConnections,
+  pipedreamToolCache,
+} from "../db/schema.js";
+import { qualifyMcpTool } from "./capabilities.js";
+import { pipedreamServerName } from "../tools/pipedream/index.js";
 import { toJid } from "../transport/jid.js";
 import {
   createPendingConfirmation,
@@ -23,7 +32,29 @@ import {
 import { buildPermissionHandler } from "./permissions.js";
 
 const config = loadConfig();
+const log = createLogger({ level: "silent", pretty: false });
 let handle: DbHandle;
+let organizationId: string;
+
+/** A real Pipedream connection + a cached read-only tool, so the
+ * "unrecognised server" classify branch has something genuine to look up —
+ * this file's own tests used to lean on Notion's hardcoded classifier for
+ * exactly this, which no longer exists (plan 0003). A *write*-classified
+ * tool needs no fixture at all: an unknown connection id or an uncached tool
+ * both correctly default to "write" (ADR 0011 §4's fail-safe), so the write
+ * tests below use an arbitrary connection id with nothing seeded for it. */
+let readConnectionId: string;
+const READ_TOOL_NAME = "list_pages";
+const WRITE_TOOL_NAME = "delete_page";
+function readToolName(): string {
+  return qualifyMcpTool(pipedreamServerName(readConnectionId), READ_TOOL_NAME);
+}
+function writeToolName(): string {
+  return qualifyMcpTool(
+    pipedreamServerName("00000000-0000-0000-0000-000000000000"),
+    WRITE_TOOL_NAME,
+  );
+}
 
 const jids = {
   wrongKind: toJid("919876500031@s.whatsapp.net"),
@@ -59,6 +90,35 @@ beforeAll(async () => {
     .insert(contacts)
     .values(Object.values(jids).map((jid) => ({ jid })))
     .onConflictDoNothing({ target: contacts.jid });
+
+  const [org] = await handle.db
+    .insert(organizations)
+    .values({
+      slug: `permissions-live-test-${Date.now()}`,
+      name: "Permissions Live Test",
+    })
+    .returning({ id: organizations.id });
+  if (!org) throw new Error("fixture organization insert returned no row");
+  organizationId = org.id;
+
+  const [connection] = await handle.db
+    .insert(pipedreamConnections)
+    .values({
+      organizationId,
+      appSlug: "test_app",
+      connectorJid: jids.readAllowed,
+    })
+    .returning({ id: pipedreamConnections.id });
+  if (!connection) throw new Error("fixture connection insert returned no row");
+  readConnectionId = connection.id;
+
+  await handle.db.insert(pipedreamToolCache).values({
+    appSlug: "test_app",
+    toolName: READ_TOOL_NAME,
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: null,
+  });
 });
 
 afterAll(async () => {
@@ -69,6 +129,15 @@ afterAll(async () => {
   await handle.db
     .delete(pendingConfirmations)
     .where(inArray(pendingConfirmations.contactJid, jidValues));
+  await handle.db
+    .delete(pipedreamToolCache)
+    .where(eq(pipedreamToolCache.appSlug, "test_app"));
+  await handle.db
+    .delete(pipedreamConnections)
+    .where(eq(pipedreamConnections.organizationId, organizationId));
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, jidValues));
   await handle.close();
 });
@@ -80,7 +149,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(new Date()),
       senderJid: jids.wrongKind,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      permittedTools: new Set([readToolName()]),
+      log,
       dryRun: false,
     });
     const decision = await handler({
@@ -98,12 +168,11 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(new Date()),
       senderJid: jids.notAllowed,
       chatId: testChat,
-      allowedTools: new Set([]), // nothing allowed
+      permittedTools: new Set([]),
+      log, // nothing allowed
       dryRun: false,
     });
-    const decision = await handler(
-      toolRequest("mcp__notion__API-retrieve-a-page"),
-    );
+    const decision = await handler(toolRequest(readToolName()));
     expect(decision.behavior).toBe("deny");
   });
 
@@ -114,12 +183,11 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.readAllowed,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-retrieve-a-page"]),
+      permittedTools: new Set([readToolName()]),
+      log,
       dryRun: false,
     });
-    const decision = await handler(
-      toolRequest("mcp__notion__API-retrieve-a-page"),
-    );
+    const decision = await handler(toolRequest(readToolName()));
     expect(decision.behavior).toBe("allow");
     const open = await loadOpenConfirmation(
       handle.db,
@@ -137,11 +205,12 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.writeDenied,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-post-page"]),
+      permittedTools: new Set([writeToolName()]),
+      log,
       dryRun: false,
     });
     const decision = await handler(
-      toolRequest("mcp__notion__API-post-page", { title: "New task" }),
+      toolRequest(writeToolName(), { title: "New task" }),
     );
     expect(decision.behavior).toBe("deny");
     if (decision.behavior === "deny") {
@@ -153,7 +222,10 @@ describe("buildPermissionHandler", () => {
       jids.writeDenied,
       testChat,
     );
-    expect(open?.toolName).toBe("API-post-page");
+    // Stored qualified, not bare — plan 0003 §5 edge case 6: two Pipedream
+    // connections can share a bare tool name, and keying on the bare name
+    // would let an approval for one silently unlock the other.
+    expect(open?.toolName).toBe(writeToolName());
   });
 
   it("allows a write-classified tool once approved, and consumes the approval", async () => {
@@ -161,7 +233,7 @@ describe("buildPermissionHandler", () => {
     await createPendingConfirmation(handle.db, fixedClock(now), {
       contactJid: jids.writeApproved,
       chatId: testChat,
-      toolName: "API-post-page",
+      toolName: writeToolName(),
       description: "create a task",
       inputSnapshot: {},
     });
@@ -179,14 +251,15 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.writeApproved,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-post-page"]),
+      permittedTools: new Set([writeToolName()]),
+      log,
       dryRun: false,
     });
-    const first = await handler(toolRequest("mcp__notion__API-post-page"));
+    const first = await handler(toolRequest(writeToolName()));
     expect(first.behavior).toBe("allow");
 
     // Consumed — a second attempt must ask again, not reuse the same approval.
-    const second = await handler(toolRequest("mcp__notion__API-post-page"));
+    const second = await handler(toolRequest(writeToolName()));
     expect(second.behavior).toBe("deny");
   });
 
@@ -197,7 +270,8 @@ describe("buildPermissionHandler", () => {
       clock: fixedClock(now),
       senderJid: jids.dryRun,
       chatId: testChat,
-      allowedTools: new Set(["mcp__notion__API-delete-a-block"]),
+      permittedTools: new Set([writeToolName()]),
+      log,
       dryRun: true,
     });
     const before = await handle.db
@@ -205,9 +279,7 @@ describe("buildPermissionHandler", () => {
       .from(pendingConfirmations)
       .where(eq(pendingConfirmations.contactJid, jids.dryRun));
 
-    const decision = await handler(
-      toolRequest("mcp__notion__API-delete-a-block"),
-    );
+    const decision = await handler(toolRequest(writeToolName()));
     expect(decision.behavior).toBe("deny");
     if (decision.behavior === "deny") {
       expect(decision.message).toContain("Dry run");
@@ -218,5 +290,94 @@ describe("buildPermissionHandler", () => {
       .from(pendingConfirmations)
       .where(eq(pendingConfirmations.contactJid, jids.dryRun));
     expect(after.length).toBe(before.length);
+  });
+});
+
+describe("the handler fails closed (layer 3 is the only thing below it)", () => {
+  it("denies a built-in tool, which is present in every session and permitted by nothing", async () => {
+    // Not hypothetical. Rocky passes no `--tools`, so `Bash` is live in every
+    // session on the deployment host; this deny is what stops it.
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.notAllowed,
+      chatId: testChat,
+      permittedTools: new Set([readToolName()]),
+      log,
+      dryRun: false,
+    });
+    for (const builtin of ["Bash", "Write", "Edit", "Read"]) {
+      const decision = await handler(toolRequest(builtin));
+      expect(decision.behavior).toBe("deny");
+    }
+  });
+
+  it("denies rather than throws when the database is unreachable", async () => {
+    // A write-classified call has to touch `pending_confirmations`. If that
+    // throws, the CLI receives a control_response of subtype `error`, and what
+    // it does with that is undocumented — so the handler must resolve the
+    // ambiguity itself and deny.
+    const broken = {
+      transaction: () => {
+        throw new Error("simulated: connection terminated unexpectedly");
+      },
+      select: () => {
+        throw new Error("simulated: connection terminated unexpectedly");
+      },
+    } as unknown as typeof handle.db;
+
+    const handler = buildPermissionHandler({
+      db: broken,
+      clock: fixedClock(new Date()),
+      senderJid: jids.writeDenied,
+      chatId: testChat,
+      permittedTools: new Set([writeToolName()]),
+      log,
+      dryRun: false,
+    });
+    const decision = await handler(toolRequest(writeToolName()));
+    expect(decision.behavior).toBe("deny");
+    expect(decision.behavior === "deny" ? decision.message : "").toMatch(
+      /could not verify permission/i,
+    );
+  });
+});
+
+describe("the confirmation row is readable after the fact", () => {
+  it("records the arguments in the description, not only in input_snapshot", async () => {
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.writeDenied,
+      chatId: testChat,
+      permittedTools: new Set(["mcp__memory__share"]),
+      log,
+      dryRun: false,
+    });
+
+    await handler({
+      id: "req-desc",
+      kind: "tool",
+      toolName: "mcp__memory__share",
+      input: {
+        memoryId: "abc-123",
+        reason: "asked in the group",
+        // Nested, so deliberately omitted from the summary — the full arguments
+        // are already kept verbatim in `input_snapshot`.
+        target: { kind: "group", label: "Design" },
+      },
+    });
+
+    const [row] = await handle.db
+      .select({ description: pendingConfirmations.description })
+      .from(pendingConfirmations)
+      .where(eq(pendingConfirmations.contactJid, jids.writeDenied))
+      .orderBy(desc(pendingConfirmations.createdAt))
+      .limit(1);
+
+    // A real row from a live share read `use the tool "Share"` — true, and
+    // useless for answering "what was approved" after an incident.
+    expect(row?.description).toContain("memoryId=abc-123");
+    expect(row?.description).toContain("reason=asked in the group");
   });
 });

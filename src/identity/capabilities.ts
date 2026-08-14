@@ -20,7 +20,8 @@ import type { Jid } from "../transport/types.js";
 export const CAPABILITY_KEYS = [
   /** What's happening, who owns what. */
   "ask_status",
-  /** `/whatdoyouknow`, `/forget` — a person's own memory record. */
+  /** `whatdoyouknow`, `forget` (model-callable tools, not slash commands) — a
+   * person's own memory record. */
   "ask_own_memory",
   /** Event analytics, aggregates only — no per-person breakdown. */
   "ask_insight_summary",
@@ -28,7 +29,10 @@ export const CAPABILITY_KEYS = [
    * granting this without ask_insight_summary is a config mistake this
    * module does not correct for — see the header note on explicit mapping. */
   "ask_insight_full",
-  /** Create/edit Notion tasks, assign owners. */
+  /** Create/edit tasks, assign owners — whichever task-tracking app the
+   * organization actually connected (Notion originally, but never assumed;
+   * AGENTS.md rule 4). Key name predates that generalisation; not renamed
+   * without a reason to touch every seeded org profile that already sets it. */
   "notion_write",
   /** Post to LinkedIn / X / Instagram. Irreversible and public — see
    * permissions-and-intents.md on why this stays the most tightly held key. */
@@ -37,6 +41,37 @@ export const CAPABILITY_KEYS = [
   "event_admin",
   /** Widen a memory's scope (e.g. private -> group). */
   "memory_promote",
+  /** Query a `rapport`-kind memory ABOUT SOMEONE ELSE. Never gates a
+   * person's own record — self-inspection (`whatdoyouknow`) always shows a
+   * subject their own rapport rows regardless of this capability
+   * (agents/architecture/memory.md, "the rapport exception"). */
+  "ask_rapport_memory",
+  /**
+   * Create role tiers, set their rank, and grant or revoke them — including
+   * the bulk "make everyone in this group a core member" path (plan 0001
+   * §6b). Write-classified, so every use routes through the confirmation
+   * gate like any other write.
+   *
+   * Holding this key is necessary but never sufficient: `role_tiers.rank`
+   * bounds it. You may only assign, create, or re-rank a tier strictly below
+   * your own rank — the Discord rule — so the key answers "may you manage
+   * roles at all" and the rank answers "which ones". Two independent checks,
+   * because a single unbounded "can manage roles" permission is exactly how
+   * a mid-level holder mints a senior one.
+   *
+   * The capabilities a newly created tier may hold are additionally capped at
+   * the actor's own set: you cannot mint a role that can do something you
+   * cannot, then hand it to someone else.
+   */
+  "manage_roles",
+  /** Search the raw chat/attachment archive (`archive/repository.ts`) —
+   * gates whether the tool exists at all, universally granted by default.
+   * The real protection is inside the query itself, not this key: a group
+   * message is visible to any asker; a DM message is visible only to its
+   * own participant or an asker holding `event_admin` (the same "counts as
+   * organiser" rule memory.md's recall path uses) — enforced regardless of
+   * whether this capability is held. */
+  "ask_chat_history",
 ] as const;
 
 export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];
@@ -92,4 +127,42 @@ export async function resolveCapabilities(
     }
   }
   return granted;
+}
+
+/**
+ * Every role tier a contact currently holds, in **any** domain — what a
+ * `role`-subject grant is matched against (plan 0001 §4.1b, S14/S15).
+ *
+ * Separate from `resolveCapabilities` rather than folded into it, even though
+ * both walk the same join: that function deliberately collapses tiers into a
+ * flat capability set, because *which* tier granted a key is irrelevant to
+ * whether the key is held. Grant matching needs the opposite — the tier
+ * identity itself, with the capabilities discarded.
+ *
+ * **Domain is deliberately ignored here, unlike `resolveCapabilities`.** That
+ * asymmetry is not an oversight, it follows from the schema:
+ * `scope_grants.subject_role_tier_id` names a tier with no domain qualifier, so
+ * a role grant means "anyone holding this tier", full stop. Filtering by domain
+ * would make the Design domain lead miss a grant addressed to their own tier,
+ * which is a silent under-match — the row simply never appears and nothing
+ * reports why. If per-domain role grants are wanted later, the *grant* needs a
+ * domain column; it is not something this query can decide.
+ */
+export async function loadHeldRoleTierIds(
+  db: Db,
+  organizationId: string,
+  contactJid: Jid,
+): Promise<ReadonlySet<string>> {
+  const rows = await db
+    .select({ roleTierId: roleGrants.roleTierId })
+    .from(roleGrants)
+    .where(
+      and(
+        eq(roleGrants.organizationId, organizationId),
+        eq(roleGrants.contactJid, contactJid),
+        isNull(roleGrants.revokedAt),
+      ),
+    );
+
+  return new Set(rows.map((r) => r.roleTierId));
 }

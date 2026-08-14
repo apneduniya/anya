@@ -19,10 +19,12 @@
 import { randomUUID } from "node:crypto";
 import { VendorError } from "../../lib/errors.js";
 import type {
+  AttachmentKind,
   ConnectionState,
   GroupParticipant,
   InboundMessage,
   Jid,
+  SendAttachmentOptions,
   SendOptions,
   SendResult,
   TransportCapabilities,
@@ -68,6 +70,12 @@ export interface MockTransport extends WhatsAppTransport {
   readonly groups: readonly MockGroup[];
   readonly sentMessages: readonly { chatId: Jid; text: string }[];
   readonly sentStickers: readonly { chatId: Jid; source: Buffer }[];
+  readonly sentAttachments: readonly {
+    chatId: Jid;
+    kind: AttachmentKind;
+    body: Buffer;
+    mimeType: string;
+  }[];
 }
 
 const MOCK_CAPABILITIES: TransportCapabilities = {
@@ -77,6 +85,8 @@ const MOCK_CAPABILITIES: TransportCapabilities = {
   fetchHistory: false,
   groupAdminFlags: true,
   stickers: true,
+  attachments: true,
+  deleteForEveryone: true,
 };
 
 function displayNameFor(seed: MockTransportSeed, jid: Jid): string {
@@ -94,6 +104,13 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const sent: { chatId: Jid; text: string }[] = [];
   const sentStickers: { chatId: Jid; source: Buffer }[] = [];
+  const deletedMessages: { chatId: Jid; providerMessageId: string }[] = [];
+  const sentAttachments: {
+    chatId: Jid;
+    kind: AttachmentKind;
+    body: Buffer;
+    mimeType: string;
+  }[] = [];
   let state: ConnectionState = { status: "disconnected" };
 
   function setState(next: ConnectionState): void {
@@ -145,6 +162,16 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       return { providerMessageId: randomUUID() };
     },
 
+    async deleteMessage(chatId: Jid, providerMessageId: string) {
+      process.stdout.write(
+        `\n[Anya deleted a message for everyone in ${chatId}]\n`,
+      );
+
+      deletedMessages.push({ chatId, providerMessageId });
+
+      return true;
+    },
+
     async sendSticker(
       chatId: Jid,
       source: Buffer,
@@ -168,6 +195,28 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       return { providerMessageId: randomUUID() };
     },
 
+    async sendAttachment(
+      chatId: Jid,
+      kind: AttachmentKind,
+      body: Buffer,
+      mimeType: string,
+      _options?: SendAttachmentOptions,
+    ): Promise<SendResult> {
+      if (state.status !== "connected") {
+        throw new VendorError({
+          vendor: "mock",
+          failure: "unavailable",
+          message: `cannot send while transport is ${state.status}`,
+          context: { chatId, status: state.status },
+        });
+      }
+      sentAttachments.push({ chatId, kind, body, mimeType });
+      process.stdout.write(
+        `\n[Anya → ${chatNameFor(seed, chatId)}]: (sent a ${kind}, ${mimeType}, ${body.byteLength} bytes)\n> `,
+      );
+      return { providerMessageId: randomUUID() };
+    },
+
     receiveMessage(input: ReceiveMessageInput) {
       const message: InboundMessage = {
         id: randomUUID(),
@@ -178,6 +227,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         kind: "text",
         text: input.text,
         image: null,
+        attachment: null,
         isMentioned: input.isMentioned ?? false,
         isCommand: input.isCommand ?? false,
         sentAt: new Date(),
@@ -198,6 +248,10 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
 
     get sentStickers() {
       return sentStickers;
+    },
+
+    get sentAttachments() {
+      return sentAttachments;
     },
   };
 }

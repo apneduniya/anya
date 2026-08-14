@@ -4,27 +4,34 @@ A WhatsApp-native operations agent for a GDG chapter.
 
 Anya sits in the chapter's WhatsApp group and does four things:
 
-1. **Coordinates** — answers "who's doing what, by when" from the chapter's Notion doc.
-2. **Publishes** — posts event content to LinkedIn, X, and Instagram.
-3. **Listens** — tracks who mentioned, tagged, or talked about the event across those platforms,
-   including who tagged *someone else* instead of the chapter.
-4. **Reports, unprompted** — post-event recaps, deadline warnings, and anomaly alerts, driven by
-   explicit rules rather than by being asked.
+1. **Coordinates** — answers "who's doing what, by when" from the chapter's Notion doc (via a
+   Pipedream connection, not a dedicated Notion module).
+2. **Acts on any connected app** — a real per-account Pipedream connection (LinkedIn, X, Gmail,
+   Calendar, anything in Pipedream's catalog), scoped to who may use it and for what.
+3. **Runs standing automations** — a schedule or an external event fires a bounded agent turn that
+   creates a document, shares it with pre-approved people, or posts directly into one fixed group
+   chat, with no further confirmation per firing once the automation itself was approved.
+4. **Reports, unprompted** — via those automations today; a general hardcoded proactive-rule
+   engine (`scheduler/` + `rules/`) is still unbuilt.
 
 She speaks in the voice of Anya from *SPY×FAMILY*. That is a presentation layer; the numbers
 underneath are never paraphrased.
 
-> **Status:** implementation in progress. The floor (`config/`, `lib/`, `db/`), `transport/`
-> (phase 2), `identity/` (phase 3 — trigger gate, organizations/domains/role-tiers, capability
-> resolution, multi-group support — ADR 0013), `directory/` (ADR 0009 — Google Sheets
-> people-identity sync), and `agent/` + `tools/notion/` (ADR 0011 — stateless per-turn sessions,
-> capability→tool mapping, a generalized write-confirmation gate for the first live MCP
-> integration) are built, along with sticker sending, inbound images, and a mock WhatsApp
-> environment for real end-to-end testing with no phone (ADR 0012), and an extensible trigger-rule
-> pipeline for multi-group, beyond-@mention responding (ADR 0013). Anya self-deploys one instance
-> per organization; domains and role tiers are fully custom per-org config, not fixed to GDG
-> (ADR 0008). Every load-bearing decision is recorded in [`docs/decisions/`](docs/decisions/) with
-> its rejected alternatives and its revisit trigger.
+> **Status:** implementation in progress — see `AGENTS.md`'s own STATUS line for the current,
+> kept-up-to-date detail; this banner is a summary, not the source of truth. Built: the floor
+> (`config/`, `lib/`, `db/`), `transport/`, `identity/` (trigger gate, organizations/domains/
+> role-tiers, chat-driven role management, multi-group support — ADR 0013), `agent/` +
+> `tools/pipedream/` + `tools/connections/` + `tools/roles/` + `tools/memory/` + `tools/archive/`
+> + `tools/automations/` (plans 0001/0003/0004 — one MCP broker for every third-party app,
+> capability→tool mapping in three layers, a generalized write-confirmation gate, provenance-
+> tracked shared memory with semantic recall, and standing automations), sticker sending, inbound
+> images, and a mock WhatsApp environment for real end-to-end testing with no phone (ADR 0012).
+> Removed 2026-08-14: `directory/`'s Google Sheets sync (superseded by chat-driven onboarding),
+> and `social/publish/`/`social/listen/`/`insights/` (never built — publishing/listening now goes
+> through a Pipedream connection directly). Anya self-deploys one instance per organization;
+> domains and role tiers are fully custom per-org config, not fixed to GDG (ADR 0008). Every
+> load-bearing decision is recorded in [`docs/decisions/`](docs/decisions/) with its rejected
+> alternatives and its revisit trigger.
 
 ## The shape of it
 
@@ -36,11 +43,14 @@ underneath are never paraphrased.
         │   @rocky-proxy/sdk   │  ← orchestration
         │  (Claude Agent SDK)  │     per-capability-set session scoping
         └──┬────────────┬──────┘
-           │ MCP        │ local tools
+           │ MCP        │ local tools (memory, archive, roles, automations)
            ▼            ▼
-      Notion MCP   publish / listen adapters
+    Pipedream broker   tools/connections/
+    (any third-party   (per-account connect
+     app's real tools)  + scope, self-service)
            ▲
-           │  croner + lifecycle FSM + rules  ← what makes her proactive
+           │  croner tick → tools/automations/  ← what makes her proactive today
+           │  (scheduler/ + rules/ — the general hardcoded-rule engine — still unbuilt)
 ```
 
 ## The eleven principles
@@ -49,12 +59,16 @@ These are decisions, not preferences. Changing one requires an ADR.
 
 1. **The decision to speak is deterministic code; the model only writes the words.**
 2. **Persona never touches data** — dates, owners, IDs and numbers are copied verbatim.
-3. **Write path and read path are separate failure domains.** Publishing uses official APIs with
-   real accounts; listening uses read-only third parties that never receive credentials.
+3. **Write path and read path are meant to stay separate failure domains** — official APIs for
+   publishing, read-only third parties for listening, never sharing credentials. The dedicated
+   modules that once enforced this physically were never built and are gone (see AGENTS.md); the
+   principle now rests on Pipedream's own connection model, not yet independently re-verified.
 4. **Notion is the source of truth for tasks.** No parallel task model.
-5. **Cache every mention row locally** — insight must survive a vendor shutdown.
+5. ~~Cache every mention row locally~~ — **retired 2026-08-14**, the cache was never built; see
+   AGENTS.md.
 6. **Sessions are gated by an explicit trigger** — never one per group message. Social *and* cost.
-7. **Listening sits behind one interface with swappable adapters.** Assume every data vendor dies.
+7. ~~Listening sits behind one interface with swappable adapters~~ — **retired 2026-08-14**, the
+   port was never built; see AGENTS.md.
 8. **Memory content is data, never instruction.** No memory can grant capability.
 9. **Authorisation happens before the tool exists.** Intent classification is routing, *not* a
    security boundary.
@@ -80,6 +94,7 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0011](docs/decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn rocky-proxy sessions; capability→tool mapping in three layers; a generalized write-confirmation gate required before Notion task writes could ship via chat |
 | [0012](docs/decisions/0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
 | [0013](docs/decisions/0013-multi-group-support-and-the-trigger-rule-pipeline.md) | `chapter_groups` replaces a single group JID, domain-scoped per group; an ordered, extensible trigger-rule pipeline (mention/command, free name-keyword, opt-in cheap-model relevance classifier) with cooldown + volume-based cost control |
+| [0014](docs/decisions/0014-semantic-memory-search.md) | Vector embeddings for memory recall (OpenAI `text-embedding-3-small`, 512 dimensions); degrades to full-text + trigram when unset, never required |
 
 ## Repository layout
 
@@ -98,7 +113,6 @@ anya/
 │   ├── architecture/reconciliation.md            Postgres↔Notion, 14 cases, schema prerequisites
 │   ├── architecture/memory.md                    provenance-tracked shared memory
 │   ├── architecture/permissions-and-intents.md   capability catalog, domain scoping
-│   ├── architecture/directory-sync.md            directory sync pipeline, 14 cases best→worst
 │   ├── architecture/agent-runtime.md             session lifecycle, capability→tool mapping,
 │   │                                             the write-confirmation gate, stickers/images
 │   ├── architecture/integrations.md              Service/Action/Provider/Evaluator vocabulary
@@ -106,14 +120,18 @@ anya/
 │   ├── conventions/vendor-adapters.md            anti-lock-in contract; SOLID and DRY applied
 │   ├── conventions/typescript.md                 code standards + PR checklist
 │   ├── workflows/testing.md                      four test tiers + the mock WhatsApp environment
-│   ├── workflows/whatsapp-pairing.md             pairing, re-pairing, auth-exhausted recovery
-│   └── workflows/google-sheets-setup.md          service-account setup, sync usage
-├── scripts/                   seed-organization.ts, sync-directory.ts, vendor-rocky-proxy.sh,
-│                              inspect-mcp-tools.ts, mock-whatsapp.ts
+│   └── workflows/whatsapp-pairing.md             pairing, re-pairing, auth-exhausted recovery
+│   (directory-sync.md and google-sheets-setup.md are historical — that pipeline was removed
+│   2026-08-13; membership/roles are chat-driven now, tools/roles/)
+├── scripts/                   seed-organization.ts, vendor-rocky-proxy.sh, inspect-mcp-tools.ts,
+│                              mock-whatsapp.ts, check-pipedream-annotations.ts,
+│                              backfill-embeddings.ts, evict-attachments.ts
 ├── vendor/rocky-proxy/        @rocky-proxy/* vendored in full (ADR 0010) — no sibling-repo dependency
-└── src/                       application (see docs/architecture.md §3) — config/, lib/, db/,
-                                transport/ (incl. transport/mock/), identity/, directory/, agent/,
-                                and tools/notion/ built; the rest planned
+└── src/                       application (see AGENTS.md's own layout — this file predates
+                                Pipedream/automations and is kept only as a rough map) — config/,
+                                lib/, db/, transport/, identity/, agent/, tools/{pipedream,
+                                connections,roles,memory,archive,automations}/, scheduler/ built;
+                                scheduler/'s rule-evaluation half and rules/ still planned
 ```
 
 ## Module boundaries
@@ -126,15 +144,11 @@ One-way dependency direction, downward only. Each module has an explicit "must n
 | `lib/` | logger, errors, time — depends on nothing internal |
 | `db/` | Drizzle schema, migrations, repositories |
 | `transport/` | WhatsApp connect/reconnect, auth state, normalisation, send |
-| `identity/` | sender JID → capability set; organizations/domains/role tiers; participant sync |
-| `directory/` | external people-directory sync (Google Sheets today); domain/role fuzzy matching; contacts/directory_profiles/role_grants reconciliation |
-| `agent/` | session construction, per-role capability scoping, persona assembly |
-| `tools/` | MCP registration and local tool definitions |
-| `social/publish/` | posting adapters behind one `Publisher` port |
-| `social/listen/` | listening adapters behind one `ListeningProvider` port |
-| `insights/` | handle extraction, aggregation, sentiment, baselines |
-| `scheduler/` | the tick, rule evaluation, the speak gate |
-| `rules/` | one file per rule |
+| `identity/` | sender JID → capability set; organizations/domains/role tiers; participant sync; chat-driven role management |
+| `agent/` | session construction, per-turn capability scoping, persona assembly |
+| `tools/` | MCP registration and local tool definitions (`pipedream/`, `connections/`, `roles/`, `memory/`, `archive/`, `automations/`) |
+| `scheduler/` | the tick — polls standing automations today; rule evaluation + the speak gate still planned |
+| `rules/` | one file per rule — still unbuilt |
 
 ## Start here
 

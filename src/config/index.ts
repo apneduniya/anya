@@ -4,11 +4,6 @@
  * Everything is parsed once at boot and handed downward as a typed value, so a
  * missing or malformed variable fails immediately with a readable message rather
  * than surfacing as `undefined` somewhere in a rule three hours later.
- *
- * Secrets are grouped by *failure domain*, not by convenience: `publish` and
- * `listen` are separate objects because the write path and the read path must
- * never share credentials (AGENTS.md rule 3). Keeping them apart in the type
- * makes an accidental cross-wiring a compile error rather than a policy note.
  */
 import { z } from "zod";
 
@@ -174,35 +169,51 @@ const schema = z.object({
       path: ["phoneNumber"],
     }),
 
-  notion: z.object({
-    token: z.string().default(""),
-    tasksDbId: z.string().default(""),
-    eventOpsDbId: z.string().default(""),
+  /**
+   * Pipedream Connect (plan 0003) — the single MCP broker replacing per-app
+   * servers. Same absent-means-disabled posture as `notion` above: an empty
+   * `clientId` means the feature simply does not activate rather than this
+   * failing boot, which matters because a chapter may run for a while with
+   * zero third-party integrations connected.
+   */
+  pipedream: z.object({
+    clientId: z.string().default(""),
+    clientSecret: z.string().default(""),
+    projectId: z.string().default(""),
+    environment: z.enum(["development", "production"]).default("development"),
   }),
 
-  /** Write path. Official APIs, real chapter accounts. Never shared with `listen`. */
-  publish: z.object({
-    uploadPostApiKey: z.string().default(""),
-    uploadPostProfile: z.string().default(""),
-    x: z.object({
-      apiKey: z.string().default(""),
-      apiSecret: z.string().default(""),
-      accessToken: z.string().default(""),
-      accessTokenSecret: z.string().default(""),
-    }),
-  }),
-
-  /** Read path. Third-party, read-only. Must never hold an account credential. */
-  listen: z.object({
-    twitterApiIoKey: z.string().default(""),
-    hikerApiKey: z.string().default(""),
-    scrapeCreatorsKey: z.string().default(""),
+  /**
+   * Attachment storage (Cloudflare R2, S3-compatible). Optional, same
+   * absent-means-disabled posture as `notion` above — `attachments/r2.ts`
+   * treats an empty `accountId`/`accessKeyId`/etc. as "not configured" and
+   * the feature simply doesn't activate, rather than this failing boot.
+   */
+  attachments: z.object({
+    r2AccountId: z.string().default(""),
+    r2AccessKeyId: z.string().default(""),
+    r2SecretAccessKey: z.string().default(""),
+    r2BucketName: z.string().default(""),
+    /** The S3-compatible endpoint, e.g.
+     * `https://<account-id>.r2.cloudflarestorage.com` — never the public
+     * `pub-*.r2.dev` URL, which is unauthenticated. */
+    r2Endpoint: z.string().default(""),
+    /** `scripts/evict-attachments.ts` (chat archive plan Phase 4). A
+     * deliberate policy choice, not a capacity limit — R2 storage is cheap
+     * enough at chapter scale that nothing forces this; see that plan's
+     * own R2-pricing correction. */
+    retentionDays: positiveInt(365),
   }),
 
   model: z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
     cheap: defaulted("claude-haiku-4-5-20251001"),
+    /** ADR 0014 — embeddings only, never inference. Empty is a supported
+     * state: recall degrades to full-text plus trigram, which is exactly the
+     * pre-embedding behaviour, so this is a relevance setting rather than a
+     * required credential. */
+    openaiApiKey: z.string().default(""),
   }),
 
   /**
@@ -211,32 +222,17 @@ const schema = z.object({
    * there is still exactly one validated config shape and one reader of
    * `process.env` in the whole codebase.
    */
-  directorySync: z.object({
-    spreadsheetId: z.string().default(""),
-    sheetName: defaulted("Sheet1"),
-    /** Path to the downloaded service-account JSON key file — never the key
-     * content itself in an env var. See agents/workflows/google-sheets-setup.md. */
-    serviceAccountKeyPath: z.string().default(""),
-    /** Used by libphonenumber-js when a row's phone number has no country code. */
-    defaultCountry: blankAsUnset(z.string().length(2).default("IN")),
-    /** Blank is not a valid column name — a blank Role column in particular
-     * reads downstream as "every person is intentionally unmatched", which
-     * revokes every directory-synced grant without flagging one row. */
-    columns: z.object({
-      phone: defaulted("Phone"),
-      name: defaulted("Name"),
-      domain: defaulted("Domain"),
-      role: defaulted("Role"),
-      bio: defaulted("Details"),
-    }),
-    socialColumns: z.object({
-      instagram: defaulted("Instagram"),
-      linkedin: defaulted("LinkedIn"),
-      twitter: defaulted("Twitter"),
-      github: defaulted("GitHub"),
-      portfolio: defaulted("Portfolio"),
-    }),
-  }),
+  /**
+   * Plan 0003: `directory/`'s Google Sheets sync pipeline is gone —
+   * membership and role management are chat-driven now (`tools/roles/`).
+   * This is the one field of the old `directorySync` block that survived,
+   * because `lib/phone.ts` (moved out of `directory/` for the same reason)
+   * still needs a country to assume when someone types a bare phone number
+   * with no country code, and ADR 0009's "keep this deterministic, not a
+   * model guess" reasoning applies exactly as much to a chat-typed number
+   * as it did to a spreadsheet row.
+   */
+  phoneDefaultCountry: blankAsUnset(z.string().length(2).default("IN")),
 });
 
 export type Config = z.infer<typeof schema>;
@@ -269,51 +265,27 @@ function read(env: NodeJS.ProcessEnv) {
       phoneNumber: env.WHATSAPP_PHONE_NUMBER,
       commandPrefix: env.WHATSAPP_COMMAND_PREFIX,
     },
-    notion: {
-      token: env.NOTION_TOKEN,
-      tasksDbId: env.NOTION_TASKS_DB_ID,
-      eventOpsDbId: env.NOTION_EVENT_OPS_DB_ID,
+    pipedream: {
+      clientId: env.PIPEDREAM_CLIENT_ID,
+      clientSecret: env.PIPEDREAM_CLIENT_SECRET,
+      projectId: env.PIPEDREAM_PROJECT_ID,
+      environment: env.PIPEDREAM_ENVIRONMENT,
     },
-    publish: {
-      uploadPostApiKey: env.UPLOAD_POST_API_KEY,
-      uploadPostProfile: env.UPLOAD_POST_PROFILE,
-      x: {
-        apiKey: env.X_API_KEY,
-        apiSecret: env.X_API_SECRET,
-        accessToken: env.X_ACCESS_TOKEN,
-        accessTokenSecret: env.X_ACCESS_TOKEN_SECRET,
-      },
-    },
-    listen: {
-      twitterApiIoKey: env.TWITTERAPI_IO_KEY,
-      hikerApiKey: env.HIKERAPI_KEY,
-      scrapeCreatorsKey: env.SCRAPECREATORS_KEY,
+    attachments: {
+      r2AccountId: env.R2_ACCOUNT_ID,
+      r2AccessKeyId: env.R2_ACCESS_KEY_ID,
+      r2SecretAccessKey: env.R2_SECRET_ACCESS_KEY,
+      r2BucketName: env.R2_BUCKET_NAME,
+      r2Endpoint: env.R2_ENDPOINT,
+      retentionDays: env.ANYA_ATTACHMENT_RETENTION_DAYS,
     },
     model: {
       anthropicApiKey: env.ANTHROPIC_API_KEY,
       main: env.ANYA_MODEL_MAIN,
       cheap: env.ANYA_MODEL_CHEAP,
+      openaiApiKey: env.OPENAI_API_KEY,
     },
-    directorySync: {
-      spreadsheetId: env.DIRECTORY_SHEET_ID,
-      sheetName: env.DIRECTORY_SHEET_NAME,
-      serviceAccountKeyPath: env.DIRECTORY_SERVICE_ACCOUNT_KEY_PATH,
-      defaultCountry: env.DIRECTORY_DEFAULT_COUNTRY,
-      columns: {
-        phone: env.DIRECTORY_COLUMN_PHONE,
-        name: env.DIRECTORY_COLUMN_NAME,
-        domain: env.DIRECTORY_COLUMN_DOMAIN,
-        role: env.DIRECTORY_COLUMN_ROLE,
-        bio: env.DIRECTORY_COLUMN_BIO,
-      },
-      socialColumns: {
-        instagram: env.DIRECTORY_COLUMN_INSTAGRAM,
-        linkedin: env.DIRECTORY_COLUMN_LINKEDIN,
-        twitter: env.DIRECTORY_COLUMN_TWITTER,
-        github: env.DIRECTORY_COLUMN_GITHUB,
-        portfolio: env.DIRECTORY_COLUMN_PORTFOLIO,
-      },
-    },
+    phoneDefaultCountry: env.PHONE_DEFAULT_COUNTRY,
   };
 }
 

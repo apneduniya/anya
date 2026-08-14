@@ -1,6 +1,10 @@
 # 0011. Agent runtime: stateless per-turn sessions, capability-scoped tools, a generalized write-confirmation gate
 
-- **Status:** accepted
+- **Status:** accepted; its Notion-specific MCP wiring (§ below) superseded by plan 0003
+  (2026-08-13) — Notion, like every other third-party app, now goes through a Pipedream connection
+  (`tools/pipedream/`), not a dedicated `src/tools/notion/` server or `NOTION_TOKEN`. The
+  three-layer capability model (§3) and the confirmation gate (§5) are unaffected and still the
+  live design.
 - **Date:** 2026-08-11
 
 ## Context

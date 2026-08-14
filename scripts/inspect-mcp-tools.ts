@@ -7,8 +7,17 @@
  * running it and reading what it says, never from documentation or a
  * naming-convention guess. Two independent research passes on the same
  * package (`@notionhq/notion-mcp-server`) produced two different, both-wrong
- * tool-naming conventions before this script's real output settled it — see
- * `src/tools/notion/tool-classification.ts`'s provenance note.
+ * tool-naming conventions before this script's real output settled it. That
+ * server has since moved behind Pipedream (plan 0003), which serves many apps
+ * through one hosted endpoint rather than a stdio child process per app —
+ * this script's stdio-only client still works for one-off manual checks
+ * (`scripts/mock-whatsapp.ts`'s NOTE line references `pnpm inspect:mcp-tools`
+ * for exactly this), but the streamable-HTTP annotation cross-check against
+ * Pipedream's own `tools/list` is `scripts/check-pipedream-annotations.ts`
+ * (plan 0003 §7, `pnpm check:pipedream-annotations`), not this file —
+ * `tools/pipedream/sync.ts` is a third, related-but-distinct thing again: it
+ * refreshes `pipedream_tool_cache` for runtime classification, it does not
+ * check a human review against reality.
  *
  * Usage:
  *   pnpm inspect:mcp-tools -- --command npx --args -y,@notionhq/notion-mcp-server --env NOTION_TOKEN=ntn_xxx
@@ -99,7 +108,8 @@ async function main(): Promise<void> {
     }
     process.stdout.write(
       "\nReview each one against its full description and input schema (not just the name) " +
-        "before adding it to src/tools/notion/tool-classification.ts — " +
+        "before adding it to that server's own tool-classification.ts (see, e.g., " +
+        "tools/memory/tool-classification.ts or tools/archive/tool-classification.ts) — " +
         "see agents/architecture/agent-runtime.md's setup section.\n",
     );
   } finally {

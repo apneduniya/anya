@@ -65,14 +65,19 @@ src/agent/
   fake/
     index.ts                # createFakeRockySession() — in-memory AgentSession-shaped test double
 
-src/tools/notion/
-  index.ts                  # buildNotionMcpServerConfig(config) — the McpServerConfig for
-                             #   @notionhq/notion-mcp-server (stdio, NOTION_TOKEN env)
-  tool-classification.ts    # reviewed table: real tool name -> "read" | "write"
-  tool-classification.test.ts
+src/tools/pipedream/        # plan 0003 — superseded the tools/notion/ this section originally
+                             #   described. One hosted MCP endpoint for every third-party app
+                             #   (Notion included), not a per-vendor stdio server.
+  index.ts                  # buildPipedreamMcpServerConfig(...) — one McpServerConfig per
+                             #   connection (x-pd-app-slug/external-user-id/project-id/env headers)
+  client.ts                 # mintAccessToken, createConnectToken — real OAuth against Pipedream
+  sync.ts                   # refreshes pipedream_tool_cache from a live tools/list call
+  tool-classification.ts    # hand-reviewed override table -> cached MCP annotation -> "write" fail-safe
+  repository.ts              # pipedream_connections / _connection_scopes / _tool_cache DB surface
 
 scripts/
   inspect-mcp-tools.ts       # one-off: connect via @modelcontextprotocol/sdk, print real tool list
+  check-pipedream-annotations.ts  # CI cross-check: tool-classification.ts's overrides vs. a live tools/list
 ```
 
 ## Session construction, concretely
@@ -125,7 +130,7 @@ silently:
 can or should depend on (no binary guaranteed present in CI, no `ANTHROPIC_API_KEY` guaranteed
 set, and a real call costs money and is non-deterministic). `agent/fake/` implements the same
 `AgentSession` shape rocky-proxy's `core` package defines, driven by a test-supplied script of
-events — the same fake-adapter pattern already used for `DirectorySource` and `WhatsAppTransport`.
+events — the same fake-adapter pattern already used for `WhatsAppTransport`.
 Everything in `turn.ts`, `confirmation.ts`, and `capabilities.ts` is tested against the fake.
 
 The real `claude-cli` provider end to end is exercised by **`scripts/mock-whatsapp.ts`**
@@ -136,22 +141,29 @@ isolated rocky-proxy contract test would be: it proves the *whole* pipeline — 
 capability resolution, session construction, a real reply — not just that a session can be
 opened.
 
-## Setting up the Notion MCP tool classification (operator step, once)
+## Setting up a new Pipedream app's tool classification (operator step, superseded 2026-08-13)
 
-1. Set `NOTION_TOKEN` (already in `.env.example`), share the chapter task database with the
-   integration (already-recorded guidance, `permissions-and-intents.md`).
-2. Run `pnpm inspect:mcp-tools -- --command npx --args -y,@notionhq/notion-mcp-server --env NOTION_TOKEN=$NOTION_TOKEN`
-   (or the equivalent invocation for whatever the current package's stdio entrypoint is at the time
-   — the script prints exactly what it connected to and ran).
-3. Read the printed tool list. For each tool, decide `"read"` or `"write"` based on what it
-   actually does (the printed description + input schema, not the name alone — verified example:
-   a tool named ambiguously could still mutate state).
-4. Update `src/tools/notion/tool-classification.ts` to match, and add a matching case to
-   `tool-classification.test.ts` naming the exact tool name reviewed and the date.
-5. Re-run this whenever the Notion MCP server package version changes — a version bump can add or
-   rename tools (ADR 0011's own research found real naming drift across recent versions). Anything
-   not yet re-reviewed defaults safely to `"write"` (ADR 0011 §4) rather than silently trusting the
-   old list.
+Notion, and every other third-party app, now goes through `tools/pipedream/` (plan 0003) rather
+than a dedicated per-vendor MCP server — this replaces the Notion-specific runbook this section
+originally described:
+
+1. Connect the app for real via `connect_app` (chat tool, `tools/connections/server.ts`) — this is
+   the only way to get a real, live tool list; nothing here is guessed from Pipedream's docs (ADR
+   0011 §4's fail-safe, generalised).
+2. `tools/pipedream/sync.ts` refreshes `pipedream_tool_cache` from that connection's real
+   `tools/list` call, including whatever `readOnlyHint`/`destructiveHint` annotations Pipedream
+   itself returns — a pre-fill, never the authority (measured: Pipedream's own annotations were
+   100% present across 5 apps/93 tools in verification, but treat a gap the same as the Notion
+   case below found).
+3. Add or update a hand-reviewed row in `tool-classification.ts`'s `PIPEDREAM_TOOL_OVERRIDES` for
+   any tool whose annotation is missing, wrong, or ambiguous from its name alone (verified case:
+   the *official* Notion MCP server left 12 of 24 tools with no annotation at all, including two
+   genuine reads) — this table always wins over the cached annotation.
+4. `pnpm check:pipedream-annotations` (`scripts/check-pipedream-annotations.ts`) is the CI
+   cross-check: it diffs the hand-reviewed overrides against a live `tools/list` call so drift is
+   caught automatically rather than only at the next manual review.
+5. Anything not yet classified — no override, no usable cached annotation — defaults to `"write"`
+   (ADR 0011 §4's fail-safe) rather than silently trusting an absent or stale signal.
 
 ## Stickers, inbound images, and the mock testing environment (ADR 0012)
 

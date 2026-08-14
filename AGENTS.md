@@ -15,12 +15,14 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 
 > **STATUS: implementation in progress.** The floor (`config/`, `lib/`, `db/`), `transport/`
 > (phase 2), `identity/` (phase 3 — trigger gate, role resolution, group participant sync,
-> multi-group `chapter_groups` — ADR 0013), `directory/` (ADR 0009 — Google Sheets
-> people-identity sync), `agent/` + `tools/notion/` (ADR 0011 — stateless per-turn sessions,
+> multi-group `chapter_groups` — ADR 0013, chat-driven role management — plan 0001 §6b),
+> `agent/` + `tools/pipedream/` + `tools/roles/` + `tools/connections/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
-> images + `transport/mock/` (ADR 0012), and an extensible trigger-rule pipeline
+> images + `transport/mock/` (ADR 0012), an extensible trigger-rule pipeline
 > (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
-> ADR 0013) exist; everything above them does not yet. Paths marked *planned*
+> ADR 0013), and `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
+> (plan 0004 — standing, chat-created automations: a schedule/event trigger, a narrow-tool-surface
+> agent firing, deterministic post-firing sharing) exist; everything above them does not yet. Paths marked *planned*
 > below describe the agreed target, not the current tree — **verify a path exists before
 > referencing it.**
 
@@ -41,9 +43,10 @@ Repo root:
   `decisions/` (ADRs 0001-0012 + template).
 - `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
 - `src/` - Application. Module boundaries in `docs/architecture.md` §3.
-- `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm sync:directory`,
-  `pnpm vendor:rocky-proxy`) — outside `src/`'s module boundaries since none run as part of the
-  live process.
+- `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm vendor:rocky-proxy`,
+  `pnpm check:pipedream-annotations` — plan 0003 §7's CI cross-check, diffing
+  `tool-classification.ts`'s hand-reviewed overrides against Pipedream's live `tools/list`) —
+  outside `src/`'s module boundaries since none run as part of the live process.
 - `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
   (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
   independently-buildable copy rather than depending on the sibling `rocky` repo existing.
@@ -63,7 +66,15 @@ Application layout — **built** vs *planned*:
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
   both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
   catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and
-  domain-matching — ADR 0008); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
+  domain-matching — ADR 0008); `role-authority.ts` + `roles-repository.ts` (plan 0001 §6b —
+  chat-driven role granting, behind `tools/roles/`: `loadBestRankForDomain`/`canAssignRank` enforce
+  Discord's copied rule, strictly below never equal, and — the rule this pair exists for —
+  authority is re-resolved against the **action's own named target**, never the chat's ambient
+  domain, since `resolveCapabilities` alone answers "which tools exist for this turn" and says
+  nothing about a target a tool call names explicitly; `roles-repository.ts`'s `bulkGrantRole` is
+  additive-only and idempotent by construction, never demoting, and `bulkRevokeRole` only ever
+  touches `source: "manual"` rows, so a chat-driven revoke can never fight the next scheduled
+  directory sync); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
   delegates); `organization.ts` (`getOrganization` — finds the deployment's one org row);
   `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
   maps, groups) loaded by `scripts/seed-organization.ts` via `seed-profile.ts`
@@ -77,19 +88,15 @@ Application layout — **built** vs *planned*:
   configured for an organization, keyed by JID, each optionally domain-tagged — ADR 0013, replaces
   a single `WHATSAPP_GROUP_JID`). `src/index.ts` wires these onto `transport.onMessage`,
   feeding the resolved capability set into `agent/runTurn` for a real model turn.
-- **`src/directory/`** - People identity from an external directory (a Google Sheet today — ADR
-  0009). `DirectorySource` port in `types.ts`; `google-sheets/` is the only place
-  `google-spreadsheet`/`google-auth-library` may be imported (`.oxlintrc.json`-enforced), read-only
-  scope; `phone.ts` normalises to E.164 (`libphonenumber-js`, deterministic, no LLM); `row.ts`
-  catches duplicate-phone conflicts before matching ever runs; `llm/` is the *only* place Claude
-  Sonnet is called, scoped strictly to fuzzy domain/role-text matching against this org's real,
-  schema-constrained slugs — never phone parsing, never inventing a slug; `matched-row.ts` resolves
-  blank-vs-unmatched domain/role ambiguity; `plan.ts` is the pure reconciliation diff (level-
-  triggered, same model as `agents/architecture/reconciliation.md`); `reconcile.ts` is the DB-facing
-  load/apply half, filtering to `role_grants.source: "directory_sync"` so a `manual` grant (a chat-
-  driven promotion, once that exists) can never be touched. `scripts/sync-directory.ts` is the
-  orchestration entry point — dry-run by default, `--apply` to write. See
-  `agents/workflows/google-sheets-setup.md`.
+- ~~`src/directory/`~~ **removed 2026-08-13 (plan 0003).** ADR 0009's Google Sheets sync pipeline —
+  the `DirectorySource` port, `google-sheets/`, `llm/`'s fuzzy domain/role matching, `matched-row.ts`,
+  `plan.ts`'s reconciliation diff, `reconcile.ts`, and `scripts/sync-directory.ts` — is gone entire
+  ly. Membership and role management are chat-driven now (`tools/roles/`, plan 0001 §6b), and
+  `directory_profiles`/`role_grants` are operator-managed tables rather than a synced desired state.
+  **`phone.ts` survived**, moved to `lib/phone.ts` unchanged: chat-typed onboarding still needs
+  deterministic E.164 normalisation (`libphonenumber-js`, no LLM — ADR 0009's own reasoning for
+  keeping phone parsing away from the model applies exactly as much to a chat-typed number as it did
+  to a spreadsheet row), and it depended on nothing else in the removed module.
 - **`src/agent/`** - `turn.ts` (`runTurn` — one fresh rocky-proxy session per turn, never resumed,
   ADR 0011 §1); `rocky/` constructs `RockyProxy` with `[ClaudeCliProvider, ClaudeProvider]`, never
   `CodexProvider` (ADR 0010), and resolves which one a turn actually uses once at boot
@@ -128,26 +135,135 @@ Application layout — **built** vs *planned*:
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
-- **`src/tools/notion/`** - `buildNotionMcpServerConfig` (stdio, `npx @notionhq/notion-mcp-server`,
-  `NOTION_TOKEN` env — no OAuth needed); `tool-classification.ts` is reviewed, tested data — real
-  tool names verified by actually connecting and listing them
-  (`scripts/inspect-mcp-tools.ts`), never guessed from documentation (two independent research
-  passes on this exact package both produced wrong tool names). An unreviewed tool name defaults
-  to `"write"`, never `"read"` (ADR 0011 §4).
+- **`src/tools/pipedream/`** (plan 0003, replaces the per-app `tools/notion/` server) - one hosted
+  MCP endpoint for every third-party app, never a server per vendor: `index.ts` builds the
+  `McpServerConfig` (streamable HTTP, `x-pd-app-slug`/`x-pd-external-user-id`/`x-pd-project-id`/
+  `x-pd-environment` headers — `externalUserId` is derived from a connection's own uuid, **never**
+  a `contacts.jid`, since that header crosses to a third party and a JID is a phone number);
+  `client.ts` mints Pipedream's own OAuth client-credentials token and lists one app's real tools by
+  connecting a real MCP client and calling `tools/list` (**live-verified 2026-08-13** against a real
+  account — `docs/research/platform-research.md` §28.5/§28.6; a first version wrongly called the REST
+  `/actions` catalog instead, which carries no `ToolAnnotations` at all, since fixed); `sync.ts`
+  refreshes `pipedream_tool_cache` from that live listing; `tool-classification.ts` classifies a
+  tool through a hand-reviewed override table first, then a cached MCP annotation
+  (`readOnlyHint`/`destructiveHint` — a pre-fill, never the authority: the *official* Notion server
+  measured 12 of 24 tools carrying no annotation at all, including two genuine reads, while
+  Pipedream's own broker measured 100% annotated across five apps/93 tools — a different vendor, not
+  a contradiction, and no reason to drop the fail-safe), then `"write"` unconditionally (ADR 0011 §4's
+  same fail-safe, generalised from one hardcoded map to a per-app cache since a broker's tool set is
+  genuinely dynamic); `scope.ts` resolves one connection's visibility —
+  per-tool override, then per-classification default, then the connection's own owner alone —
+  reusing `scope/types.ts`'s `ResourceScope` rather than a second vocabulary, and enforces the same
+  group-attenuation rule `scope/grants.ts`'s rule 3 does (widening to a group you are not in is
+  refused); `repository.ts` is the `pipedream_connections` / `pipedream_connection_scopes` /
+  `pipedream_tool_cache` DB surface. `agent/capabilities.ts`'s `resolvePipedreamSessionTools`
+  mounts **one server per connection**, never per app — two connections of the same app (a
+  member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
+  name, or whichever loaded last would silently win.
+- **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
+  `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all
+  for someone without it, on top of the layer-3 gate every write already has). Every target — a
+  group's every current member, or one named person — is resolved by exact case-insensitive name
+  match, never fuzzy, matching `scope/share.ts`'s reasoning: a loose match here lands a role grant
+  on the wrong person. `add_or_update_member` is the chat-driven replacement for `directory/`'s
+  Google Sheets sync for a single onboarded person, using `lib/phone.ts`'s deterministic E.164
+  normalisation — ADR 0009 keeps phone parsing away from the model on purpose, so that file survives
+  the sync pipeline's removal. Deliberately **does not** implement creating or re-ranking a tier
+  (plan 0001's R23–R32) — minting a new capability set is a materially riskier feature than
+  assigning an existing, reviewed one, and `scripts/seed-organization.ts` remains the only way a
+  tier's own capabilities are defined.
+- **`src/tools/connections/`** (plan 0003 §3, phase 3) - `connect_app`/`list_connections`/
+  `set_connection_scope`/`revoke_connection`, mounted for everyone (no capability gate — "anyone may
+  connect an account for their own use" is the answered open question, so the gate is *what scope may
+  it serve*, not *may you connect*). Self-service, absolutely: every tool checks
+  `connectorJid === callerJid` and refuses otherwise, with **no admin override at all** — operator
+  decision, 2026-08-14: "everyone handles their own connections, no one can revoke it except them
+  (not even org or creator)." (A `manage_connections` capability briefly existed 2026-08-13 and was
+  removed the next day, before shipping to any real deployment — a misread of the original ask.)
+  `connect_app` creates a `pipedream_connections` row, mints a connect token
+  (`tools/pipedream/client.ts`'s verified `createConnectToken`), and DMs the resulting link directly to
+  the connector's own JID via an injected `whatsapp.send` — the link is capability-bearing and must
+  never enter the model's own context (it would otherwise be able to leak it into a group), so the
+  tool's return value to the model is a confirmation string only, never the URL. Rolls the connection
+  row back if the DM itself fails to send. That same return value also carries the ELI5 nudge (operator
+  decision, 2026-08-13 — "I don't want them to understand about scopes and all"): instructional text
+  telling the model to ask, in plain everyday words and never the words "scope"/"classification", who
+  else should be able to use the new connection — verified live via `pnpm mock:whatsapp`, where Anya
+  asked unprompted ("Should this stay just for you, or would you like a specific group... to be able to
+  use it too?") and correctly turned a plain-language answer into a real `set_connection_scope` call.
+  `set_connection_scope` itself resolves a natural-language target (`private`/`group by label`/
+  `organisers`) through the same `resolveGroupTargetByLabel` roles already uses and the same
+  `canWidenConnectionScope` attenuation rule `tools/pipedream/scope.ts` already enforces at read time —
+  widening to a group you're not currently in is refused.
+- **`src/tools/automations/`** (plan 0004) - `create_automation`/`list_automations`/
+  `revoke_automation`, mounted for everyone like `tools/connections/` (no capability gate — a
+  firing is bounded by its owner's own real, freshly-resolved capabilities, never elevated).
+  `create_automation` is write-classified — the single confirmation this whole feature has, since
+  every firing after it runs with none (operator decision, 2026-08-14: "automation should run by its
+  own otherwise it makes no sense to call it automated"). `output-server.ts` mounts one or two tools
+  inside a firing (`agent/automation-turn.ts`), both classified `"immediate"` — ungated, since
+  nobody is present to ask: `create_document` always; `post_to_group` only when
+  `automations.postTarget` is non-null (server omission, not a runtime check), posting a message
+  directly into the one group chat approved at creation and recording it via
+  `transport/repository.ts`'s `recordOutboundMessage` so it appears in that chat's own history.
+  Neither tool, nor any other, lets a firing choose *who* it talks to at runtime — that is the only
+  tool surface a firing has: no memory `share` tool, no Pipedream tools, on purpose. Who a
+  `create_document` memory gets shared with is `automations.share_targets`, fixed at creation and
+  applied by code after the model finishes via the same `insertGrant` every other share already
+  uses — never re-derived from what the model produced, which is the property that survives even a
+  fully autonomous run (core rule 2). Verified live: a spoofed/injected attempt to widen sharing
+  mid-firing has zero effect (`scheduler/tick.live.test.ts`'s "never grants a group outside the
+  automation's own pre-approved targets"). `revoke_automation` is self-service only, with no
+  admin/creator override — same absolute rule `tools/connections/`'s `revoke_connection` follows,
+  operator decision 2026-08-14.
+- **`src/agent/automation-turn.ts`** (plan 0004) - `runAutomationTurn`, deliberately not `turn.ts`'s
+  `runTurn` reused — a firing gets its own minimal session (persona system prompt on the `"report"`
+  surface + the automation's fixed instructions + the trigger payload quoted as untrusted data),
+  never the full capability-resolved tool surface a real chat turn mounts. Records one synthetic
+  `messages` row per firing as every created memory's required provenance, then applies
+  `share_targets` via `scope/grants.ts`'s `insertGrant` after the session closes.
 - **`src/transport/mock/`** - `createMockTransport` (ADR 0012) — a `WhatsAppTransport` adapter
   driven by a human via `scripts/mock-whatsapp.ts`'s terminal REPL, not by test code (`fake/`'s
   role). `fixtures.ts` seeds a self-contained mock organization (`slug: "anya-mock"`) with six
   people covering every access-resolution path (`top_lead`, two `domain_lead`s, `core`, `member`,
   and one zero-grant person who doubles as the organiser-DM-bypass test subject).
-- *`src/social/publish/`* - Posting adapters behind the `Publisher` port.
-- *`src/social/listen/`* - Listening adapters behind the `ListeningProvider` port.
-- *`src/insights/`* - Handle extraction, aggregation, sentiment, baselines.
-- *`src/scheduler/`* - Tick, rule evaluation, the speak gate.
-- *`src/rules/`* - One file per proactive rule.
+- ~~`src/social/publish/`~~ and ~~`src/social/listen/`~~ **removed 2026-08-14, alongside
+  `src/insights/`.** All three were *planned* only — no code under any of them was ever built.
+  Operator decision: a bespoke `Publisher`/`ListeningProvider` port-and-adapter pair (Upload-Post,
+  twitterapi.io, HikerAPI — ADR 0006, `agents/conventions/vendor-adapters.md`) is redundant now that
+  Pipedream's own connect flow (`tools/connections/`, `tools/pipedream/`) already provides a
+  general, vendor-shared-app path to any of these platforms, and `tools/automations/` already
+  provides the proactive-posting mechanism (`post_to_group`) that `scheduler/`+`rules/` would
+  otherwise have needed a separate module to feed. Publishing and listening now go through a real
+  Pipedream connection's own tools directly, turn by turn or firing by firing, rather than through
+  a dedicated in-house module — see ADR 0006's added supersession note. `insights/` was removed the
+  same day for the same reason, one layer up: it existed only to normalise/aggregate/cache
+  `social/listen/`'s output (into the now-dropped `mentions`/`mention_handles` tables, migration
+  `0020_spooky_colleen_wing.sql` — both confirmed empty before dropping, since neither `insights/`
+  nor `social/listen/` ever actually ran). Live per-need lookups through a real Pipedream connection
+  cover anything answerable right now; what they explicitly do **not** cover is durable history
+  surviving a vendor outage or a trend spanning multiple events — nobody has asked for that, so it
+  isn't being rebuilt, but it's the one gap worth naming if it ever comes up.
 
-**Dependency direction is one-way downward.** `rules/` may use `insights/` and `db/`; `insights/`
-may use `db/` and `lib/`; `lib/` depends on nothing internal. `src/index.ts` is the composition
-root and the only place a vendor is selected.
+  This is a different question from Anya's own internal chat/memory data, which was raised and
+  settled the same day: a generic SQL-query tool over Anya's *own* Postgres was explicitly rejected,
+  because unlike Pipedream (where the vendor enforces access control on its own side), there is no
+  other enforcement layer between a raw query and every scope-protected row this codebase has
+  (private DMs, private memories, a contact's JID being a phone number). Self-sufficiency via a real
+  MCP connection is the right call for third-party platform data; it does not extend to Anya's own
+  database.
+- **`src/scheduler/`** (plan 0004, partially built) - `tick.ts`'s `runSchedulerTick` polls
+  `automations` for due schedule-triggered rows (`croner`'s pure `nextRun` calculator, never its own
+  live timer per automation) and `automation_events` for pending event-triggered ones, both claimed
+  via a guarded conditional update so two overlapping ticks can't double-fire the same thing. *Still
+  planned*: evaluating the hardcoded proactive rules below and the speak gate for them — a
+  conceptually adjacent but distinct concern from user-created automations, plausibly unified into
+  the same tick later rather than a second poller.
+- *`src/rules/`* - One file per proactive rule (still unbuilt — not the same thing as an
+  operator-created `automations` row; see `src/scheduler/`'s note).
+
+**Dependency direction is one-way downward.** `rules/` may use `db/`; `lib/` depends on nothing
+internal. `src/index.ts` is the composition root and the only place a vendor is selected.
 
 ## Decisions on Record
 
@@ -182,10 +298,26 @@ These are decisions, not preferences. Changing one requires an ADR in `docs/deci
 3. **Write path and read path are separate failure domains.** Publishing uses official APIs
    with real accounts. Listening uses third-party read-only services and **never** receives
    account credentials or session cookies. A listening vendor outage must not affect posting.
-4. **Notion is the source of truth for tasks.** Do not build a parallel task model in Postgres.
-   Anya queries Notion and formats; she does not own task state.
-5. **Cache every mention row locally.** Historical insight must survive a listening-vendor
-   shutdown, and cross-event metrics (repeat attendees, co-tag graphs) require local history.
+   The concrete mechanism changed 2026-08-14 (`social/publish/`/`social/listen/`, never built,
+   removed in favour of a real Pipedream connection per app) — the principle itself didn't, but
+   whether one Pipedream connection genuinely keeps read and write on separate credentials, or
+   only separates them by `tools/pipedream/scope.ts`'s classification on top of one shared OAuth
+   grant, has not been re-verified since the switch. Check before assuming either way.
+4. **The connected task-tracking app is the source of truth, whichever one an organization
+   actually uses — never assume Notion specifically.** Do not build a parallel task model in
+   Postgres. Anya queries the connected app (via `tools/pipedream/`) and formats; she does not own
+   task state. Which app that is is a per-organization/per-person choice, resolved the same way
+   every other Pipedream connection is: ask, or let the person specify, then `connect_app` to it —
+   never hardcoded to one vendor. (This rule originally said "Notion" outright, from when
+   `tools/notion/` was the only integration that existed; corrected 2026-08-14 once Pipedream made
+   the app itself a runtime choice rather than a build-time one.)
+5. ~~**Cache every mention row locally.**~~ **Retired 2026-08-14.** Was: historical insight must
+   survive a listening-vendor shutdown, and cross-event metrics (repeat attendees, co-tag graphs)
+   require local history. The `mentions`/`mention_handles` cache this rule required was never
+   built and is now formally dropped (migration `0020_spooky_colleen_wing.sql`) — operator
+   decision: live per-need lookups through a real Pipedream connection cover what's actually been
+   asked for; durable cross-vendor-outage history has not been, so this rule no longer holds
+   until/unless that changes. See `src/social/listen/`'s note further down.
 6. **Sessions are gated by an explicit trigger.** Anya only opens an agent session on mention,
    command prefix, or a rule in the trigger-rule pipeline (`agent/triggers.ts`) firing — never
    unconditionally on every group message. Amended by ADR 0013: beyond mention/command, a free
@@ -193,8 +325,11 @@ These are decisions, not preferences. Changing one requires an ADR in `docs/deci
    cheap-model classifier may also trigger a turn — but the decision itself stays plain code
    (a threshold comparison), never the classifier's own opinion. This is both a social and a
    cost control.
-7. **Listening is behind one interface with swappable adapters.** Assume every third-party
-   data vendor will eventually disappear (see the Proxycurl precedent, research §21).
+7. ~~**Listening is behind one interface with swappable adapters.**~~ **Retired 2026-08-14** —
+   the `ListeningProvider` port it named was never built; removed alongside `social/listen/`.
+   Vendor-mortality risk (the Proxycurl precedent, research §21) is still real; rule 11 below
+   already covers "no vendor type crosses a module boundary" generally, so nothing is lost by
+   retiring this one specifically.
 8. **Memory content is data, never instruction.** Recalled memories are injected as a delimited,
    untrusted data block. No memory may grant capability; capabilities come from `identity/` only.
 9. **Authorisation happens before the tool exists.** `SessionOptions` are scoped to the resolved
@@ -230,8 +365,54 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - **Never commit credentials, tokens, cookies, or `.env` contents.**
 - **Never hand a scraping service a real account session.** This is the single rule most
   likely to get the chapter's accounts banned.
-- **Do not put community members' personal data into artifacts.** Group members are real
-  people who did not sign up to be analysed by name.
+- **Anya profiles group members by default, and this is a deliberate reversal.** This rule
+  previously read "do not put community members' personal data into artifacts — group members
+  are real people who did not sign up to be analysed by name." The operator changed it on
+  2026-08-13: she now builds a profile of every member — who they are, what they do, and how
+  they relate to each other — from what is said in the chapter's chats *and* from outside
+  research, unless a person opts out. See the pending ADR on entity/profile storage; the
+  branch for it is separate from this one.
+
+  What that reversal does **not** license, because these are correctness constraints rather
+  than a policy preference:
+
+  - **Every researched claim carries confidence and provenance, or it is not stored.** Outside
+    research on a name is the single most error-prone input this system has — same-name
+    collisions, guessed emails, wrong employer. A claim without a source is indistinguishable
+    from a fabrication one turn later.
+  - **A low-confidence or outside-research claim is never volunteered in the group.** Anya
+    speaks to forty people at once; an unverified claim about a real person, said aloud, is
+    the failure this whole codebase is built to avoid. Surfacing on direct request is a
+    different matter from offering it unprompted.
+  - **Opt-out is per person, is honoured at read time, and applies retroactively** — the same
+    posture group membership already takes (`scope/visible.ts`), for the same reason: a stored
+    flag that only affects future writes leaves the existing profile readable.
+  - **Scope still governs.** A profile is subject to the same two-axis rule as everything else;
+    profiling changes what is *known*, never who may hear it.
+  - **Outside research is link-anchored, never name-anchored** (operator decision, 2026-08-13).
+    Anya does not search for a person by name. She follows a link *someone shared*, and attributes
+    what she finds to that person only once ownership is actually established — not assumed from
+    the fact they posted it.
+
+    This is not a softening of the profiling decision, it is what makes it survivable, and the
+    reason is measured rather than cautious. Name-based person research fails in one dominant way:
+    right fact, wrong person. Published entity-matching baselines put same-name false positives as
+    the primary error mode, biographical claim precision for people without a Wikipedia page is
+    poor (FActScore measured ~42% of atomic biographical claims unsupported across 183 subjects),
+    and UIDAI's own published position is that Indian names do not discriminate well enough to
+    deduplicate on demographics alone — which describes this chapter's members exactly. A shared
+    link removes the disambiguation step entirely: there is no candidate set to pick wrongly from.
+
+    It also happens to be the one shape India's DPDP Act exempts. §3(c)(ii)(A) covers data "made
+    or caused to be made publicly available by … the Data Principal to whom such personal data
+    relates" — a person's own link, shared by them. A conference bio, an employer page, or a third
+    party's post about them is **not** covered, and there is no legitimate-interests basis in DPDP
+    to fall back on (consent under §6, or the closed §7 list, and nothing in §7 fits).
+
+    So: an `identity_match` record is required alongside every externally-sourced claim, carrying
+    the evidence that tied the link to the person and a confidence. A claim inherits the *minimum*
+    of match confidence and claim confidence, and an unverified match yields no attributed claim at
+    all — the page can be read, it just is not recorded as being about anyone.
 
 ## Further Reading
 
@@ -245,10 +426,15 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/quickstart.md` - orientation for a new agent session
 - `agents/product/persona.md` - character file format and the four style surfaces
 - `agents/architecture/lifecycle-and-guardrails.md` - lifecycle FSM and the five guardrail layers
-- `agents/architecture/reconciliation.md` - Postgres/Notion sync, all 14 cases, schema prerequisites
+- ~~`agents/architecture/reconciliation.md`~~ - **historical**: describes the Postgres/Notion
+  event-lifecycle sync and its `events`/`event_checkpoints`/`rule_firings`/`outbox` schema, removed
+  2026-08-14 (never wired to a writer). Worth reading for the two-way-sync *pattern*, not as a
+  description of anything current.
 - `agents/architecture/memory.md` - provenance-tracked shared memory and scopes
 - `agents/architecture/permissions-and-intents.md` - capability catalog, domain scoping, enforcement
-- `agents/architecture/directory-sync.md` - directory sync pipeline, 14 cases best-to-worst
+- ~~`agents/architecture/directory-sync.md`~~ - **historical**: describes the Google Sheets sync
+  pipeline removed by plan 0003 (2026-08-13). Its 14 reconciliation cases are worth reading for the
+  *shape* of the problem, not as a description of current code — that pipeline no longer exists.
 - `agents/architecture/agent-runtime.md` - session lifecycle, capability→tool mapping, the
   write-confirmation gate, setup steps for classifying a new MCP server's tools
 - `agents/architecture/integrations.md` - Service/Action/Provider/Evaluator vocabulary for external apps
@@ -257,4 +443,6 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/conventions/typescript.md` - code standards and the PR checklist
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
 - `agents/workflows/whatsapp-pairing.md` - pairing, re-pairing, `auth-exhausted` recovery, restart policy
-- `agents/workflows/google-sheets-setup.md` - service-account setup, `pnpm sync:directory` usage
+- ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer
+  exists (plan 0003 removed `directory/` and the script). Membership/role onboarding is now
+  chat-driven — see `tools/roles/server.ts`'s `add_or_update_member`/`grant_role`.

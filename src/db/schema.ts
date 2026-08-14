@@ -1,27 +1,25 @@
 /**
  * Drizzle schema.
  *
- * Five things here exist because of specific cases in
- * `agents/architecture/reconciliation.md`, and each was much cheaper to get into
- * the first migration than to retrofit:
+ * Every timestamp is `timestamptz`, and the chapter timezone is config
+ * (`config.chapterTimezone`), never a column default — human-facing date
+ * arithmetic must happen in the chapter's own zone, not UTC.
  *
- * 1. `eventCheckpoints` is keyed by **checkpoint**, not by date (case 7) — a
- *    date-keyed dedupe cannot express "this checkpoint moved", so a rescheduled
- *    event could never un-fire a reminder.
- * 2. `outbox` rows are **per platform**, not per logical post (case 11) —
- *    retrying a fan-out would double-post to the platform that succeeded.
- * 3. `events.notionPageId` is UNIQUE (case 12) — a duplicated Notion page becomes
- *    a detectable second event rather than a silent collision.
- * 4. `events.notionLastEditedTime` is the ETag equivalent for skipping unchanged
- *    pages on reconcile.
- * 5. Every timestamp is `timestamptz`, and the chapter timezone is config, not a
- *    column default (case 14).
+ * Postgres advisory-lock key for leader election lives in `LEADER_LOCK_KEY`:
+ * a VM migration is exactly when two instances briefly run.
  *
- * Postgres advisory-lock key for leader election lives in `LEADER_LOCK_KEY`
- * (case 9): a VM migration is exactly when two instances briefly run.
+ * `agents/architecture/reconciliation.md`'s 14 cases and the `events`/
+ * `eventCheckpoints`/`ruleFirings`/`outbox` schema built for them were removed
+ * 2026-08-14 — never wired to any writer (confirmed empty before dropping,
+ * migration `0021`), superseded by live per-need lookups through whatever
+ * task-tracking app is actually connected (AGENTS.md rule 4) plus standing
+ * automations (`tools/automations/`) for anything proactive. See
+ * `reconciliation.md`'s own added note.
  */
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -32,6 +30,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  vector,
 } from "drizzle-orm/pg-core";
 
 /** `pg_try_advisory_lock(LEADER_LOCK_KEY)` at boot; without it, exit. */
@@ -43,31 +42,29 @@ const now = () => ts("created_at").notNull().defaultNow();
 
 // ── Enums ────────────────────────────────────────────────────────────────────
 
-/** Lifecycle FSM states (agents/architecture/lifecycle-and-guardrails.md layer 1). */
-export const eventStateEnum = pgEnum("event_state", [
-  "draft",
-  "announced",
-  "promoting",
-  "imminent",
-  "live",
-  "wrapping",
-  "reported",
-  "archived",
-  "cancelled",
-]);
-
-export const platformEnum = pgEnum("platform", [
-  "x",
-  "linkedin",
-  "instagram",
-  "whatsapp",
-]);
-
-export const outboxStatusEnum = pgEnum("outbox_status", [
-  "pending",
-  "sent",
+/** `evicted` is set by the scheduled age-based cleanup job (chat archive
+ * plan Phase 4), never a row delete — the `messages` row and its history
+ * context survive; only the R2 object and this row's "you can retrieve
+ * this" promise go away. `failed` covers a download that started (the
+ * message/kind was recognised) but never completed. */
+export const attachmentStatusEnum = pgEnum("attachment_status", [
+  "stored",
+  "evicted",
   "failed",
-  "abandoned",
+]);
+
+/** Mirrors `transport/types.ts`'s `AttachmentKind` — which WhatsApp media
+ * builder method (`.image()`/`.video()`/`.audio()`/`.document()`/
+ * `.sticker()`) sending this attachment back requires. Stored explicitly
+ * rather than inferred from `mimeType` at send time: a sticker and a plain
+ * image are frequently the exact same `image/webp` mimetype, so mimetype
+ * alone cannot reliably tell them apart. */
+export const attachmentKindEnum = pgEnum("attachment_kind", [
+  "image",
+  "video",
+  "audio",
+  "document",
+  "sticker",
 ]);
 
 /** Memory visibility. Recall filters by the *asker's* role, not the subject's. */
@@ -80,8 +77,10 @@ export const memoryScopeEnum = pgEnum("memory_scope", [
 
 /**
  * Closed on purpose (agents/architecture/memory.md): there is deliberately no
- * `personality` or `sentiment_about` kind. Store what people said, not
- * conclusions drawn about them.
+ * `personality` or `sentiment_about` kind, with exactly one narrow, decided
+ * exception — `rapport` ("how to approach this person"), gated on recall by
+ * the `ask_rapport_memory` capability rather than open to every kind's
+ * default visibility rules. Every other kind stays fact-only.
  */
 export const memoryKindEnum = pgEnum("memory_kind", [
   "preference",
@@ -89,12 +88,7 @@ export const memoryKindEnum = pgEnum("memory_kind", [
   "commitment",
   "fact",
   "correction",
-]);
-
-export const sentimentEnum = pgEnum("sentiment", [
-  "positive",
-  "neutral",
-  "negative",
+  "rapport",
 ]);
 
 /**
@@ -256,6 +250,73 @@ export const chapterGroups = pgTable(
 );
 
 /**
+ * Who is currently in which group — plan 0001 Phase 2, finding D9.
+ *
+ * This table did not exist before the scope model needed it, and its absence
+ * was load-bearing: `identity/sync.ts` upserts `contacts.waAdmin` and
+ * `lastSeenAt` only, so the database recorded *that* someone was a WhatsApp
+ * admin somewhere and never *which group they belong to*. Every group-scoped
+ * read therefore had nothing to check membership against, which is why
+ * `memories.scope = "group"` was visible to everyone including people in no
+ * group at all.
+ *
+ * `leftAt` rather than a delete: membership is read at query time (plan 0001
+ * S6 — leaving a group must remove access to what was said in it), and an
+ * audit of "who could see this, when" is only answerable if departures leave
+ * a trace. Same tombstone posture as `memories.validTo` and
+ * `role_grants.revokedAt`.
+ *
+ * Deliberately **not** a capability source: like `syncGroupParticipants`
+ * itself (see its doc comment on why ADR 0008 removed auto-promotion), being
+ * in a group grants visibility of that group's scope and nothing else. A
+ * tier still comes from a human-made `role_grants` row.
+ */
+export const groupParticipants = pgTable(
+  "group_participants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** The group's WhatsApp JID. Not a FK to `chapter_groups`: Anya can be
+     * in a group nobody has configured yet (ADR 0013's discovery mode), and
+     * that membership is still a fact worth recording. */
+    groupJid: text("group_jid").notNull(),
+    /**
+     * `cascade` on purpose, unlike `role_grants.contactJid` next door.
+     *
+     * Caught by the live suite: with the default `no action`, deleting a
+     * contact started failing wherever a membership row referenced it —
+     * `identity/sync.live.test.ts`'s own cleanup broke the moment this table
+     * existed, which then left rows behind and collided on the next run.
+     *
+     * Cascading is also the right semantics rather than merely the convenient
+     * one: membership is a *synced* fact, re-derivable from the next
+     * `syncGroupParticipants` pass, so nothing auditable is lost with the
+     * contact. That is precisely the opposite of a role grant, where the row
+     * IS the audit record of a human decision — which is why R27 flags that
+     * table's cascade as a bug to fix rather than a pattern to copy.
+     */
+    contactJid: text("contact_jid")
+      .notNull()
+      .references(() => contacts.jid, { onDelete: "cascade" }),
+    /** Last-synced WhatsApp admin flag *for this group specifically* —
+     * `contacts.waAdmin` cannot express "admin in A, plain member in B". */
+    isAdmin: boolean("is_admin").notNull().default(false),
+    firstSeenAt: ts("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: ts("last_seen_at").notNull().defaultNow(),
+    /** NULL means currently a member. Set when a sync no longer sees them. */
+    leftAt: ts("left_at"),
+  },
+  (t) => [
+    uniqueIndex("group_participants_group_contact_key").on(
+      t.groupJid,
+      t.contactJid,
+    ),
+    /** The membership lookup every scoped read makes: "which groups is this
+     * person currently in". */
+    index("group_participants_contact_active_idx").on(t.contactJid, t.leftAt),
+  ],
+);
+
+/**
  * Fully custom per organization (ADR 0008 — the user's explicit choice over a
  * fixed shared hierarchy). `capabilities` is keyed by the fixed catalog in
  * `src/identity/capabilities.ts`'s `CapabilityKey` — the *keys* Anya can
@@ -270,13 +331,40 @@ export const roleTiers = pgTable(
       .references(() => organizations.id, { onDelete: "cascade" }),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
+    /**
+     * Hierarchy position — **lower number is more senior**, so rank 0 is the
+     * most privileged tier and nothing can sit above it.
+     *
+     * Two rules depend on it, both copied from Discord's tested model (you
+     * may assign only roles positioned below your own highest role, and being
+     * an administrator does not override the hierarchy):
+     *
+     * 1. A tier can only be *assigned* by someone whose own rank is strictly
+     *    smaller. Equal is not enough — a domain lead cannot mint another
+     *    domain lead.
+     * 2. A tier can only be *created or re-ranked* into a position strictly
+     *    below the actor's own rank.
+     *
+     * Ranks are spaced by 10 when seeded so a new tier can be slotted between
+     * two existing ones without renumbering every row — the same reason
+     * Discord exposes reorderable positions rather than a fixed ladder.
+     *
+     * Not unique per organization on purpose: two sibling tiers may share a
+     * rank (two domain leads of equal standing). Rule 1 then means neither can
+     * assign the other, which is the intended reading of "no one can rank
+     * equal or more than their role".
+     */
+    rank: integer("rank").notNull().default(100),
     capabilities: jsonb("capabilities")
       .$type<Record<string, boolean>>()
       .notNull()
       .default({}),
     createdAt: now(),
   },
-  (t) => [uniqueIndex("role_tiers_org_slug_key").on(t.organizationId, t.slug)],
+  (t) => [
+    uniqueIndex("role_tiers_org_slug_key").on(t.organizationId, t.slug),
+    index("role_tiers_org_rank_idx").on(t.organizationId, t.rank),
+  ],
 );
 
 /**
@@ -358,7 +446,7 @@ export const directoryProfiles = pgTable(
     roleRaw: text("role_raw"),
     sourceSystem: text("source_system").notNull(),
     /** The raw sheet row (or future Notion page), archived verbatim — same convention as
-     * `mentions.rawPayload`: lets a normalisation bug be diagnosed without re-fetching. */
+     * `messages.rawPayload`: lets a normalisation bug be diagnosed without re-fetching. */
     rawSourceData: jsonb("raw_source_data"),
     needsReview: boolean("needs_review").notNull().default(false),
     reviewReason: text("review_reason"),
@@ -408,188 +496,25 @@ export const messages = pgTable(
     sourceVendor: text("source_vendor").notNull(),
     /** Metadata only (flags, ids, device info) — text/body stripped before insert. */
     rawPayload: jsonb("raw_payload"),
+    /**
+     * Set when Anya unsent one of her own messages via `[[retract]]`.
+     *
+     * The row is **kept**, deliberately, with its `body` intact. Retraction
+     * removes the message from WhatsApp, not from the record — otherwise
+     * "delete that" would become a way to erase evidence of what Anya disclosed,
+     * which is exactly what someone with something to hide would reach for. What
+     * she said stays auditable; what the room can see does not.
+     */
+    retractedAt: ts("retracted_at"),
+    /** Why, in the requester's own framing — kept alongside the row for the same
+     * audit reason. Untrusted text: quote it, never interpolate it into a
+     * prompt. */
+    retractedReason: text("retracted_reason"),
     createdAt: now(),
   },
   (t) => [
     index("messages_chat_sent_idx").on(t.chatId, t.sentAt),
     uniqueIndex("messages_chat_provider_key").on(t.chatId, t.providerMessageId),
-  ],
-);
-
-// ── Events ───────────────────────────────────────────────────────────────────
-
-export const events = pgTable(
-  "events",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    /** UNIQUE so a duplicated Notion page is a detectable collision, not a silent merge. */
-    notionPageId: text("notion_page_id").notNull(),
-    title: text("title").notNull(),
-    startsAt: ts("starts_at"),
-    endsAt: ts("ends_at"),
-    state: eventStateEnum("state").notNull().default("draft"),
-    /** The one join key that makes cross-platform listening answerable. */
-    hashtag: text("hashtag"),
-
-    /** Cheap ETag equivalent: skip re-parsing unchanged Notion pages on reconcile. */
-    notionLastEditedTime: ts("notion_last_edited_time"),
-    lastReconciledAt: ts("last_reconciled_at"),
-
-    /**
-     * Overrides mirrored from Notion. Humans edit *intent*, never state (ADR 0005).
-     * Re-read on every `speak()`, not only at reconcile — a Paused flag set 30
-     * seconds ago must be honoured immediately.
-     */
-    paused: boolean("paused").notNull().default(false),
-    skipNextReminder: boolean("skip_next_reminder").notNull().default(false),
-    forceReport: boolean("force_report").notNull().default(false),
-    suppressedRules: jsonb("suppressed_rules")
-      .$type<string[]>()
-      .notNull()
-      .default([]),
-
-    /** Deleted in Notion: stop scheduling, keep history. Never hard-delete (case 13). */
-    orphanedAt: ts("orphaned_at"),
-    createdAt: now(),
-  },
-  (t) => [
-    uniqueIndex("events_notion_page_id_key").on(t.notionPageId),
-    index("events_state_starts_idx").on(t.state, t.startsAt),
-  ],
-);
-
-/**
- * Scheduled lifecycle moments. Keyed by **checkpoint**, so moving an event's date
- * can delete future rows and let them fire again (case 7).
- */
-export const eventCheckpoints = pgTable(
-  "event_checkpoints",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    eventId: uuid("event_id")
-      .notNull()
-      .references(() => events.id, { onDelete: "cascade" }),
-    /** e.g. `t-7d`, `t-1d`, `live`, `t+2h`, `t+24h`, `t+7d`. */
-    checkpoint: text("checkpoint").notNull(),
-    scheduledFor: ts("scheduled_for").notNull(),
-    firedAt: ts("fired_at"),
-    /** Set when the staleness window elapsed and the send was skipped (case 8). */
-    suppressedReason: text("suppressed_reason"),
-  },
-  (t) => [
-    uniqueIndex("event_checkpoints_event_checkpoint_key").on(
-      t.eventId,
-      t.checkpoint,
-    ),
-    index("event_checkpoints_due_idx").on(t.firedAt, t.scheduledFor),
-  ],
-);
-
-/** Dedupe ledger. A row here means "this was decided"; the outbox means "this was sent". */
-export const ruleFirings = pgTable(
-  "rule_firings",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    ruleId: text("rule_id").notNull(),
-    eventId: uuid("event_id").references(() => events.id, {
-      onDelete: "cascade",
-    }),
-    /** `(ruleId, eventId, checkpoint)` — see the header note on case 7. */
-    dedupeKey: text("dedupe_key").notNull(),
-    reason: text("reason").notNull(),
-    stateAtFiring: eventStateEnum("state_at_firing"),
-    firedAt: ts("fired_at").notNull().defaultNow(),
-  },
-  (t) => [
-    uniqueIndex("rule_firings_dedupe_key_key").on(t.dedupeKey),
-    index("rule_firings_rule_fired_idx").on(t.ruleId, t.firedAt),
-  ],
-);
-
-/**
- * Transactional outbox. The dedupe row and the outbox row are written in one
- * transaction; a separate worker sends. One row **per platform** (case 11).
- */
-export const outbox = pgTable(
-  "outbox",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    /** `whatsapp_message` | `social_post` */
-    kind: text("kind").notNull(),
-    platform: platformEnum("platform").notNull(),
-    /** Recipient JID for WhatsApp; account handle for social. */
-    target: text("target").notNull(),
-    payload: jsonb("payload").notNull(),
-    /** Sent to the platform so a retry cannot double-accept. */
-    idempotencyKey: text("idempotency_key").notNull(),
-    status: outboxStatusEnum("status").notNull().default("pending"),
-    attempts: integer("attempts").notNull().default(0),
-    lastError: text("last_error"),
-    ruleFiringId: uuid("rule_firing_id").references(() => ruleFirings.id),
-    createdAt: now(),
-    sentAt: ts("sent_at"),
-  },
-  (t) => [
-    uniqueIndex("outbox_idempotency_key_key").on(t.idempotencyKey),
-    index("outbox_pending_idx").on(t.status, t.createdAt),
-  ],
-);
-
-// ── Listening ────────────────────────────────────────────────────────────────
-
-/**
- * Cached mentions. Required by AGENTS.md rule 5: insight must survive a
- * listening-vendor shutdown, and repeat-attendee and co-tag metrics need local
- * history that cannot be reconstructed later.
- */
-export const mentions = pgTable(
-  "mentions",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    eventId: uuid("event_id").references(() => events.id, {
-      onDelete: "set null",
-    }),
-    platform: platformEnum("platform").notNull(),
-    platformPostId: text("platform_post_id").notNull(),
-    authorHandle: text("author_handle"),
-    authorFollowers: integer("author_followers"),
-    body: text("body").notNull(),
-    postedAt: ts("posted_at"),
-
-    /** Derived by `insights/`: does the post reference one of our handles? */
-    mentionsUs: boolean("mentions_us").notNull().default(false),
-    usedHashtag: boolean("used_hashtag").notNull().default(false),
-    sentiment: sentimentEnum("sentiment"),
-
-    /** Which adapter produced this, and its raw payload — makes a vendor swap auditable. */
-    sourceVendor: text("source_vendor").notNull(),
-    rawPayload: jsonb("raw_payload"),
-    fetchedAt: ts("fetched_at").notNull().defaultNow(),
-  },
-  (t) => [
-    uniqueIndex("mentions_platform_post_key").on(t.platform, t.platformPostId),
-    index("mentions_event_posted_idx").on(t.eventId, t.postedAt),
-  ],
-);
-
-/**
- * Every `@handle` extracted from a mention's text. This table is what answers
- * "who did they tag instead of us" — no vendor sells that as an endpoint; it is
- * post-processing on post text (research §22).
- */
-export const mentionHandles = pgTable(
-  "mention_handles",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    mentionId: uuid("mention_id")
-      .notNull()
-      .references(() => mentions.id, { onDelete: "cascade" }),
-    handle: text("handle").notNull(),
-    isOurs: boolean("is_ours").notNull().default(false),
-  },
-  (t) => [
-    uniqueIndex("mention_handles_mention_handle_key").on(t.mentionId, t.handle),
-    index("mention_handles_handle_idx").on(t.handle),
   ],
 );
 
@@ -611,6 +536,39 @@ export const memories = pgTable(
       .notNull()
       .references(() => contacts.jid),
     scope: memoryScopeEnum("scope").notNull(),
+    /**
+     * WHICH group, when `scope = "group"` — plan 0001 finding D1.
+     *
+     * The enum value alone says "a group", not "which one", so before this
+     * column a fact stated in one group was recalled in every other group,
+     * and by DM-only contacts who were in none of them. ADR 0013 made groups
+     * plural; this is the half of that change memory never got.
+     *
+     * NULL for every other scope, and the CHECK constraint below makes the
+     * two states inseparable: a `group` row without a JID would silently
+     * revert to the old any-group behaviour, which is precisely the bug.
+     *
+     * For `scope = "private"` no owner column is needed — `subjectJid` is
+     * already the owner, which is why this migration is one column rather
+     * than a rewrite of the scope representation.
+     */
+    scopeGroupJid: text("scope_group_jid"),
+    /**
+     * Semantic search vector (ADR 0014). NULL when never embedded — because
+     * `OPENAI_API_KEY` is unset, the provider was unreachable, or the row
+     * predates this column.
+     *
+     * Nullable on purpose, and recall treats NULL as "no vector signal" rather
+     * than as maximum distance: an embedding is *derived* data regenerable from
+     * `content`, so a missing one must cost relevance and must never hide a row
+     * that full-text or trigram would have found.
+     *
+     * 512 dimensions, not the model's default 1,536 — at 1,536 a vector is
+     * ~6 KB and 10,000 memories would spend ~12% of Neon's free-plan storage
+     * quota on a cache. The count is owned by `embeddings/types.ts`; changing
+     * it invalidates every stored vector.
+     */
+    embedding: vector("embedding", { dimensions: 512 }),
     kind: memoryKindEnum("kind").notNull(),
     content: text("content").notNull(),
 
@@ -637,6 +595,59 @@ export const memories = pgTable(
   (t) => [
     index("memories_subject_valid_idx").on(t.subjectJid, t.validTo),
     index("memories_scope_idx").on(t.scope),
+    /** The scope lookup recall actually makes, now that it filters by which
+     * group rather than by the bare enum. */
+    index("memories_scope_group_idx").on(t.scope, t.scopeGroupJid),
+    /**
+     * Enforced in the database, not just in `extract.ts`, because this is the
+     * invariant finding D1 was: a `group` row with no group JID is
+     * indistinguishable from the old any-group behaviour, and a non-group row
+     * carrying one is a scope confusion waiting to be read the wrong way.
+     * A future writer that forgets either half fails loudly here rather than
+     * quietly widening a scope.
+     */
+    check(
+      "memories_group_scope_has_jid",
+      sql`(${t.scope} = 'group') = (${t.scopeGroupJid} IS NOT NULL)`,
+    ),
+  ],
+);
+
+// ── Attachments ──────────────────────────────────────────────────────────────
+
+/**
+ * One row per captured attachment, keyed to the `messages` row it arrived
+ * in — never a hard delete when evicted (chat archive plan): the row and
+ * `messages.body`/history survive, only the R2 object goes away, so a
+ * later "I don't have that one anymore" is still an honest, sourced answer
+ * rather than the message simply vanishing from history.
+ */
+export const attachments = pgTable(
+  "attachments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => messages.id),
+    /** The object key inside the R2 bucket — never the vendor's own media
+     * id, so a storage adapter swap only changes `attachments/r2.ts`. */
+    r2Key: text("r2_key").notNull(),
+    kind: attachmentKindEnum("kind").notNull(),
+    mimeType: text("mime_type").notNull(),
+    /** Bytes, if known — some sources report it, some don't. */
+    fileSize: integer("file_size"),
+    fileName: text("file_name"),
+    status: attachmentStatusEnum("status").notNull().default("stored"),
+    capturedAt: ts("captured_at").notNull().defaultNow(),
+    /** Set by the eviction job (chat archive plan Phase 4) — never by a
+     * failed download, which is `status: "failed"` at capture time and
+     * never had an object to evict in the first place. */
+    evictedAt: ts("evicted_at"),
+  },
+  (t) => [
+    uniqueIndex("attachments_r2_key_key").on(t.r2Key),
+    index("attachments_message_idx").on(t.messageId),
+    index("attachments_status_captured_idx").on(t.status, t.capturedAt),
   ],
 );
 
@@ -670,6 +681,11 @@ export const pendingConfirmations = pgTable(
      * without anyone deliberately addressing Anya.
      */
     chatId: text("chat_id").notNull(),
+    /** The *qualified* `mcp__<server>__<tool>` name, not the bare tool name —
+     * plan 0003 §5 edge case 6: two Pipedream connections (even two
+     * connections of the same app) can expose an identically-named bare
+     * tool, and keying on the bare name would let an approval for one
+     * unlock the other. */
     toolName: text("tool_name").notNull(),
     /** Human-readable summary the model was instructed to have already
      * stated in chat before this row was created — what the classifier
@@ -688,4 +704,438 @@ export const pendingConfirmations = pgTable(
       t.resolvedAt,
     ),
   ],
+);
+
+// ── Scope grants (plan 0001 Phase 3) ────────────────────────────────────────
+
+/** Which kind of thing a grant is attached to. A closed set of *our own*
+ * categories rather than a vendor's, so a real enum is right — same reasoning
+ * as `roleGrantSourceEnum`. */
+export const grantResourceKindEnum = pgEnum("grant_resource_kind", [
+  "memory",
+  "message",
+]);
+
+/** Who a share is made out to. `role` is preferred over `person` wherever a
+ * role exists: it grants and revokes automatically as tiers change, which an
+ * enumerated list of JIDs cannot do (plan 0001, S14/S15). */
+export const grantSubjectKindEnum = pgEnum("grant_subject_kind", [
+  "person",
+  "role",
+  "group",
+]);
+
+/**
+ * One share, layered on top of a resource's base scope (plan 0001 §3.1).
+ *
+ * **Not a scope in its own right.** "Specific people" was deliberately kept
+ * out of `memory_scope`: as a base scope, every ad-hoc "share with A and B"
+ * combination would be a distinct scope — and since scope determines the
+ * sandbox (§3.3), the number of live workspaces would grow combinatorially
+ * with sharing habits. As grants, sandboxes stay bounded to owners and groups.
+ *
+ * Deliberately **polymorphic and therefore FK-less** on `resourceId`: Postgres
+ * cannot express "references `memories` when kind is memory, `messages` when
+ * kind is message". The alternative — one grant table per resource type —
+ * would fork `visibleTo` into per-type variants, and keeping that predicate
+ * single is the entire point of `scope/`. An orphaned grant is inert rather
+ * than dangerous, because grants are only ever loaded *for rows already
+ * fetched*, so one pointing at a deleted row is never consulted.
+ * `forgetMemory` still revokes them explicitly (plan 0001, S32) so a
+ * "forgotten" fact cannot be resurrected by a surviving share.
+ *
+ * `source` mirrors `role_grants`: a share made by a human must never be
+ * revocable by an automated sync. Sharing the same enum is what makes that
+ * the same guarantee rather than a similar-looking one.
+ */
+export const scopeGrants = pgTable(
+  "scope_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    resourceKind: grantResourceKindEnum("resource_kind").notNull(),
+    resourceId: uuid("resource_id").notNull(),
+
+    subjectKind: grantSubjectKindEnum("subject_kind").notNull(),
+    /** Exactly one of these three is non-null, matching `subjectKind` — the
+     * CHECK below makes that inseparable rather than a convention. */
+    subjectPersonJid: text("subject_person_jid").references(
+      () => contacts.jid,
+      { onDelete: "cascade" },
+    ),
+    subjectRoleTierId: uuid("subject_role_tier_id").references(
+      () => roleTiers.id,
+      { onDelete: "cascade" },
+    ),
+    /** Not an FK to `chapter_groups`: a share can target a group Anya is in
+     * but nobody has configured yet (ADR 0013 discovery mode). */
+    subjectGroupJid: text("subject_group_jid"),
+
+    grantedByJid: text("granted_by_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    grantedAt: ts("granted_at").notNull().defaultNow(),
+    /** Non-null once revoked. Revocation stops *future* reads; it cannot
+     * un-deliver a copy already sent to someone (plan 0001, S13), and the UX
+     * has to say so rather than implying recall. */
+    revokedAt: ts("revoked_at"),
+    /** Why the share was made — the audit answer to "who opened this up, and
+     * what reason did they give". */
+    reason: text("reason"),
+    source: roleGrantSourceEnum("source").notNull().default("manual"),
+    createdAt: now(),
+  },
+  (t) => [
+    /** The load every scoped read makes: active grants for a set of rows. */
+    index("scope_grants_resource_idx").on(
+      t.resourceKind,
+      t.resourceId,
+      t.revokedAt,
+    ),
+    /** "What has been shared with me" — the reverse lookup a person's own
+     * audit view needs. */
+    index("scope_grants_person_idx").on(t.subjectPersonJid, t.revokedAt),
+    /**
+     * Exactly one subject column set, and it must be the one `subjectKind`
+     * names. Enforced in the database because a mismatch is silent and
+     * dangerous in one specific direction: a row claiming
+     * `subject_kind = 'person'` with a null jid but a non-null group jid would
+     * either match nobody or — depending on how a future predicate is written
+     * — match an entire group. Same reasoning as
+     * `memories_group_scope_has_jid`.
+     */
+    check(
+      "scope_grants_subject_exactly_one",
+      sql`(
+        (${t.subjectKind} = 'person' AND ${t.subjectPersonJid} IS NOT NULL AND ${t.subjectRoleTierId} IS NULL AND ${t.subjectGroupJid} IS NULL)
+        OR (${t.subjectKind} = 'role' AND ${t.subjectRoleTierId} IS NOT NULL AND ${t.subjectPersonJid} IS NULL AND ${t.subjectGroupJid} IS NULL)
+        OR (${t.subjectKind} = 'group' AND ${t.subjectGroupJid} IS NOT NULL AND ${t.subjectPersonJid} IS NULL AND ${t.subjectRoleTierId} IS NULL)
+      )`,
+    ),
+  ],
+);
+
+// ── Pipedream connections ───────────────────────────────────────────────────
+
+/**
+ * A connected third-party account, reachable through Pipedream's hosted MCP
+ * endpoint (plan 0003 — this table replaces the `NOTION_TOKEN`-style single
+ * env-var connection, generalised to any app and to more than one connection of
+ * the same app at once).
+ *
+ * `connectorJid` is always a real person — a bot cannot click an OAuth consent
+ * screen — so it doubles as the connection's default scope owner (§`pipedream_
+ * connection_scopes` below) even when the connection is conceptually "for the
+ * group": the operator's own worked example is an org-lead-connected mailbox
+ * that others may only *read* from, never send through, which is exactly the
+ * per-classification scope split that table expresses. There is deliberately no
+ * `ownerKind` column distinguishing "personal" from "shared" — that would be
+ * state that must stay in sync with what the scope rows actually grant, and a
+ * flag that can silently disagree with the enforcement is worse than no flag at
+ * all (the same trap `agents/architecture/memory.md`'s corrected doc comments
+ * were written to stop recurring). Whether a connection reads as personal or
+ * shared is entirely a property of what scope was configured for it.
+ */
+export const pipedreamConnections = pgTable(
+  "pipedream_connections",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Pipedream's own app identifier, e.g. `"notion"`, `"gmail"`,
+     * `"google_calendar"` — the `x-pd-app-slug` header value
+     * (platform-research.md §28.5). Free text: Pipedream's own catalogue, not a
+     * closed set this codebase enumerates. */
+    appSlug: text("app_slug").notNull(),
+    /** Who ran the OAuth flow. Always a real contact — see the header note on
+     * why this is not the same thing as "who this connection is for". */
+    connectorJid: text("connector_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    /** What is sent as `x-pd-external-user-id`. **Never a JID** — that header
+     * crosses to a third party, and a JID is a phone number
+     * (platform-research.md §28.5, point 2). Derived from this row's own `id`,
+     * not stored redundantly; kept as a generated-at-read-time value rather
+     * than a column so there is only one source of truth for it. */
+    connectedAt: ts("connected_at").notNull().defaultNow(),
+    /** Non-null once revoked. Same tombstone posture as `scope_grants` —
+     * revocation stops future use, never rewrites history. */
+    revokedAt: ts("revoked_at"),
+    createdAt: now(),
+  },
+  (t) => [
+    index("pipedream_connections_org_app_idx").on(
+      t.organizationId,
+      t.appSlug,
+      t.revokedAt,
+    ),
+    index("pipedream_connections_connector_idx").on(t.connectorJid),
+  ],
+);
+
+/**
+ * Per-connection visibility, resolved in this order (plan 0003 §3):
+ * a row naming an exact `toolName` first, else a row naming the tool's
+ * `classification` bucket, else the connection's owner alone.
+ *
+ * Reuses `ResourceScope`'s own serialized form (`scope/types.ts`'s
+ * `serializeScope`/`parseScope`) rather than inventing a second scope
+ * vocabulary — a connection's visibility is the same two-axis question memories
+ * and messages already answer, so it is stored and enforced the same way,
+ * through `scope/visible.ts`'s existing predicate.
+ */
+export const pipedreamConnectionScopes = pgTable(
+  "pipedream_connection_scopes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => pipedreamConnections.id, { onDelete: "cascade" }),
+    /** Non-null for a classification-level default; null for a tool override. */
+    classification: text("classification"),
+    /** Non-null for a tool-specific override; null for a classification
+     * default. The *bare* tool name, matching what
+     * `tools/pipedream/tool-classification.ts` classifies. */
+    toolName: text("tool_name"),
+    /** `scope/types.ts`'s `SerializedScope` — e.g. `private:<jid>`,
+     * `group:<jid>`, `organisers`. Never `internal`: that scope has no human
+     * audience at all and a connection exists precisely to be used by someone. */
+    scope: text("scope").notNull(),
+    /** Who set this row and why — the same audit reasoning `scope_grants.reason`
+     * already carries, since a connection's scope is a share in the same sense a
+     * memory's is. */
+    setByJid: text("set_by_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    reason: text("reason"),
+    createdAt: now(),
+  },
+  (t) => [
+    index("pipedream_connection_scopes_connection_idx").on(t.connectionId),
+    uniqueIndex("pipedream_connection_scopes_classification_key")
+      .on(t.connectionId, t.classification)
+      .where(sql`${t.toolName} IS NULL`),
+    uniqueIndex("pipedream_connection_scopes_tool_key")
+      .on(t.connectionId, t.toolName)
+      .where(sql`${t.classification} IS NULL`),
+    /** Exactly one of `classification`/`toolName` set — same discriminator
+     * shape as `scope_grants_subject_exactly_one`, and enforced for the same
+     * reason: a row satisfying neither would silently match nothing, and a row
+     * satisfying both would make resolution order ambiguous. */
+    check(
+      "pipedream_connection_scopes_exactly_one",
+      sql`(
+        (${t.classification} IS NOT NULL AND ${t.toolName} IS NULL)
+        OR (${t.classification} IS NULL AND ${t.toolName} IS NOT NULL)
+      )`,
+    ),
+    check(
+      "pipedream_connection_scopes_classification_valid",
+      sql`${t.classification} IS NULL OR ${t.classification} IN ('read', 'write', 'immediate')`,
+    ),
+  ],
+);
+
+/**
+ * Cache of one app's live `tools/list` — name plus whatever MCP annotations
+ * Pipedream returned — refreshed by connecting and listing, never guessed
+ * (ADR 0011 §4). Existing solely so `permissions.ts`'s classify call can stay a
+ * cheap, synchronous-shaped lookup instead of a live network call on every
+ * permission check; the DB row *is* the "verified by connecting" evidence, with
+ * `refreshedAt` recording when that was last true.
+ *
+ * Deliberately separate from a hand-reviewed override table
+ * (`tools/pipedream/tool-classification.ts`'s `PIPEDREAM_TOOL_OVERRIDES`):
+ * this table is unreviewed vendor data and can disagree with itself between
+ * refreshes; the override table is human-reviewed and always wins. See
+ * `platform-research.md` §28.3 on why an annotation is a pre-fill, never the
+ * authority — measured at 12/24 Notion tools carrying no annotation at all,
+ * including two genuine reads.
+ */
+export const pipedreamToolCache = pgTable(
+  "pipedream_tool_cache",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appSlug: text("app_slug").notNull(),
+    toolName: text("tool_name").notNull(),
+    description: text("description"),
+    /** Nullable per the MCP spec itself — `readOnlyHint`/`destructiveHint`/
+     * `idempotentHint` are all optional hints, not guarantees
+     * (modelcontextprotocol.io/specification/2025-06-18/server/tools). */
+    readOnlyHint: boolean("read_only_hint"),
+    destructiveHint: boolean("destructive_hint"),
+    idempotentHint: boolean("idempotent_hint"),
+    refreshedAt: ts("refreshed_at").notNull().defaultNow(),
+    createdAt: now(),
+  },
+  (t) => [
+    uniqueIndex("pipedream_tool_cache_app_tool_key").on(t.appSlug, t.toolName),
+  ],
+);
+
+/** `"schedule"` fires by cron expression; `"event"` fires when a matching row
+ * lands in `automation_events`. Deliberately just these two — plan 0004's own
+ * research found neither Pipedream nor OpenClaw exposes a safe way to let an
+ * LLM author new automation *logic* from scratch, only to parameterize a
+ * fixed shape, so the fixed shapes an automation can be *triggered by* are a
+ * closed set here too, extended by adding a case, never by user input. */
+export const automationTriggerKindEnum = pgEnum("automation_trigger_kind", [
+  "schedule",
+  "event",
+]);
+
+/**
+ * One person's standing automation (plan 0004, operator decision
+ * 2026-08-14: "automation should run by its own otherwise it makes no sense
+ * to call it automated"). Everything about *whether this may act at all* is
+ * decided once, here, at creation — `agent/automation-turn.ts` never asks
+ * again per firing, which is the whole point and the whole risk, so the two
+ * columns that bound that risk are load-bearing:
+ *
+ * - `instructions` is fixed at creation. A firing's trigger payload (an
+ *   event's content, or just "you were scheduled") is untrusted data handed
+ *   to the model *alongside* this fixed task, exactly like any other
+ *   untrusted text in this codebase (`agent/untrusted.ts`) — the payload can
+ *   never rewrite what the automation was approved to do.
+ * - `shareTargets` is fixed at creation and applied by code after the model
+ *   finishes, never re-derived from what the model produced. This is the
+ *   one guarantee that survives even a fully autonomous run: the model
+ *   writes content, it never decides who sees it (core rule 2).
+ */
+export const automations = pgTable(
+  "automations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Whose capabilities a firing resolves — fresh, every firing, the same
+     * "never cache access" rule `identity/sync.ts` already follows. Not
+     * necessarily who typed `create_automation`: an admin could set one up
+     * for someone else, though `tools/automations/server.ts` doesn't do
+     * that yet. */
+    ownerJid: text("owner_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    label: text("label").notNull(),
+    triggerKind: automationTriggerKindEnum("trigger_kind").notNull(),
+    /** `{cron: string}` for `"schedule"`; `{source: string}` for `"event"` —
+     * the tag `automation_events.source` is matched against. Not a fixed
+     * column pair because the two trigger kinds share nothing else. */
+    triggerConfig: jsonb("trigger_config")
+      .$type<{ cron: string } | { source: string }>()
+      .notNull(),
+    instructions: text("instructions").notNull(),
+    /** `GrantSubject[]` (`scope/types.ts`), serialized. Applied via
+     * `insertGrant` after every firing that produces a memory — never read
+     * by the model, never mounted as a tool the automation turn could call
+     * itself (see this table's own header note). */
+    shareTargets: jsonb("share_targets")
+      .$type<
+        readonly (
+          | { readonly kind: "person"; readonly jid: string }
+          | { readonly kind: "role"; readonly roleTierId: string }
+          | { readonly kind: "group"; readonly groupJid: string }
+        )[]
+      >()
+      .notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => contacts.jid),
+    createdAt: now(),
+    /**
+     * Fixed at creation, same guarantee and same reasoning as
+     * `shareTargets` above — never resolved from a firing's own trigger
+     * payload. Non-null only when this automation was approved to post
+     * directly into one group chat (`tools/automations/output-server.ts`'s
+     * `post_to_group`, mounted only when this is non-null); `null` means
+     * that tool does not exist for this automation's firings at all.
+     *
+     * Deliberately one fixed group, not a list or a name the model could
+     * pick at firing time — the same one-fixed-destination posture that
+     * keeps a firing's blast radius bounded to exactly what a human
+     * approved, applied to a live group chat instead of a private memory.
+     */
+    postTarget: jsonb("post_target").$type<{ groupJid: string } | null>(),
+    /** Non-null once revoked — tombstone, same posture as
+     * `pipedream_connections.revokedAt`. */
+    revokedAt: ts("revoked_at"),
+    /** Null until the first firing. The scheduler's own due-check for
+     * `"schedule"` automations (`croner`'s `nextRun(lastRunAt ?? createdAt)`);
+     * unused for `"event"` automations, which are driven by
+     * `automation_events.processedAt` instead. */
+    lastRunAt: ts("last_run_at"),
+  },
+  (t) => [
+    index("automations_org_active_idx").on(t.organizationId, t.revokedAt),
+    index("automations_owner_idx").on(t.ownerJid),
+  ],
+);
+
+/**
+ * The generic inbound queue for `"event"`-triggered automations. Nothing in
+ * this codebase writes to this table yet except tests — the real writer is
+ * external (e.g. a hand-built Pipedream workflow watching a Gmail inbox,
+ * doing a plain `pg` insert as its last step). That's deliberate: plan
+ * 0004's research found Pipedream's own Workflows REST API needs a
+ * `template_id` from a workflow a human already built in their visual
+ * editor, and its official SDK exposes only `invoke`/`invokeForExternalUser`
+ * — there is no verified way for Anya to author a new workflow's *logic*
+ * herself. So the boundary is exactly here: whatever detects "an email
+ * arrived" is built once, by a human, outside this codebase; this table is
+ * the one thing it needs to know how to write to.
+ */
+export const automationEvents = pgTable(
+  "automation_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Matched against `automations.trigger_config->>'source'` — a free tag
+     * the external writer and the automation's own creator agree on out of
+     * band (e.g. "sponsor-inbox"), not a table this schema enumerates. */
+    source: text("source").notNull(),
+    payload: jsonb("payload").notNull(),
+    receivedAt: ts("received_at").notNull().defaultNow(),
+    /** Null means still pending. Consumed at most once — the scheduler
+     * claims a row with a guarded conditional UPDATE before acting on it,
+     * the same race-safety `confirmation.ts`'s `resolveConfirmation`
+     * already relies on for the identical reason (two ticks must not both
+     * process the same event). */
+    processedAt: ts("processed_at"),
+  },
+  (t) => [
+    index("automation_events_pending_idx")
+      .on(t.organizationId, t.source, t.receivedAt)
+      .where(sql`${t.processedAt} IS NULL`),
+  ],
+);
+
+/**
+ * The audit log every firing writes to, success or failure — "why did my
+ * automation not run" and "what did it actually do" both have to be
+ * answerable after the fact, since nobody is watching a firing happen live
+ * the way a chat turn is watched by the person who sent the message.
+ */
+export const automationRuns = pgTable(
+  "automation_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    automationId: uuid("automation_id")
+      .notNull()
+      .references(() => automations.id, { onDelete: "cascade" }),
+    /** Which pending event this firing consumed, if this was an
+     * `"event"`-triggered run. Null for `"schedule"` firings. */
+    eventId: uuid("event_id").references(() => automationEvents.id),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    completedAt: ts("completed_at"),
+    outcome: text("outcome").$type<"success" | "error">(),
+    /** The memory this firing produced and shared, if any — a firing that
+     * calls `create_document` zero times (the model decided nothing was
+     * worth recording) is a legitimate, non-error outcome. */
+    memoryId: uuid("memory_id").references(() => memories.id),
+    errorDetail: text("error_detail"),
+  },
+  (t) => [index("automation_runs_automation_idx").on(t.automationId)],
 );

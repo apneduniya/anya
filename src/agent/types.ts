@@ -32,6 +32,17 @@ export interface AgentTurnInput {
    * vendor gave none — `context.ts`'s recent-history block excludes the
    * triggering message itself by this when available (`history.ts`). */
   readonly providerMessageId: string | null;
+  /** This message's own internal `messages.id` row, as returned by
+   * `recordInboundMessage` — `null` when recording failed or this was a
+   * redelivered duplicate (`onConflictDoNothing`). The memory ledger's
+   * write path (`memory/extract.ts`) requires this as `sourceMessageId`;
+   * `null` here means "nothing to extract from," not an error. */
+  readonly sourceMessageId: string | null;
+  /** When this message was actually sent, per the vendor — the extraction
+   * write path records this as `observedAt`, distinct from whenever the
+   * classifier call itself happens to run. */
+  readonly sentAt: Date;
+  readonly isGroup: boolean;
 }
 
 export interface AgentTurnResult {
@@ -45,5 +56,11 @@ export interface AgentTurnResult {
    * with `isStickerMood` before setting this, never passes an unvalidated
    * string through. */
   readonly sticker: StickerMood | null;
+  /** True when the model ended its reply with `[[retract]]` — someone objected
+   * that what she just said should not have been said here, and her previous
+   * turn's messages in this chat should be unsent for everyone
+   * (`agent/retract-marker.ts`). Never contains the marker itself; `turn.ts`
+   * strips it before this is set. */
+  readonly retract: boolean;
   readonly isError: boolean;
 }

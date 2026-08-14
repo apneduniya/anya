@@ -1,22 +1,25 @@
 # MCP: Live Tool Access vs. Batch Sync
 
 Two genuinely different problems get conflated if this isn't kept explicit: **giving Anya live,
-conversational access to an external app** (Notion, Google Sheets, …) versus **pulling that app's
-data into Anya's own database on a schedule you control.** This project needs both, and they use
-different mechanisms on purpose.
+conversational access to an external app** (Notion, a connected LinkedIn account, …) versus
+**pulling that app's data into Anya's own database on a schedule you control.** This project
+originally needed both; only the live half is actually built and live today.
 
 ## The distinction
 
-| | Batch sync (built: ADR 0009) | Live MCP tool access (built: `agent/` + `tools/notion/`, ADR 0011) |
+| | Batch sync (ADR 0009, **removed 2026-08-13**) | Live MCP tool access (built: `agent/` + `tools/pipedream/`, plan 0003 — superseded the originally-built `tools/notion/`, ADR 0011) |
 |---|---|---|
-| When it runs | A human runs it, reviews a diff, applies it | During a live conversation, the model decides to call a tool |
+| When it runs | A human ran it, reviewed a diff, applied it | During a live conversation, the model decides to call a tool |
 | Where the data ends up | Anya's own Postgres (`directory_profiles`, etc.) | Nowhere — read fresh each time, or a live write |
 | Failure mode if the source is down | Anya still works, using the last sync | That specific tool call fails mid-conversation |
 | Right for | "Keep Anya's model of who's who up to date" | "What does this Notion task currently say?" |
 
-Both are legitimate. Confusing them is the mistake — routing a scheduled, multi-table
-reconciliation job through a live tool-call protocol, or trying to give the model direct write
-access to a spreadsheet without a review step, are both the wrong tool for the job.
+Batch sync's one build-out (`directory/`'s Google Sheets pipeline) was removed entirely when
+membership/role management became chat-driven (`tools/roles/`, plan 0003) — `directory_profiles`
+is now operator-managed data, not a synced desired state, so this row is historical, not current.
+The distinction itself still matters if a batch-sync need ever comes back: routing a scheduled,
+multi-table reconciliation job through a live tool-call protocol, or giving the model direct write
+access to an external data source without a review step, are both the wrong tool for the job.
 
 ## Notion: use the official MCP server, when `agent/` exists
 

@@ -45,8 +45,8 @@ a config that lies is worse than no config.
   a fake system time.
 - **No module reads `process.env`** except `config/`. One typed, validated config object, constructed
   once.
-- **Side effects live at the edges.** `insights/`, `rules/`, and the FSM are pure given their inputs.
-  Sending, writing, and fetching happen in `transport/`, `db/`, and the adapters.
+- **Side effects live at the edges.** `rules/` and the FSM are pure given their inputs. Sending,
+  writing, and fetching happen in `transport/`, `db/`, and the adapters.
 
 ## Naming
 

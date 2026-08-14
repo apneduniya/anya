@@ -9,21 +9,80 @@
  * process in tests.
  */
 import type { MessageInput, ProviderId, RockyEvent } from "@rocky-proxy/sdk";
-import { resolveSessionTools } from "./capabilities.js";
+import {
+  qualifyMcpTool,
+  resolvePipedreamSessionTools,
+  ARCHIVE_TOOL_NAMES,
+  MEMORY_TOOL_NAMES,
+  DENIED_BUILTIN_TOOLS,
+  type PipedreamConnectionData,
+} from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
+import {
+  loadGroupMemberships,
+  loadHeldRoleTierIds,
+} from "../identity/index.js";
+import { deriveTurnScope } from "../scope/index.js";
 import { assembleContext, buildTurnPrompt } from "./context.js";
+import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
+import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
+import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
 import type { SessionFactory } from "./rocky/index.js";
+import {
+  buildRetractInstruction,
+  extractRetractMarker,
+} from "./retract-marker.js";
 import {
   extractStickerMarker,
   buildStickerInstruction,
 } from "./sticker-marker.js";
 import type { AgentTurnInput, AgentTurnResult } from "./types.js";
+import type { AttachmentStore } from "../attachments/types.js";
+import type { Embedder } from "../embeddings/index.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
-import type { NotionMcpConfig } from "../tools/notion/index.js";
+import {
+  ARCHIVE_MCP_SERVER_NAME,
+  startArchiveToolServer,
+  type ArchiveToolServerHandle,
+} from "../tools/archive/server.js";
+import {
+  MEMORY_MCP_SERVER_NAME,
+  startMemoryToolServer,
+  type MemoryToolServerHandle,
+} from "../tools/memory/server.js";
+import {
+  ROLES_MCP_SERVER_NAME,
+  ROLES_TOOL_NAMES,
+  startRolesToolServer,
+} from "../tools/roles/server.js";
+import { classifyRolesTool } from "../tools/roles/tool-classification.js";
+import {
+  CONNECTIONS_MCP_SERVER_NAME,
+  CONNECTIONS_TOOL_NAMES,
+  startConnectionsToolServer,
+} from "../tools/connections/server.js";
+import { classifyConnectionsTool } from "../tools/connections/tool-classification.js";
+import {
+  AUTOMATIONS_MCP_SERVER_NAME,
+  AUTOMATIONS_TOOL_NAMES,
+  startAutomationsToolServer,
+} from "../tools/automations/server.js";
+import { classifyAutomationsTool } from "../tools/automations/tool-classification.js";
+import {
+  buildPipedreamMcpServerConfig,
+  type PipedreamConfig,
+} from "../tools/pipedream/index.js";
+import { createConnectToken } from "../tools/pipedream/client.js";
+import {
+  loadActiveConnections,
+  loadCachedTools,
+  loadConnectionScopes,
+} from "../tools/pipedream/repository.js";
+import type { WhatsAppTransport } from "../transport/types.js";
 
 export interface RunTurnDeps {
   readonly db: Db;
@@ -33,7 +92,27 @@ export interface RunTurnDeps {
   /** `null` before `pnpm seed:org` has run — see `context.ts`'s doc comment
    * on why the organiser-DM bypass must still work in that state. */
   readonly organizationId: string | null;
-  readonly notion: NotionMcpConfig;
+  /** `null` when Pipedream is not configured for this deployment — same
+   * absent-means-disabled posture as `notion`/R2 used to have, and
+   * `resolvePipedreamSessionTools` degrades to an empty tool set rather than
+   * this being a special case callers need to know about. */
+  readonly pipedream: PipedreamConfig | null;
+  /** `config.nodeEnv` — threaded through rather than read from `process.env`
+   * here (AGENTS.md: `config/` is the only reader of it), and required so
+   * `buildPipedreamMcpServerConfig`'s environment check cannot be skipped by
+   * a caller forgetting to pass one. */
+  readonly nodeEnv: string;
+  /** Injected rather than imported directly — same reasoning as
+   * `sessionFactory`: a real network call to Pipedream's own token endpoint
+   * has no place running inside a test that only wants to prove the scope
+   * and permission logic. `index.ts` wires `client.ts`'s real
+   * `mintAccessToken`; tests substitute a fake token generator. */
+  readonly mintPipedreamToken: (config: PipedreamConfig) => Promise<string>;
+  /** `config.phoneDefaultCountry` — the roles tool server needs it for the
+   * same reason `directory/`'s now-removed sync always did: a raw phone
+   * number typed in chat has no country code of its own to infer from
+   * (`lib/phone.ts`). */
+  readonly defaultCountry: string;
   readonly mainModel: string;
   /** Resolved once at boot (`rocky/index.ts`'s `resolveDefaultProvider`) —
    * `claude-cli` if this device has a usable session, else `claude` if
@@ -44,6 +123,24 @@ export interface RunTurnDeps {
     readonly model: string;
   };
   readonly dryRun: boolean;
+  /** What `tools/archive/server.ts`'s `send_attachment` tool and
+   * `tools/connections/server.ts`'s `connect_app` tool actually send
+   * through — narrowed the same way `agent/handle-message.ts`'s own
+   * transport field is. `send` was added to this Pick specifically for
+   * `connect_app`: a Pipedream connect link is capability-bearing and must
+   * reach the connector's own DM directly, never by way of the model's own
+   * reply text (plan 0003 §5, edge case 4). `null` disables both of those
+   * tools for this turn (`search_chat_history` still works) rather than
+   * failing the turn. */
+  readonly whatsapp: Pick<
+    WhatsAppTransport,
+    "sendAttachment" | "send" | "capabilities"
+  > | null;
+  readonly attachmentStore: AttachmentStore | null;
+  /** ADR 0014. `null` disables semantic recall and semantic writes together —
+   * recall degrades to full-text plus trigram, which is the pre-embedding
+   * behaviour, and new rows simply carry no vector. */
+  readonly embedder: Embedder | null;
 }
 
 /**
@@ -61,7 +158,7 @@ export interface RunTurnDeps {
  * CLI-backed turn failed in `pnpm mock:whatsapp` with nothing to debug from).
  * `??=` keeps the *first* error if more than one arrives before "done".
  */
-function consumeEvent(
+export function consumeEvent(
   event: RockyEvent,
   state: { text: string; isError: boolean; errorDetail: string | null },
 ): "continue" | "done" {
@@ -139,12 +236,381 @@ export async function runTurn(
     );
   }
 
-  const { mcpServers, allowedTools } = resolveSessionTools(
-    input.capabilities,
-    deps.notion,
-  );
+  // Derived here, not passed in from the transport: the scope of a turn is a
+  // property of the chat it arrived in (`scope/derive.ts`), and memberships
+  // are read fresh every turn rather than cached, so leaving a group takes
+  // effect on the next message rather than whenever a cache expires
+  // (plan 0001, S6). `configuredGroupJids` is only used to mark discovery
+  // mode — an unconfigured group still gets its own distinct scope.
+  const turnScope = deriveTurnScope({
+    chatId: input.chatId,
+    isGroup: input.isGroup,
+    configuredGroupJids: input.group ? new Set([input.group.jid]) : new Set(),
+  });
+  const groupJids = await loadGroupMemberships(deps.db, input.senderJid);
+  // Loaded once and handed to both recall and archive search. Empty without an
+  // organization, which is correct rather than a degradation: no org means no
+  // `role_grants` rows exist to hold, so no role-subject grant can match.
+  const roleTierIds =
+    deps.organizationId === null
+      ? new Set<string>()
+      : await loadHeldRoleTierIds(
+          deps.db,
+          deps.organizationId,
+          input.senderJid,
+        );
+
+  // Loaded fresh per turn, same reasoning as `groupJids`/`roleTierIds` above:
+  // a revoked connection or a newly widened scope must take effect on the very
+  // next message, not whenever some other cache expires.
+  //
+  // Wrapped the same way the memory/archive servers below are: Pipedream being
+  // unreachable must degrade this turn to no third-party tools, never fail the
+  // whole turn (plan 0003 §5, edge case 13 — "every integration dies at once"
+  // is the accepted cost of the broker, but it must not also take down memory
+  // recall and the reply itself).
+  let pipedreamConnectionData: readonly PipedreamConnectionData[] = [];
+  let mintedPipedreamToken: string | null = null;
+  if (deps.pipedream !== null && deps.organizationId !== null) {
+    try {
+      const activeConnections = await loadActiveConnections(
+        deps.db,
+        deps.organizationId,
+      );
+      if (activeConnections.length > 0) {
+        mintedPipedreamToken = await deps.mintPipedreamToken(deps.pipedream);
+        pipedreamConnectionData = await Promise.all(
+          activeConnections.map(async (connection) => ({
+            connectionId: connection.id,
+            appSlug: connection.appSlug,
+            connectorJid: connection.connectorJid,
+            scopes: await loadConnectionScopes(deps.db, connection.id),
+            tools: (await loadCachedTools(deps.db, connection.appSlug)).map(
+              (t) => ({ toolName: t.toolName, annotations: t.annotations }),
+            ),
+          })),
+        );
+      }
+    } catch (err: unknown) {
+      deps.log.error(
+        { err },
+        "agent: failed to load Pipedream connections for this turn — continuing with none",
+      );
+      pipedreamConnectionData = [];
+      mintedPipedreamToken = null;
+    }
+  }
+
+  const pipedreamConfig = deps.pipedream;
+  const pipedreamToken = mintedPipedreamToken;
+  const { mcpServers, permittedTools, preApprovedTools } =
+    resolvePipedreamSessionTools(
+      pipedreamToken === null ? [] : pipedreamConnectionData,
+      {
+        jid: input.senderJid,
+        isOrganiser: input.capabilities.has("event_admin"),
+        groupJids,
+        roleTierIds,
+      },
+      turnScope,
+      (target) => {
+        // `pipedreamConfig`/`pipedreamToken` are non-null whenever this
+        // callback is actually invoked — `resolvePipedreamSessionTools` only
+        // calls it for a connection that had at least one visible tool, which
+        // cannot happen when `pipedreamConnectionData` was left empty above.
+        if (pipedreamConfig === null || pipedreamToken === null) {
+          throw new Error(
+            "resolvePipedreamSessionTools: server builder invoked with no Pipedream config or token",
+          );
+        }
+        return buildPipedreamMcpServerConfig(
+          pipedreamConfig,
+          pipedreamToken,
+          target,
+          deps.nodeEnv,
+        );
+      },
+    );
+
+  // Started fresh for this turn, closed over `input.senderJid` specifically
+  // — see `tools/memory/server.ts`'s doc comment on why this can never be a
+  // shared, long-lived server. `ask_own_memory` is granted org-wide by
+  // default (every tier in `gdg.example.ts` has it), so this runs on most
+  // turns — cheap by design (an in-process HTTP listener, not a subprocess).
+  //
+  // Wrapped in try/catch, not left to propagate — a real gap this session
+  // hit directly: with no guard here, a transient failure to bind the
+  // ephemeral port (or connect the MCP transport) threw out of `runTurn`
+  // entirely, before the `try`/`finally` below that protects the actual
+  // reply — silently dropping the whole turn (no reply, no sticker, no
+  // permission exchange logged) instead of degrading to "this turn just
+  // doesn't have memory tools," which is what should happen instead. Every
+  // other optional step in this file (extraction, server close) already
+  // follows this same log-and-continue posture; this one didn't, and it
+  // should have from the start.
+  //
+  // Started for everyone, in every chat, and no longer gated on
+  // `ask_own_memory`. Self-inspection is a right rather than a capability —
+  // memory.md's own words, "if a person cannot inspect their own record, the
+  // record should not exist" — and gating it produced a result nobody intended:
+  // `resolveCapabilities` only counts org-wide grants unless a domain is in
+  // play, so the Web3 domain lead standing in the org-wide group held no
+  // `ask_own_memory` there and Anya truthfully told him she had no lookup tool
+  // at all. A person's access to their own record cannot depend on which room
+  // they are standing in.
+  //
+  // Safe by construction rather than by permission: `callerJid` is closed over,
+  // so `whatdoyouknow` and `forget` can only ever reach the caller's own rows;
+  // the room filter decides what may be read out here; and `share` of someone
+  // else's row still needs `memory_promote`, passed separately below.
+  //
+  // `ask_own_memory` is left in the catalog rather than deleted — removing a
+  // capability key is a migration for every deployed org profile, and this
+  // decision belongs in an ADR before it becomes a schema change.
+  let memoryServer: MemoryToolServerHandle | null = null;
+  try {
+    memoryServer = await startMemoryToolServer({
+      db: deps.db,
+      callerJid: input.senderJid,
+      asker: {
+        jid: input.senderJid,
+        isOrganiser: input.capabilities.has("event_admin"),
+        groupJids,
+        roleTierIds,
+      },
+      organizationId: deps.organizationId,
+      turn: turnScope,
+      // `memory_promote` is the catalog key for "may widen a memory's
+      // audience" — plan 0001 §4.1b calls the same thing `share_scope`, and
+      // Phase 3's own exit criteria say `memory_promote` *is* the grant
+      // mechanism, so this reuses that key rather than minting a second one
+      // for one concept.
+      hasShareCapability: input.capabilities.has("memory_promote"),
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, senderJid: input.senderJid },
+      "agent: failed to start the per-turn memory tool server — continuing without it",
+    );
+  }
+
+  // Same fresh-per-turn reasoning as the memory server, for the same
+  // safety-critical reason: `archive/repository.ts`'s DM visibility
+  // depends on the real asker's identity, closed over here rather than
+  // ever accepted as a tool input. The turn's scope is closed over for the
+  // same reason: neither "who is asking" nor "which room is this" may be
+  // something a tool argument can assert.
+  // Same try/catch posture as the memory server above, for the same reason.
+  let archiveServer: ArchiveToolServerHandle | null = null;
+  if (input.capabilities.has("ask_chat_history")) {
+    try {
+      archiveServer = await startArchiveToolServer({
+        db: deps.db,
+        asker: { askerJid: input.senderJid, groupJids, roleTierIds },
+        turn: turnScope,
+        currentChatId: input.chatId,
+        whatsapp: deps.whatsapp,
+        attachmentStore: deps.attachmentStore,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn archive tool server — continuing without it",
+      );
+    }
+  }
+
+  // Gated on `manage_roles` at layer 1 (server omission) — someone with no
+  // role-management authority at all never even sees these tools exist,
+  // which is stronger than layer 3 alone and matches how every other
+  // capability-gated server here behaves.
+  let rolesServer: Awaited<ReturnType<typeof startRolesToolServer>> | null =
+    null;
+  if (input.capabilities.has("manage_roles") && deps.organizationId !== null) {
+    try {
+      rolesServer = await startRolesToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        organizationId: deps.organizationId,
+        defaultCountry: deps.defaultCountry,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn roles tool server — continuing without it",
+      );
+    }
+  }
+
+  // Mounted for everyone, no capability gate — plan 0003 §3's answered open
+  // question: "anyone may connect an account for their own use." The gate
+  // that matters is not "may you connect" but "what scope may this
+  // connection serve," which `set_connection_scope`'s own authority check
+  // enforces. Needs both Pipedream itself configured (to mint a connect
+  // token at all) and a resolved organization (`pipedream_connections.
+  // organization_id` is NOT NULL) — absent either, this degrades to "the
+  // tool doesn't exist this turn," the same posture the Pipedream session
+  // tools above already take.
+  let connectionsServer: Awaited<
+    ReturnType<typeof startConnectionsToolServer>
+  > | null = null;
+  if (deps.pipedream !== null && deps.organizationId !== null) {
+    try {
+      connectionsServer = await startConnectionsToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        organizationId: deps.organizationId,
+        groupJids,
+        pipedream: deps.pipedream,
+        mintPipedreamToken: deps.mintPipedreamToken,
+        createConnectToken,
+        whatsapp: deps.whatsapp,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn connections tool server — continuing without it",
+      );
+    }
+  }
+
+  // Mounted for everyone, no capability gate — plan 0004's own model:
+  // setting up a standing automation needs no special privilege beyond
+  // whatever the automation's own firing will later be bounded by (its
+  // owner's real, freshly-resolved capabilities at firing time, never
+  // elevated). The one real gate is `create_automation`'s own write
+  // classification — the single confirmation this whole feature has.
+  let automationsServer: Awaited<
+    ReturnType<typeof startAutomationsToolServer>
+  > | null = null;
+  if (deps.organizationId !== null) {
+    try {
+      automationsServer = await startAutomationsToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        organizationId: deps.organizationId,
+        groupJids,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn automations tool server — continuing without it",
+      );
+    }
+  }
+
+  const fullMcpServers = {
+    ...mcpServers,
+    ...(memoryServer
+      ? {
+          [MEMORY_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: memoryServer.url,
+          },
+        }
+      : {}),
+    ...(archiveServer
+      ? {
+          [ARCHIVE_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: archiveServer.url,
+          },
+        }
+      : {}),
+    ...(rolesServer
+      ? {
+          [ROLES_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: rolesServer.url,
+          },
+        }
+      : {}),
+    ...(connectionsServer
+      ? {
+          [CONNECTIONS_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: connectionsServer.url,
+          },
+        }
+      : {}),
+    ...(automationsServer
+      ? {
+          [AUTOMATIONS_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: automationsServer.url,
+          },
+        }
+      : {}),
+  };
+  // Two lists, and the difference between them is load-bearing (see
+  // `SessionToolConfig.preApprovedTools`). `permitted` is what layer 2 permits
+  // at all and what `permissions.ts` re-checks; `preApproved` is what the SDK is
+  // told it may run without asking, and a write must never appear there or the
+  // confirmation gate is silently skipped.
+  //
+  // Derived from each server's own classifier rather than a hand-kept list, so
+  // adding a write tool cannot accidentally pre-approve it: a new name defaults
+  // to "write" in both classifiers, which fails closed.
+  const memoryTools = memoryServer
+    ? MEMORY_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(MEMORY_MCP_SERVER_NAME, name),
+        classification: classifyMemoryTool(name),
+      }))
+    : [];
+  const archiveTools = archiveServer
+    ? ARCHIVE_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name),
+        classification: classifyArchiveTool(name),
+      }))
+    : [];
+  const rolesTools = rolesServer
+    ? ROLES_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(ROLES_MCP_SERVER_NAME, name),
+        classification: classifyRolesTool(name),
+      }))
+    : [];
+  const connectionsTools = connectionsServer
+    ? CONNECTIONS_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(CONNECTIONS_MCP_SERVER_NAME, name),
+        classification: classifyConnectionsTool(name),
+      }))
+    : [];
+  const automationsTools = automationsServer
+    ? AUTOMATIONS_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(AUTOMATIONS_MCP_SERVER_NAME, name),
+        classification: classifyAutomationsTool(name),
+      }))
+    : [];
+  const selfHostedTools = [
+    ...memoryTools,
+    ...archiveTools,
+    ...rolesTools,
+    ...connectionsTools,
+    ...automationsTools,
+  ];
+
+  const fullPermittedTools = [
+    ...permittedTools,
+    ...selfHostedTools.map((t) => t.qualified),
+  ];
+  const fullPreApprovedTools = [
+    ...preApprovedTools,
+    // `immediate` joins the reads: it is deliberately ungated, so making the CLI
+    // ask about it would only add a round trip to an action whose whole point is
+    // not waiting.
+    ...selfHostedTools
+      .filter(
+        (t) => t.classification === "read" || t.classification === "immediate",
+      )
+      .map((t) => t.qualified),
+  ];
+
   const persona = await loadPersona();
-  const systemPrompt = `${buildSystemPrompt(persona, "chat")}\n\n${buildStickerInstruction()}`;
+  const systemPrompt = [
+    buildSystemPrompt(persona, "chat"),
+    buildStickerInstruction(),
+    buildRetractInstruction(),
+  ].join("\n\n");
   const context = await assembleContext(
     deps.db,
     deps.organizationId,
@@ -153,6 +619,24 @@ export async function runTurn(
     input.chatId,
     input.providerMessageId,
     input.group,
+    input.capabilities,
+    input.text ?? "",
+    turnScope,
+    groupJids,
+    roleTierIds,
+    // Embedded here, once, and handed down: assembleContext must not make
+    // network calls of its own, and recall needs the query vector rather than
+    // the text (ADR 0014). `null` on any failure, which recall treats as
+    // "keyword signals only".
+    input.text ? await (deps.embedder?.embed(input.text) ?? null) : null,
+    // Same cheap-model credentials the other classifiers use. Reranking only
+    // fires when recall returned similarity-only rows, so most turns pay
+    // nothing for it.
+    {
+      apiKey: deps.confirmationClassifier.apiKey,
+      model: deps.confirmationClassifier.model,
+      log: deps.log,
+    },
   );
   const prompt = buildTurnPrompt(context, input.text ?? "");
   const sendInput = await buildSendInput(prompt, input.image);
@@ -162,7 +646,8 @@ export async function runTurn(
     clock: deps.clock,
     senderJid: input.senderJid,
     chatId: input.chatId,
-    allowedTools: new Set(allowedTools),
+    permittedTools: new Set(fullPermittedTools),
+    log: deps.log,
     dryRun: deps.dryRun,
   });
 
@@ -171,8 +656,12 @@ export async function runTurn(
     {
       model: deps.mainModel,
       systemPrompt,
-      allowedTools: [...allowedTools],
-      mcpServers,
+      allowedTools: [...fullPreApprovedTools],
+      // Removes the CLI's built-ins from her context outright — see
+      // `DENIED_BUILTIN_TOOLS`. Defence in depth behind `permissions.ts`, not a
+      // replacement for it.
+      disallowedTools: [...DENIED_BUILTIN_TOOLS],
+      mcpServers: fullMcpServers,
       permissionMode: "default",
     },
     { onPermission },
@@ -202,13 +691,122 @@ export async function runTurn(
     state.isError = true;
   } finally {
     await session.close();
+    // Torn down with the session, not left running past this one turn —
+    // matches the fresh-per-turn lifecycle `tools/memory/server.ts`'s doc
+    // comment describes. A close failure is logged, never rethrown: the
+    // reply has already been assembled by this point, and a leaked
+    // listener on an ephemeral port is a resource leak worth knowing about,
+    // not a reason to fail a turn that otherwise succeeded.
+    await memoryServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn memory tool server",
+      );
+    });
+    await archiveServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn archive tool server",
+      );
+    });
+    await rolesServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn roles tool server",
+      );
+    });
+    await connectionsServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn connections tool server",
+      );
+    });
+    await automationsServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn automations tool server",
+      );
+    });
   }
 
-  const { text, sticker } = extractStickerMarker(state.text);
+  // Both markers stripped from the same raw text. Order does not matter — each
+  // matches its own pattern — but they must both run, or an unstripped marker
+  // reaches the chat as literal `[[...]]` noise.
+  const { text: stickerStripped, sticker } = extractStickerMarker(state.text);
+  const { text, retract } = extractRetractMarker(stickerStripped);
+
+  // Fired after the reply is already assembled, never before and never
+  // gating it — memory.md's write path is explicitly "not latency-
+  // sensitive." `input.text` may be non-null while `sourceMessageId` is
+  // null (recording failed, or this was a redelivered duplicate — see
+  // `recordInboundMessage`'s doc comment); either way there is nothing to
+  // extract against, so this is skipped rather than attempted with a
+  // placeholder id.
+  let memoryNote = "";
+  if (input.text !== null && input.sourceMessageId !== null) {
+    const outcome = await extractMemoriesFromTurn(
+      deps.db,
+      deps.confirmationClassifier,
+      { log: deps.log, embedder: deps.embedder },
+      {
+        senderJid: input.senderJid,
+        isGroup: input.isGroup,
+        chatId: input.chatId,
+        sourceMessageId: input.sourceMessageId,
+        messageText: input.text,
+        observedAt: input.sentAt,
+        turn: turnScope,
+      },
+    ).catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "memory: extraction failed for this turn — the reply is unaffected",
+      );
+      return null;
+    });
+    memoryNote = describeExtraction(outcome);
+  }
 
   return {
-    replyText: text.length > 0 ? text : null,
+    // Appended deterministically rather than described by the model, which
+    // never sees the extraction result: this is *data* about the person's own
+    // record, and core rule 2 keeps data out of the persona's hands. It is also
+    // the only reason a wrong supersession is catchable — the person is the one
+    // who can say "no, I never said that", and they can only say it if they are
+    // told.
+    replyText: text.length > 0 ? text + memoryNote : memoryNote || null,
     sticker,
+    retract,
     isError: state.isError,
   };
+}
+
+/**
+ * One sentence about what changed in the person's own record, or "" when
+ * nothing did.
+ *
+ * Deliberately says the *old* wording as well as the new. "Noted" alone tells
+ * someone nothing they can check; quoting what was replaced is what turns a
+ * silent overwrite into something a person can object to in the next breath —
+ * which is exactly what did not happen when a fabricated correction destroyed a
+ * true row (plan 0001, P1).
+ */
+function describeExtraction(
+  outcome: Awaited<ReturnType<typeof extractMemoriesFromTurn>> | null,
+): string {
+  if (outcome === null) return "";
+  const parts: string[] = [];
+
+  for (const r of outcome.replaced) {
+    parts.push(
+      `(Noted — "${r.newContent}" now replaces what I had before: "${r.previousContent}". Tell me if that's wrong.)`,
+    );
+  }
+  for (const k of outcome.kept) {
+    parts.push(
+      `(Noted "${k.newContent}", but I've kept "${k.keptContent}" too rather than replacing it, because that one has been shared with others. Tell me which should stand.)`,
+    );
+  }
+
+  return parts.length === 0 ? "" : `\n\n${parts.join("\n")}`;
 }

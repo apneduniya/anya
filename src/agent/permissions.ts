@@ -12,16 +12,38 @@
  * which a `PermissionRequest` has no access to.
  */
 import type { PermissionDecision, PermissionRequest } from "@rocky-proxy/sdk";
-import { unqualifyMcpTool } from "./capabilities.js";
+import {
+  mcpServerNameOf,
+  pipedreamConnectionIdOf,
+  unqualifyMcpTool,
+} from "./capabilities.js";
 import {
   createPendingConfirmation,
   loadApprovedConfirmation,
   resolveConfirmation,
 } from "./confirmation.js";
 import { quoted } from "./untrusted.js";
-import { classifyTool } from "../tools/notion/tool-classification.js";
+import { ARCHIVE_MCP_SERVER_NAME } from "../tools/archive/server.js";
+import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
+import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
+import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
+import { ROLES_MCP_SERVER_NAME } from "../tools/roles/server.js";
+import { classifyRolesTool } from "../tools/roles/tool-classification.js";
+import { CONNECTIONS_MCP_SERVER_NAME } from "../tools/connections/server.js";
+import { classifyConnectionsTool } from "../tools/connections/tool-classification.js";
+import { AUTOMATIONS_MCP_SERVER_NAME } from "../tools/automations/server.js";
+import { AUTOMATION_OUTPUT_MCP_SERVER_NAME } from "../tools/automations/output-server.js";
+import {
+  classifyAutomationOutputTool,
+  classifyAutomationsTool,
+} from "../tools/automations/tool-classification.js";
 import type { Db } from "../db/index.js";
+import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
+import { pipedreamConnections } from "../db/schema.js";
+import { eq } from "drizzle-orm";
+import { loadCachedTool } from "../tools/pipedream/repository.js";
+import { classifyPipedreamTool } from "../tools/pipedream/tool-classification.js";
 import type { Jid } from "../transport/types.js";
 
 export interface PermissionHandlerDeps {
@@ -32,10 +54,21 @@ export interface PermissionHandlerDeps {
    * scoped to it so an approval given in one conversation can never unlock a
    * write attempted in another — see `pending_confirmations.chatId`. */
   readonly chatId: Jid;
-  /** The exact `allowedTools` set this session was constructed with (ADR
-   * 0011 §3 layer 2) — re-checked here as defense in depth, not trusted
-   * blindly just because the session was scoped upstream. */
-  readonly allowedTools: ReadonlySet<string>;
+  /**
+   * Every tool this session may use at all — ADR 0011 §3 layer 2, re-checked
+   * here rather than trusted because the session was scoped upstream.
+   *
+   * Named `permittedTools`, not `allowedTools`, and the rename is the point: the
+   * SDK's own `allowedTools` means *pre-approved* and is a strictly narrower,
+   * reads-only list (`agent/capabilities.ts`'s `preApprovedTools`). Sharing one
+   * name for both is how the two got conflated in the first place, which left
+   * every write pre-approved and this handler never invoked.
+   *
+   * A name absent from this set is denied outright, which is also the only thing
+   * standing between the model and the Claude CLI's built-in tools.
+   */
+  readonly permittedTools: ReadonlySet<string>;
+  readonly log: Logger;
   /** `config.safety.dryRun` (ADR 0011 §5.5): a write-classified attempt is
    * logged as "would execute" and denied before it ever reaches
    * `pending_confirmations` or a real vendor call — the same posture this
@@ -43,12 +76,52 @@ export interface PermissionHandlerDeps {
   readonly dryRun: boolean;
 }
 
+/**
+ * What the confirmation row records, and what the model is told to say.
+ *
+ * The vendor's own `description` is preferred when it exists, but for a
+ * self-authored MCP server it does not: a real `pending_confirmations` row from a
+ * live share read `use the tool "Share"` while the arguments sat in
+ * `input_snapshot` as opaque JSON. That is a useless audit trail — after an
+ * incident, "what did she actually get approval for" should be answerable by
+ * reading the row, not by decoding a blob per tool.
+ *
+ * So the arguments are summarised into the description too. Kept to scalar
+ * values and truncated: an argument can carry arbitrary text (a Notion page
+ * title, a memory's content), this string is stored *and* quoted into a prompt,
+ * and neither is a place to paste an unbounded payload.
+ */
 function describeAction(request: PermissionRequest): string {
-  return (
+  const base =
     request.description ??
     request.title ??
-    `use the tool "${request.displayName ?? request.toolName}"`
-  );
+    `use the tool "${request.displayName ?? request.toolName}"`;
+  const args = summariseInput(request.input);
+  return args === null ? base : `${base} — with ${args}`;
+}
+
+const MAX_ARG_CHARS = 120;
+
+function summariseInput(input: unknown): string | null {
+  if (typeof input !== "object" || input === null) return null;
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    // Nested objects are skipped rather than stringified. A discriminated target
+    // like `{kind:"group",label:"Design"}` would become unreadable JSON here, and
+    // the full arguments are already preserved verbatim in `input_snapshot` —
+    // this field exists to be *readable*, not to be complete.
+    if (typeof value === "object" && value !== null) continue;
+    if (value === undefined) continue;
+    const rendered = String(value);
+    parts.push(
+      `${key}=${
+        rendered.length > MAX_ARG_CHARS
+          ? `${rendered.slice(0, MAX_ARG_CHARS)}…`
+          : rendered
+      }`,
+    );
+  }
+  return parts.length === 0 ? null : parts.join(", ");
 }
 
 /**
@@ -66,6 +139,42 @@ export function buildPermissionHandler(
   deps: PermissionHandlerDeps,
 ): (request: PermissionRequest) => Promise<PermissionDecision> {
   return async (request: PermissionRequest): Promise<PermissionDecision> => {
+    // Fail closed, explicitly, and this is not defensive boilerplate.
+    //
+    // This handler is the *only* thing standing between the model and the
+    // Claude CLI's built-in tools. Rocky has no session-level tool restriction
+    // to fall back on: `core/src/options.ts`'s `tools` field is a subagent
+    // definition, never a session flag, and `claude-cli` never passes `--tools`
+    // — so `Bash`, `Write` and `Edit` are present in every session and are
+    // stopped by exactly one thing, the deny below for a name absent from
+    // `permittedTools`.
+    //
+    // Every branch of `decide` touches Postgres, so a connection blip could
+    // throw straight through into `transport.ts`, which would answer the CLI
+    // with a `control_response` of subtype `error`. What the CLI does with that
+    // is not documented and not something worth discovering during an incident.
+    // So the ambiguity is removed here: any unexpected failure is a denial.
+    try {
+      return await decide(deps, request);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, toolName: request.kind === "tool" ? request.toolName : null },
+        "agent: permission check failed — denying, because an unavailable gate must never mean an open one",
+      );
+      return {
+        behavior: "deny",
+        message:
+          "Anya could not verify permission for that just now, so she did not do it. Nothing was changed.",
+      };
+    }
+  };
+}
+
+async function decide(
+  deps: PermissionHandlerDeps,
+  request: PermissionRequest,
+): Promise<PermissionDecision> {
+  {
     if (request.kind !== "tool") {
       return {
         behavior: "deny",
@@ -73,7 +182,7 @@ export function buildPermissionHandler(
       };
     }
 
-    if (!deps.allowedTools.has(request.toolName)) {
+    if (!deps.permittedTools.has(request.toolName)) {
       return {
         behavior: "deny",
         message: `The tool "${request.toolName}" is not available in this session.`,
@@ -81,7 +190,41 @@ export function buildPermissionHandler(
     }
 
     const bareToolName = unqualifyMcpTool(request.toolName);
-    if (classifyTool(bareToolName) === "read") {
+    // Which classifier applies depends on which server the tool came from
+    // — falling through to Notion's classifier for an unrecognised memory
+    // or archive tool name would default it to "write" (ADR 0011 §4's own
+    // safe default for an *unreviewed* name), silently gating a harmless
+    // read like `whatdoyouknow` or `search_chat_history` behind a
+    // confirmation prompt it never needed.
+    const serverName = mcpServerNameOf(request.toolName);
+    const classification =
+      serverName === MEMORY_MCP_SERVER_NAME
+        ? classifyMemoryTool(bareToolName)
+        : serverName === ARCHIVE_MCP_SERVER_NAME
+          ? classifyArchiveTool(bareToolName)
+          : serverName === ROLES_MCP_SERVER_NAME
+            ? classifyRolesTool(bareToolName)
+            : serverName === CONNECTIONS_MCP_SERVER_NAME
+              ? classifyConnectionsTool(bareToolName)
+              : serverName === AUTOMATIONS_MCP_SERVER_NAME
+                ? classifyAutomationsTool(bareToolName)
+                : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
+                  ? classifyAutomationOutputTool(bareToolName)
+                  : await classifyPipedreamRequest(
+                      deps.db,
+                      request.toolName,
+                      bareToolName,
+                    );
+    if (classification === "read" || classification === "immediate") {
+      // `immediate` is mutating but ungated on purpose — see
+      // `tools/memory/tool-classification.ts`. Logged rather than waved through
+      // silently, so an ungated write still leaves a trace someone can audit.
+      if (classification === "immediate") {
+        deps.log.info(
+          { toolName: bareToolName, senderJid: deps.senderJid },
+          "agent: allowing an immediate (ungated) mutating tool — delay would be the harm here",
+        );
+      }
       return { behavior: "allow" };
     }
 
@@ -97,7 +240,7 @@ export function buildPermissionHandler(
       deps.clock,
       deps.senderJid,
       deps.chatId,
-      bareToolName,
+      request.toolName,
     );
     if (approved) {
       // Only allow if *this* call is the one that consumed the approval.
@@ -120,7 +263,11 @@ export function buildPermissionHandler(
     await createPendingConfirmation(deps.db, deps.clock, {
       contactJid: deps.senderJid,
       chatId: deps.chatId,
-      toolName: bareToolName,
+      // Qualified, not `bareToolName` — plan 0003 §5 edge case 6: two
+      // Pipedream connections (even two of the same app) can share a bare
+      // tool name, and keying on the bare name would let an approval meant
+      // for one silently unlock the other.
+      toolName: request.toolName,
       description,
       inputSnapshot: request.input,
     });
@@ -138,5 +285,39 @@ export function buildPermissionHandler(
         `to confirm — do not retry this tool call until they say yes in a later message. ` +
         `The action, as a quoted description: "${quoted(description)}"`,
     };
-  };
+  }
+}
+
+/**
+ * Classifies a tool that came from a Pipedream server — the "unrecognised
+ * server" branch above, generalised from Notion's single hardcoded fallback
+ * to a per-connection lookup, since which app (and therefore which cached
+ * classification) applies depends on *which connection* the tool's server
+ * name encodes.
+ *
+ * Fails closed to `"write"` at every step, matching ADR 0011 §4's posture for
+ * an unreviewed tool: a connection the database no longer has a row for
+ * (revoked, or a stale `permittedTools` entry from before a revoke), or a
+ * tool with no cached annotation, both resolve to the safe default rather
+ * than throwing — a thrown error here is already caught by
+ * `buildPermissionHandler`'s outer try/catch and denies the call, so this
+ * "soft" fallback exists only to avoid an unnecessary confirmation prompt
+ * when the answer is knowable, not to avoid the deny path.
+ */
+async function classifyPipedreamRequest(
+  db: Db,
+  qualifiedName: string,
+  bareToolName: string,
+): Promise<"read" | "write"> {
+  const connectionId = pipedreamConnectionIdOf(qualifiedName);
+  if (connectionId === null) return "write";
+
+  const [connection] = await db
+    .select({ appSlug: pipedreamConnections.appSlug })
+    .from(pipedreamConnections)
+    .where(eq(pipedreamConnections.id, connectionId));
+  if (!connection) return "write";
+
+  const cached = await loadCachedTool(db, connection.appSlug, bareToolName);
+  return classifyPipedreamTool(connection.appSlug, bareToolName, cached);
 }

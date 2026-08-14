@@ -5,13 +5,13 @@
  * no `zaileys` session at all — only the transport is mocked
  * (`src/transport/mock/`). Everything else is real: `identity/`'s trigger
  * gate and capability resolution, `agent/`'s session construction, and (with
- * real credentials in `.env`) a real Claude session and real Notion MCP
- * calls.
+ * real credentials in `.env`) a real Claude session and real Pipedream MCP
+ * calls (plan 0003 — Notion access, like every other third-party app, goes
+ * through a Pipedream connection now, not a dedicated `NOTION_TOKEN`).
  *
  * Usage: `pnpm mock:whatsapp`
  *
- * Needs a real `DATABASE_URL` and, for Notion-capable people, a real
- * `NOTION_TOKEN`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
+ * Needs a real `DATABASE_URL`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
  * `agent/rocky/index.ts`'s `resolveDefaultProvider` checks for a usable
  * `claude` CLI session first (verified empirically, 2026-08-11: a turn
  * succeeds off the CLI's own already-authenticated session, the headless-auth
@@ -48,15 +48,28 @@ import {
   createRockyProxy,
   resolveDefaultProvider,
 } from "../src/agent/rocky/index.js";
+import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
+import { runSchedulerTick } from "../src/scheduler/tick.js";
+import { mintAccessToken } from "../src/tools/pipedream/client.js";
+import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
+import {
+  createR2AttachmentStore,
+  isR2Configured,
+} from "../src/attachments/r2.js";
+import { createOpenAiEmbedder } from "../src/embeddings/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
-import { getChapterGroups, getOrganization } from "../src/identity/index.js";
+import {
+  getChapterGroups,
+  getOrganization,
+  syncGroupParticipants,
+} from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import {
   mockContacts,
-  mockGroup,
+  mockGroups,
   seedMockEnvironment,
 } from "../src/transport/mock/fixtures.js";
 
@@ -68,7 +81,7 @@ let releaseDb: (() => Promise<void>) | null = null;
 
 function printCast(
   people: ReturnType<typeof mockContacts>,
-  group: ReturnType<typeof mockGroup>,
+  group: ReturnType<typeof mockGroups>[number],
   organiserDmName: string,
 ): void {
   process.stdout.write("\nMock people:\n");
@@ -81,7 +94,9 @@ function printCast(
     `  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`,
   );
   process.stdout.write(
-    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :help  :quit\n" +
+    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :help  :quit\n" +
+      "  :tick runs one scheduler pass now (plan 0004 — due/pending automations fire immediately,\n" +
+      "  instead of waiting for the real interval).\n" +
       "Anything else is sent as a message from whoever you're acting as.\n" +
       'Include "@anya" in your message to address her (isMentioned) — a\n' +
       "message that doesn't address her is correctly ignored, same as real chat.\n\n",
@@ -121,8 +136,14 @@ async function main(): Promise<void> {
   if (!organization) throw new Error("mock organization seed did not take");
 
   const people = mockContacts();
-  const group = mockGroup();
-  const transport = createMockTransport({ contacts: people, groups: [group] });
+  const groups = mockGroups();
+  const group = groups[0];
+  const group2 = groups[1];
+  if (!group || !group2) throw new Error("expected two mock groups");
+  const transport = createMockTransport({
+    contacts: people,
+    groups: [...groups],
+  });
   await transport.start();
 
   // Aditya (last in the cast, per fixtures.ts's own design note) is the
@@ -131,9 +152,43 @@ async function main(): Promise<void> {
   const organiserDm = people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one mock person");
 
+  // Production runs this on an interval from `src/index.ts`; this script
+  // never did, and that turned out to matter. `group_participants` is what
+  // every group-scoped read checks membership against (plan 0001, D9), so
+  // without a sync the table stays empty, nobody is in any group, and every
+  // group-scoped memory is silently invisible in the mock — the environment
+  // would have reported "no memory" for a scenario that works in production.
+  // Found while walking the scope scenarios end to end, 2026-08-12.
+  for (const g of groups) {
+    await syncGroupParticipants(transport, db, systemClock, g.jid);
+  }
+
   const configuredGroups = await getChapterGroups(db, organization.id, log);
   const { rules: groupTriggerRules, volumeTracker } =
     await buildGroupTriggerSetup(config, { clock: systemClock, log });
+
+  // Real R2 if configured, same as production (ADR 0012: this environment
+  // is "real Claude, real Notion, real DB, mocked WhatsApp only") — though
+  // the mock transport's `receiveMessage` only ever injects text messages
+  // today, so this has nothing to actually capture yet.
+  const r2Config = {
+    accountId: config.attachments.r2AccountId,
+    accessKeyId: config.attachments.r2AccessKeyId,
+    secretAccessKey: config.attachments.r2SecretAccessKey,
+    bucketName: config.attachments.r2BucketName,
+    endpoint: config.attachments.r2Endpoint,
+  };
+  const attachmentStore = isR2Configured(r2Config)
+    ? createR2AttachmentStore(r2Config)
+    : null;
+
+  // ADR 0014: the only place an embedding vendor is chosen. `null` when
+  // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram
+  // rather than failing — the pre-embedding behaviour.
+  const embedder =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
 
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
@@ -145,7 +200,18 @@ async function main(): Promise<void> {
     organization,
     configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
-    notion: { token: config.notion.token },
+    pipedream: config.pipedream.clientId
+      ? {
+          clientId: config.pipedream.clientId,
+          clientSecret: config.pipedream.clientSecret,
+          projectId: config.pipedream.projectId,
+          environment: config.pipedream.environment,
+        }
+      : null,
+    nodeEnv: config.nodeEnv,
+    mintPipedreamToken: mintAccessToken,
+    defaultCountry: config.phoneDefaultCountry,
+    embedder,
     mainModel: config.model.main,
     provider,
     confirmationClassifier: {
@@ -154,7 +220,13 @@ async function main(): Promise<void> {
     },
     groupTriggerRules,
     volumeTracker,
+    // A rolling 24-hour window per contact. Generous enough that a real
+    // conversation never notices it, small enough that a stuck client or a
+    // bored member cannot open unbounded sessions overnight.
+    dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
+    maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
+    attachmentStore,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);
@@ -165,9 +237,9 @@ async function main(): Promise<void> {
       "for why (rocky/index.ts's resolveDefaultProvider: claude CLI if usable, else " +
       "ANTHROPIC_API_KEY directly).\n",
   );
-  if (!config.notion.token) {
+  if (!config.pipedream.clientId) {
     process.stdout.write(
-      "NOTE: NOTION_TOKEN is not set — Notion-capable people will have no Notion tools this session.\n",
+      "NOTE: PIPEDREAM_CLIENT_ID is not set — nobody will have any third-party app tools this session (Notion, Calendar, and everything else now route through Pipedream, plan 0003).\n",
     );
   }
   if (config.safety.dryRun) {
@@ -193,6 +265,14 @@ async function main(): Promise<void> {
           : "off — set ANYA_RELEVANCE_ENABLED=true to try it, needs a real ANTHROPIC_API_KEY"
       }). ` +
       "See ADR 0013.\n",
+  );
+
+  // Same check the real entry point runs — the mock is meant to be a faithful
+  // rehearsal, and "why did nothing get remembered" is exactly the question
+  // this environment exists to answer before production does.
+  await checkClassifierReadiness(
+    { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+    { log },
   );
 
   printCast(people, group, organiserDm.pushName);
@@ -226,6 +306,14 @@ async function main(): Promise<void> {
           running = false;
           break;
         case "help":
+          // Same check the real entry point runs — the mock is meant to be a faithful
+          // rehearsal, and "why did nothing get remembered" is exactly the question
+          // this environment exists to answer before production does.
+          await checkClassifierReadiness(
+            { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+            { log },
+          );
+
           printCast(people, group, organiserDm.pushName);
           break;
         case "people":
@@ -236,7 +324,10 @@ async function main(): Promise<void> {
           );
           break;
         case "chats":
-          process.stdout.write(`  g. ${group.name} (group)\n`);
+          process.stdout.write(`  g. ${group.name} (group, org-wide)\n`);
+          process.stdout.write(
+            `  g2. ${group2.name} (group, domain: design)\n`,
+          );
           process.stdout.write(`  d. DM with ${organiserDm.pushName}\n`);
           break;
         case "as": {
@@ -250,16 +341,37 @@ async function main(): Promise<void> {
           process.stdout.write(`Now acting as ${activePerson.pushName}.\n`);
           break;
         }
+        case "tick": {
+          process.stdout.write("Running one scheduler tick...\n");
+          await runSchedulerTick({
+            db,
+            clock: systemClock,
+            log,
+            sessionFactory,
+            mainModel: config.model.main,
+            provider,
+            whatsapp: transport,
+            organizationId: organization.id,
+          }).catch((err: unknown) => {
+            process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
+          });
+          process.stdout.write("Tick done — check automation_runs / list_automations.\n");
+          break;
+        }
         case "chat": {
           if (arg === "g") {
             activeChatId = group.jid;
             activeChatLabel = group.name;
+          } else if (arg === "g2") {
+            activeChatId = group2.jid;
+            activeChatLabel = group2.name;
           } else if (arg === "d") {
             activeChatId = activePerson.jid;
             activeChatLabel = `DM with ${activePerson.pushName}`;
           } else {
             process.stdout.write(
-              "Usage: :chat g   (group)  or  :chat d   (DM as whoever you're acting as)\n",
+              "Usage: :chat g   (main group)  :chat g2   (Design Guild)  " +
+                "or  :chat d   (DM as whoever you're acting as)\n",
             );
             break;
           }

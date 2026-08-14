@@ -9,7 +9,7 @@
  * with a fixed clock and a disposable test database, no vendor and no live
  * process involved.
  */
-import { sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
@@ -68,15 +68,23 @@ export function sanitiseRawPayload(
  * upsert would silently reset a promoted core/organiser role back to the
  * `"member"` default on every single message once identity/ exists.
  */
+/**
+ * Returns the inserted row's internal id — `null` when `onConflictDoNothing`
+ * skipped the insert (a redelivered message this chat already has). `null`
+ * is not an error case: `agent/memory/`'s extraction write path (`turn.ts`)
+ * treats it as "nothing new to extract from," since re-running extraction on
+ * a redelivered duplicate would risk double-counting or re-superseding a
+ * fact that was already recorded the first time this message arrived.
+ */
 export async function recordInboundMessage(
   db: Db,
   clock: Clock,
   message: InboundMessage,
   sourceVendor: string,
-): Promise<void> {
+): Promise<string | null> {
   const now = clock();
 
-  await db.transaction(async (tx) => {
+  return await db.transaction(async (tx) => {
     await tx
       .insert(contacts)
       .values({
@@ -101,7 +109,7 @@ export async function recordInboundMessage(
         },
       });
 
-    await tx
+    const [inserted] = await tx
       .insert(messages)
       .values({
         chatId: message.chatId,
@@ -116,7 +124,10 @@ export async function recordInboundMessage(
       })
       .onConflictDoNothing({
         target: [messages.chatId, messages.providerMessageId],
-      });
+      })
+      .returning({ id: messages.id });
+
+    return inserted?.id ?? null;
   });
 }
 
@@ -179,4 +190,141 @@ export async function recordOutboundMessage(
         target: [messages.chatId, messages.providerMessageId],
       });
   });
+}
+
+/**
+ * The run of messages Anya sent most recently in this chat — everything she said
+ * after the last message from anyone else.
+ *
+ * "Her previous turn" defined structurally rather than by a timestamp window: a
+ * turn is text plus, often, a sticker, and both must go together or a retraction
+ * leaves the sticker sitting there pointing at a message that no longer exists.
+ * Anything older than the last human message is a *previous* exchange and is
+ * deliberately out of reach — retraction is for what she just said, not a way to
+ * sweep a conversation.
+ *
+ * Capped, because a bug or an unusual burst should not turn one marker into a
+ * mass deletion. Rows without a `providerMessageId` are excluded: there is no
+ * key to delete them with, and including them would make the caller's success
+ * count wrong.
+ */
+export async function loadLastOutboundRun(
+  db: Db,
+  clock: Clock,
+  chatId: Jid,
+  limit = 5,
+  maxAgeMs = 60 * 60_000,
+): Promise<readonly { id: string; providerMessageId: string }[]> {
+  const recent = await db
+    .select({
+      id: messages.id,
+      senderJid: messages.senderJid,
+      providerMessageId: messages.providerMessageId,
+      retractedAt: messages.retractedAt,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    // Ordered by `createdAt`, our own insertion order, NOT by `sentAt`.
+    //
+    // `sentAt` is WhatsApp's timestamp for inbound rows and our clock for
+    // outbound ones, so the two are not comparable: a delayed delivery or a
+    // skewed device clock puts an inbound message *below* replies that came
+    // after it. The boundary walk below then never meets a human message, and
+    // the run keeps going backwards through older turns. Caught by the first
+    // end-to-end retraction test, which deleted five messages instead of one —
+    // in production that is Anya sweeping an earlier conversation because a
+    // phone's clock was wrong.
+    //
+    // Insertion order cannot drift that way: it is the order this process
+    // actually observed the conversation in, which is the order that matters for
+    // "what did she just say".
+    .where(eq(messages.chatId, chatId))
+    .orderBy(desc(messages.createdAt))
+    // Room to skip the human messages sitting above her run — the current one
+    // at minimum, and whatever else was said while she was composing.
+    .limit(limit + 10);
+
+  // A second, independent bound on blast radius. The structural boundary above
+  // is the real rule; this is what holds if that rule is ever wrong again.
+  // Retraction is for something just said — an hour is already generous, and
+  // WhatsApp would refuse the unsend long before this matters.
+  const cutoff = clock().getTime() - maxAgeMs;
+
+  // Walk back to Anya's most recent *contiguous* run, skipping whatever humans
+  // said after it — including the message being handled right now, which is
+  // already recorded by the time this runs. An earlier version stopped at the
+  // first non-Anya row and therefore always found nothing, since that row is
+  // invariably the request to retract.
+  //
+  // Once inside her run, the next human message ends it. Everything before that
+  // belongs to an earlier exchange and is deliberately out of reach: this is for
+  // what she just said, not a way to sweep a conversation.
+  const run: { id: string; providerMessageId: string }[] = [];
+  let insideRun = false;
+  for (const row of recent) {
+    if (row.createdAt.getTime() < cutoff) break;
+    const isHers = row.senderJid === ANYA_CONTACT_JID;
+    if (!isHers) {
+      if (insideRun) break;
+      continue;
+    }
+    insideRun = true;
+    if (row.retractedAt !== null) continue;
+    if (row.providerMessageId === null) continue;
+    run.push({ id: row.id, providerMessageId: row.providerMessageId });
+    if (run.length === limit) break;
+  }
+  return run;
+}
+
+/**
+ * Marks rows as retracted. The `body` is left untouched — see
+ * `messages.retractedAt` on why the record has to outlive the message.
+ */
+export async function markRetracted(
+  db: Db,
+  clock: Clock,
+  ids: readonly string[],
+  reason: string,
+): Promise<void> {
+  if (ids.length === 0) return;
+  await db
+    .update(messages)
+    .set({ retractedAt: clock(), retractedReason: reason })
+    .where(inArray(messages.id, [...ids]));
+}
+
+/**
+ * How many messages this person has sent in this chat since a given moment.
+ *
+ * Used to decide whether an open write-confirmation should still act as a
+ * trigger. `loadOpenConfirmation` matches any unresolved row, and the classifier
+ * returns early on "unclear" without resolving one — so without this, the *first*
+ * ambiguous reply turned the confirmation into a standing trigger: every later
+ * message from that sender opened a full session, skipping the trigger pipeline
+ * entirely (no cooldown, no volume cap, no mention needed) in a group, and paying
+ * a classifier call each time. Worse, it self-renewed, because a retried write
+ * opens a fresh row with a new expiry.
+ *
+ * Counting is the fix rather than a timeout, because the intent was always "their
+ * *next* message is the answer" — which is a position in the conversation, not a
+ * duration.
+ */
+export async function countMessagesSince(
+  db: Db,
+  chatId: Jid,
+  senderJid: Jid,
+  since: Date,
+): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.senderJid, senderJid),
+        gt(messages.createdAt, since),
+      ),
+    );
+  return row?.count ?? 0;
 }

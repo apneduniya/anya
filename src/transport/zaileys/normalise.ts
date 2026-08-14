@@ -5,6 +5,8 @@
  */
 import { toJid } from "../jid.js";
 import type {
+  AttachmentKind,
+  InboundAttachment,
   InboundImage,
   InboundMessage,
   MessageKind,
@@ -100,6 +102,84 @@ export function toInboundImage(
   return { mimeType: media.mimetype, download: media.buffer };
 }
 
+const ATTACHMENT_KINDS: ReadonlySet<string> = new Set([
+  "image",
+  "video",
+  "audio",
+  "document",
+  "sticker",
+]);
+
+function isAttachmentKind(value: string): value is AttachmentKind {
+  return ATTACHMENT_KINDS.has(value);
+}
+
+/**
+ * The generalized counterpart to `extractImageMedia` — same "reads the raw,
+ * not-zod-parsed context because the shape carries live methods" reasoning,
+ * generalized from `type !== "image"` to any of `ATTACHMENT_KINDS`, matching
+ * zaileys' real `MediaAttachment` union (verified against
+ * `node_modules/zaileys/dist/events/context.d.ts` — `fileName`/`fileSize`
+ * are real fields on that interface, not invented here).
+ */
+function extractMediaAttachment(raw: unknown): {
+  readonly kind: AttachmentKind;
+  readonly mimetype: string | null;
+  readonly fileName: string | null;
+  readonly fileSize: number | null;
+  readonly buffer: () => Promise<Buffer>;
+} | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const media = (raw as { media?: unknown }).media;
+  if (typeof media !== "object" || media === null) return null;
+  const candidate = media as {
+    type?: unknown;
+    mimetype?: unknown;
+    fileName?: unknown;
+    fileSize?: unknown;
+    buffer?: unknown;
+  };
+  if (typeof candidate.type !== "string" || !isAttachmentKind(candidate.type)) {
+    return null;
+  }
+  if (typeof candidate.buffer !== "function") return null;
+  if (typeof candidate.mimetype !== "string" && candidate.mimetype !== null) {
+    return null;
+  }
+  return {
+    kind: candidate.type,
+    mimetype: candidate.mimetype,
+    fileName:
+      typeof candidate.fileName === "string" ? candidate.fileName : null,
+    fileSize:
+      typeof candidate.fileSize === "number" ? candidate.fileSize : null,
+    buffer: candidate.buffer.bind(media) as () => Promise<Buffer>,
+  };
+}
+
+/**
+ * `null` whenever the message carries no media at all, or the vendor's
+ * media object doesn't structurally match — degrades safely, never throws,
+ * same convention as `toInboundImage`. Unlike `toInboundImage`, there is no
+ * mimetype allowlist here — see `InboundAttachment`'s doc comment on why: a
+ * blank mimetype still degrades to `null` here (nothing meaningful to
+ * archive without knowing the content type), but any non-blank string is
+ * accepted, not filtered against a fixed list.
+ */
+export function toInboundAttachment(raw: unknown): InboundAttachment | null {
+  const media = extractMediaAttachment(raw);
+  if (!media || media.mimetype === null || media.mimetype.length === 0) {
+    return null;
+  }
+  return {
+    kind: media.kind,
+    mimeType: media.mimetype,
+    fileName: media.fileName,
+    fileSize: media.fileSize,
+    download: media.buffer,
+  };
+}
+
 /**
  * Returns `null` when the context carries no resolvable `roomId` — this should
  * not happen in practice (see the header note in `schema.ts`), but a message
@@ -128,6 +208,7 @@ export function toInboundMessage(
     kind: toMessageKind(ctx.chatType),
     text: ctx.text.length > 0 ? ctx.text : null,
     image: toInboundImage(ctx.chatType, raw),
+    attachment: toInboundAttachment(raw),
     isMentioned: ctx.isTagMe,
     isCommand: ctx.isPrefix,
     sentAt: new Date(ctx.timestamp),

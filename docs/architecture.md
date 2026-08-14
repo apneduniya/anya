@@ -1,7 +1,13 @@
 # System Architecture
 
-**Status: proposal, under discussion.** Nothing here is built. Open questions are marked
-`❓DISCUSS` and should be resolved into `decisions/` records before implementation starts.
+**Status: this was the original pre-implementation proposal (2026-08-10); most of it is now
+built.** `AGENTS.md`'s own STATUS line is the current, kept-up-to-date answer to what exists —
+this file predates several later phases (Pipedream integration plan 0003, the scope/memory model
+plan 0001, standing automations plan 0004) and describes some now-removed modules
+(`social/publish/`, `social/listen/`, `insights/`) as still planned; see the added notes inline
+where those diverge. Treat §1-3 (topology, module boundaries) as historical unless cross-checked
+against `AGENTS.md`; §4's load-bearing decisions are still accurate at the principle level even
+where the concrete module implementing them has changed.
 
 All external constraints referenced here are verified in
 [`research/platform-research.md`](research/platform-research.md); section numbers are cited as
@@ -35,12 +41,13 @@ one always-on process is the irreducible floor (§26).
 │        │                                          │ MCP: Notion  │ local tools  │      │
 │        │                                          └──────┬───────┴──────┬───────┘      │
 │        │                                                 │              │              │
-│        │                                    social/publish/      social/listen/        │
-│        │                                    (Upload-Post, X)     (twitterapi.io,       │
-│        │                                                          HikerAPI, LinkedIn)  │
+│        │                                tools/connections/ + tools/pipedream/           │
+│        │                                (any third-party app via a real per-account      │
+│        │                                connection — LinkedIn/X included, no             │
+│        │                                dedicated social/publish/ or social/listen/)      │
 │        │                                                                │              │
-│   scheduler/  ◀── rules/ ◀── insights/  ◀────────────────────────────────┘             │
-│   (croner tick)   (registry)  (aggregate + sentiment)                                  │
+│   scheduler/  ◀── rules/  ◀───────────────────────────────────────────────┘             │
+│   (croner tick)   (registry)                                                          │
 │        │                                                                               │
 │        └──▶ speak gate ──▶ transport (proactive message)                               │
 │                                                                                        │
@@ -62,16 +69,23 @@ a reason** (§ nothing in the research demands it).
 | `directory/` | external people-directory sync (ADR 0009: Google Sheets today, port-based); domain/role fuzzy matching (LLM, scoped strictly to that); reconciling `contacts`/`directory_profiles`/`role_grants` | write to the source directory; touch a `manual`-sourced grant |
 | `agent/` | session construction, per-capability-set scoping, persona assembly | contain business rules |
 | `tools/` | MCP server registration — external servers, or a small in-process stdio MCP server for anything without a mature external one (verified: rocky-proxy has no separate local-tool-registration API, only `mcpServers`) | call vendors directly |
-| `social/publish/` | posting adapters behind one `Publisher` interface | ever be used by `social/listen/` |
-| `social/listen/` | listening adapters behind one `ListeningProvider` interface | ever hold account credentials |
-| `insights/` | handle extraction, aggregation, sentiment classification, baselines | fetch data itself |
 | `scheduler/` | the tick, rule evaluation order, the speak gate | define individual rules |
 | `rules/` | one file per rule: trigger, reason, cooldown, dedupe key | send messages directly |
 | `db/` | schema, migrations, repositories | contain domain logic |
 | `lib/` | logger, errors, time | depend on any module above |
 
-**Dependency direction is one-way downward.** `rules/` may use `insights/` and `db/`;
-`insights/` may use `db/` and `lib/`; `lib/` depends on nothing internal.
+**Dependency direction is one-way downward.** `rules/` may use `db/`; `lib/` depends on nothing
+internal.
+
+> **2026-08-14 — `insights/` removed.** This module (handle extraction, aggregation, sentiment
+> classification, baselines over a locally cached `mentions` table) was never built and is now cut
+> from the plan entirely, along with the `mentions`/`mention_handles` schema tables it existed to
+> feed (both confirmed empty — nothing had written to them, since `social/listen/` was never built
+> either). Live social lookups ("who mentioned us this week") now go straight through a real
+> Pipedream connection's own read tools at the moment they're needed, rather than a pre-aggregated
+> local cache — see `AGENTS.md`'s `src/social/listen/` note for the reasoning and the one thing that
+> approach still can't do (survive a vendor outage, answer a cross-event trend question). §6 below
+> describes the old `insights/`-based design and is kept only as history; it is not the current plan.
 
 ## 4. The five load-bearing decisions
 
@@ -122,9 +136,11 @@ human. Full design: [`../agents/architecture/permissions-and-intents.md`](../age
 
 ### 4.4 Write path and read path never touch
 
-- **Write**: official APIs, real chapter accounts, OAuth. Credentials live in one place and are
-  used by `social/publish/` only.
-- **Read**: third-party services, read-only, **no account credentials or cookies ever**.
+- **Write**: official APIs, real chapter accounts, OAuth — now via a real Pipedream connection
+  (`tools/connections/`) rather than a dedicated `social/publish/` module (removed 2026-08-14, see
+  `AGENTS.md`'s note). Credentials live in Pipedream's own connect flow, never in this codebase.
+- **Read**: third-party services, read-only, **no account credentials or cookies ever** — same
+  Pipedream connection, a different tool.
 
 A listening vendor disappearing must degrade to "insight unavailable" and nothing more (§21).
 
@@ -146,7 +162,9 @@ and it is the only mitigation that survives a vendor shutdown (§22).
 5. Model runs; tools resolve through `tools/` to Notion MCP or local adapters.
 6. Reply goes back through `transport/`.
 
-## 6. Data flow: an event insight cycle
+## 6. Data flow: an event insight cycle — **superseded 2026-08-14, kept as history only**
+
+The `insights/`-based design below was never built. It is kept here for the record, not as a plan:
 
 1. `scheduler/` fires an event-phase checkpoint (T-7d … T+7d).
 2. `social/listen/` adapters fetch mentions, tagged media, and event-hashtag posts.
@@ -154,6 +172,12 @@ and it is the only mitigation that survives a vendor shutdown (§22).
 4. `insights/` computes the report: tagged us / tagged someone else and who / no tags /
    sentiment split / new vs repeat attendees.
 5. A rule fires; the speak gate approves; `agent/` phrases it; `transport/` sends it.
+
+What replaces it: a live Pipedream connection's own read tools, called at the moment a question is
+actually asked, rather than a pre-computed report from a local cache. That covers steps 2-4 above
+for anything answerable as of right now; it does not cover anything requiring durable history across
+a vendor outage or a trend spanning multiple events, which nobody has asked for yet — see
+`AGENTS.md`'s `src/social/listen/` note.
 
 **Measurement honesty:** "used the event hashtag without tagging us" is measurable. "Attendees
 who posted about something else" is **not** — it cannot be enumerated on any platform. Metric
@@ -213,8 +237,12 @@ for what's tracked as a pending follow-up rather than a blocker.)*
    images, and `src/transport/mock/` + `scripts/mock-whatsapp.ts` — a real end-to-end testing
    environment (real Claude, real Notion, real DB, mocked WhatsApp only) that produced this
    project's first verified real-Claude reply.
-5. `social/publish/` — X first (no approval gate, §17), then Upload-Post.
-6. `social/listen/` + `insights/` — X first again, same reason.
+5. ~~`social/publish/` — X first (no approval gate, §17), then Upload-Post.~~
+6. ~~`social/listen/` — X first again, same reason.~~ Steps 5 and 6 as originally planned are
+   **removed, 2026-08-14** — see `AGENTS.md`'s note. Publishing and listening now go through a real
+   Pipedream connection's own tools directly (`tools/connections/`, `tools/pipedream/`), built and
+   verified live (plan 0003), not a dedicated in-house module. `insights/`, which existed only to
+   aggregate `social/listen/`'s output, was removed the same day for the same reason.
 7. `scheduler/` + `rules/` — proactive behaviour last, once there is data worth reporting.
 8. Persona and `promptfoo` assertions throughout, not at the end.
 

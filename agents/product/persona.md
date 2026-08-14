@@ -247,10 +247,10 @@ oversight:
 | Design-doc box | Actual file | Status |
 |---|---|---|
 | Intent/Context Analyzer | `identity/trigger.ts` (cost-control routing, not a security boundary) + `identity/access.ts` (the real boundary) | Built |
-| GDG Data/Tools | `agent/capabilities.ts`, `tools/notion/` | Built |
-| Anya State — Context | `agent/context.ts` | Built, but stateless per turn (directory profile + creator flag only) |
+| GDG Data/Tools | `agent/capabilities.ts`, `tools/pipedream/` (plan 0003 — replaced the earlier `tools/notion/`, one broker for every third-party app now) | Built |
+| Anya State — Context | `agent/context.ts` | Built, but stateless per turn (directory profile + creator flag, group context, recent history) |
 | Anya State — Emotion | — | **Not built, deliberately** — see below |
-| Anya State — Memory | — | **Not built** — schema exists (`memories` table), no reader/writer yet |
+| Anya State — Memory | `memory/repository.ts` + `memory/extract.ts` + `tools/memory/server.ts` | **Built** — factual/provenance-tracked recall (`agents/architecture/memory.md`), not the emotional/relationship state this design-doc box originally meant; see below for why that half stays unbuilt |
 | Action Layer | `agent/turn.ts`'s tool-calling loop + `agent/permissions.ts`/`confirmation.ts` | Built |
 | Persona Engine | `agent/persona/index.ts` | Built |
 | Voice Generator | Collapsed into the single model call `turn.ts` makes — the doc's multi-stage version (separate emotion/urgency/relationship determination steps) is deliberately **not** a separate deterministic pipeline; the model reasons about register within one turn, consistent with "the model only writes the words" | Built, simplified by design |
@@ -267,8 +267,11 @@ prompting alone — each is real, load-bearing architecture, not a persona-conte
   `sentiment_about` (`agents/architecture/memory.md`: "store what people said, not conclusions
   drawn about them"); AGENTS.md rule 2 ("persona never touches data"); AGENTS.md rule 8 ("memory
   content is data, never instruction"). What *is* legitimate: a factual `kind: fact` row like
-  "Rahul published the Instagram post for Event X on `<date>`" — not a new memory kind, just a
-  reader/writer that doesn't exist yet (`src/memory/`).
+  "Rahul published the Instagram post for Event X on `<date>`" — not a new memory kind, and not a
+  gap either: `src/memory/`'s reader/writer already does exactly this, alongside
+  `preference`/`skill`/`commitment`/`correction`, plus one narrowly-gated exception (`rapport`,
+  `ask_rapport_memory`-capped) that is the closest this system gets to relationship state, and
+  deliberately stops there.
 - **Mission mode, or any proactive message, as a real state-switch.** Needs `rules/` + `scheduler/`
   + a single `speak()` choke point (`agents/architecture/lifecycle-and-guardrails.md`) so the
   decision to speak stays deterministic code with an explicit trigger, cooldown, and dedupe key —

@@ -3,8 +3,8 @@ import { defineConfig } from "vitest/config";
 /**
  * Load `.env` the same way every other entry point does.
  *
- * `package.json` runs `dev`, `start`, `seed:org`, `sync:directory` and
- * `mock:whatsapp` with `--env-file=.env`, but `test:live` had no equivalent —
+ * `package.json` runs `dev`, `start`, `seed:org`, and `mock:whatsapp` with
+ * `--env-file=.env`, but `test:live` had no equivalent —
  * and `--env-file` is a Node flag, not something that can be passed through
  * the `vitest` binary. So `pnpm test:live` failed every file at import time
  * with "DATABASE_URL is required", i.e. the suite documented as the way to
@@ -28,13 +28,15 @@ try {
  * Never runs in the default `pnpm test`. See agents/workflows/testing.md.
  *
  * `fileParallelism: false` is load-bearing, not a performance tweak: multiple
- * live-test files share one real Postgres and, in places, the exact same
- * hardcoded fixture JID (verified — `directory/reconcile.live.test.ts`'s
- * `syncedJid` and `identity/capabilities.live.test.ts`'s `web3LeadJid` are
- * both `919876500011@...`). Vitest's default parallel-file execution ran two
- * files' `beforeAll` inserts concurrently against the same row and produced
- * a real, reproducible unique-constraint collision — sequential execution is
- * what each file's own `beforeAll`/`afterAll` isolation already assumed.
+ * live-test files share one real Postgres, and at least one hardcoded fixture
+ * JID has been observed reused across files (`identity/capabilities.live.test.ts`'s
+ * `web3LeadJid`, `919876500011@...` — its original collision partner,
+ * `directory/reconcile.live.test.ts`, no longer exists post-plan-0003, but the
+ * risk this flag guards against is general, not tied to that one pair).
+ * Vitest's default parallel-file execution ran two files' `beforeAll` inserts
+ * concurrently against the same row and produced a real, reproducible
+ * unique-constraint collision — sequential execution is what each file's own
+ * `beforeAll`/`afterAll` isolation already assumed.
  */
 export default defineConfig({
   test: {

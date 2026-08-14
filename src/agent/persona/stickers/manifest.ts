@@ -1,6 +1,6 @@
 /**
  * Anya's sticker set — reviewed, committed data, the same discipline as
- * `tools/notion/tool-classification.ts`: every mood name here was assigned
+ * `tools/pipedream/tool-classification.ts`: every mood name here was assigned
  * by actually looking at the sticker (not guessed from a filename or an
  * ID), specifically so the model's tool-call enum is unambiguous enough to
  * pick correctly and never send something off-character.
