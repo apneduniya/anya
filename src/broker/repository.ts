@@ -75,10 +75,10 @@ const POSTGRES_UNIQUE_VIOLATION_CODE = "23505";
  * empirically against the real `postgres` driver: `code` is a bare numeric
  * SQLSTATE shared by *every* unique violation in this database, so code
  * alone would misattribute an unrelated conflict on the same statement to
- * this specific race). */
-/** Checked against a plain `{code, constraint_name}`-shaped object — see
- * `isActiveCredentialConflict`'s own comment on why the *actual* error
- * `storeCredential` sees is one level removed from this shape. */
+ * this specific race). Checked against a plain `{code, constraint_name}`-
+ * shaped object — see `isActiveCredentialConflict`'s own comment on why the
+ * *actual* error `storeCredential` sees is one level removed from this
+ * shape. */
 function hasConflictShape(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as { code?: unknown; constraint_name?: unknown };
