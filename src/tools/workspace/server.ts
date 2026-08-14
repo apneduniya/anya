@@ -55,7 +55,34 @@ function touchesReservedPath(relativePath: string): boolean {
   return first === RESERVED_DIR_NAME;
 }
 
-export const WORKSPACE_MCP_SERVER_NAME = "workspace";
+/**
+ * **Not `"workspace"`, deliberately — that name is silently reserved by the
+ * `claude` CLI itself.** Found 2026-08-14 via direct protocol-level tracing
+ * (a temporary log in `vendor/rocky-proxy/claude-cli/src/transport.ts`
+ * dumping every raw stream-json line, plus a bare, hand-invoked `claude
+ * --mcp-config '{"mcpServers":{"workspace":...}}' --strict-mcp-config`
+ * completely outside this codebase's own architecture): the CLI's own
+ * `system`/`init` message carries an `mcp_server_errors` field —
+ * `{"name":"workspace","type":"reserved_name","message":"\"workspace\" is a
+ * reserved MCP server name and was not loaded"}` — that nothing in rocky-
+ * proxy or this codebase was reading or surfacing anywhere. The server
+ * config Anya built was always byte-for-byte correct (verified directly:
+ * the exact `--mcp-config` JSON reaching the CLI genuinely included a
+ * `workspace` entry, identical in shape to `memory`/`connections`/
+ * `automations`, all of which connect fine); the CLI discarded it before
+ * ever reaching the model, then never mentioned why. That silence is what
+ * made the earlier live-testing (three separate mock:whatsapp turns where
+ * Anya denied having any workspace tool at all) so hard to diagnose — every
+ * layer this codebase controls was provably correct, and the actual failure
+ * was one silent decision inside a binary this codebase doesn't own.
+ * Renaming fixed it outright, confirmed both at the raw protocol level
+ * (`mcp_servers` now reports `{"name":"anya_workspace","status":
+ * "connected"}`) and end-to-end (a real mock:whatsapp turn wrote a real
+ * file to real disk on request). Keep this name namespaced rather than a
+ * bare generic noun, precisely because "workspace" looked like exactly the
+ * kind of safe, obvious name that turned out not to be.
+ */
+export const WORKSPACE_MCP_SERVER_NAME = "anya_workspace";
 
 /** The exact tool names registered below — see `tools/memory/server.ts`'s
  * header on why this is exported rather than re-derived. */

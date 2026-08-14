@@ -266,33 +266,35 @@ isolation, group-by-label resolution, group-membership refusal, organiser-only r
 "no parameter through which to name someone else's private scope" structural proof
 `tools/memory/server.live.test.ts` established for `forget`.
 
-⚠️ **Real, unresolved gap found 2026-08-14, via mock:whatsapp — a live turn never actually uses this
-server, even when directly asked to.** Across four separate live turns (two before and two after the
-`CLAUDE_CONFIG_DIR` isolation fix below), Anya confidently told the person there was "no workspace
-file tool in this session" and never attempted `write_file` — not a confirmation request, not a tool-
-call error, just an outright denial. Ruled out as the cause, each independently:
+✅ **Root-caused and fixed, 2026-08-14 — `"workspace"` was a silently reserved MCP server name in
+the `claude` CLI itself.** The earlier symptom (Anya confidently denying any workspace tool existed,
+across four separate live turns, never attempting `write_file`) survived every layer this codebase
+controls being proven correct: not the `CLAUDE_CONFIG_DIR` environment-contamination bug (reproduced
+identically before and after that fix), not a server registration bug (`server.live.test.ts`'s real
+MCP client lists all 4 tools correctly, 8/8), not a config-assembly bug (a diagnostic proved
+`workspace` genuinely reached `mcpServers`/`permittedTools` for the exact denying turn), and not
+fixable by a persona-level nudge (tried live, zero effect, reverted).
 
-1. **Not the environment-contamination bug** — reproduced identically before and after the isolation
-   fix.
-2. **Not a server registration bug** — `server.live.test.ts`'s own real MCP client (`Client` +
-   `StreamableHTTPClientTransport`) lists all 4 tools correctly (8/8 passing, re-run 2026-08-14).
-3. **Not a config-assembly bug** — a temporary diagnostic log immediately before `createSession`
-   proved `workspace` and all four `mcp__workspace__*` tools are genuinely present in `mcpServers`/
-   `permittedTools` for the exact turn that then denied having them.
-4. **Not fixable by a persona-level nudge** — added and live-tested a sentence to `anya.character.json`
-   (mirroring the existing, working memory-specific carve-out: "never say you cannot remember
-   something... that is false") instructing her to check the real tool list before claiming absence.
-   Zero effect — identical denial, reverted (not committed).
+The actual cause needed protocol-level tracing to surface, since nothing in this codebase or
+rocky-proxy was reading the field that explained it: a temporary log in `vendor/rocky-proxy/claude-
+cli/src/transport.ts` dumping every raw stream-json line from the real spawned CLI process, plus a
+bare `claude --mcp-config '{"mcpServers":{"workspace":{...}}}' --strict-mcp-config` invoked directly
+outside this codebase's entire architecture, both showed the same thing: the CLI's own `system`/
+`init` message carries an `mcp_server_errors` field — `{"name":"workspace","type":"reserved_name",
+"message":"\"workspace\" is a reserved MCP server name and was not loaded"}`. The exact `--mcp-config`
+JSON reaching the CLI was verified byte-for-byte correct and identical in shape to `memory`/
+`connections`/`automations` (all of which connect fine) — the CLI silently discarded the entry before
+it ever reached the model, and never surfaced why through any channel rocky-proxy or Anya's own code
+was listening on.
 
-What's confirmed working in the *same* live session: she correctly recognizes and actually calls
-`automations`/`connections`/`memory` tools (a real memory row with a real UUID was found and offered
-for sharing), and a browser `navigate` succeeded earlier the same day. So this isn't "every
-dynamically-mounted per-turn HTTP MCP server is broken" — it's specific to `workspace` (and possibly
-`archive`/`roles`, not yet separately confirmed one way or the other). Root cause is still open —
-candidates not yet ruled out: something about tool ordering/count when ~5 servers and ~28 tools are
-mounted at once, or a genuine protocol-level issue between the spawned `claude-cli` subprocess and
-this specific server that a synthetic test client wouldn't surface. Needs the next session's
-attention before Phase 2 can be called done end-to-end rather than done-at-the-plumbing-layer.
+Fixed by renaming `WORKSPACE_MCP_SERVER_NAME` from `"workspace"` to `"anya_workspace"`
+(`tools/workspace/server.ts`) — confirmed at the protocol level (`mcp_servers` now reports
+`{"name":"anya_workspace","status":"connected"}`, all four `mcp__anya_workspace__*` tools appear in
+the CLI's own `tools` list) and end-to-end (a real mock:whatsapp turn asked to save a file, correctly
+hit the write-confirmation gate, and on confirmation actually wrote the exact requested content to a
+real file on disk — verified by reading that file directly, not by trusting Anya's own report). Full
+415-test suite and the workspace live-test suite (8/8) both pass unchanged after the rename; nothing
+else in the codebase hardcoded the old server name as a literal (checked directly).
 
 ✅ **Backup/restore shipped 2026-08-14** (FS8, open question 7 — closed) — `src/workspace/backup.ts`'s
 `buildWorkspaceSnapshot`/`restoreWorkspaceSnapshot`: a gzipped JSON manifest of every file under a
