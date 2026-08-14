@@ -76,5 +76,26 @@ export function buildClaudeArgs(opts: SessionOptions): string[] {
     args.push('--agents', JSON.stringify(agents));
   }
 
+  // Escape hatch, `claude-cli`'s own translation of `providerOptions` (the
+  // direct-API `claude` provider already spreads this straight onto its SDK
+  // options object — see claude/src/options.ts — this adapter has no
+  // equivalent options object, only an argv, so each recognized key gets its
+  // own explicit CLI-flag mapping instead of a blind spread).
+  //
+  // `settings`: real, verified flag (`claude --help`: "--settings <file-or-
+  // json>  Path to a settings JSON file or a JSON string to load additional
+  // settings from"). Accepts either shape here too — a caller may pass an
+  // already-serialized string (a file path, or hand-built JSON) or a plain
+  // object, which gets JSON.stringify'd. This is the flag a real settings-
+  // file-configured sandbox (bubblewrap/Seatbelt/Docker/gVisor tiers,
+  // `sandbox.credentials: mask`) is configured through — see plan 0005 Phase
+  // 4's own research on why this needed wiring before shell/exec could ship.
+  const settings = opts.providerOptions?.settings;
+  if (typeof settings === 'string') {
+    args.push('--settings', settings);
+  } else if (settings && typeof settings === 'object') {
+    args.push('--settings', JSON.stringify(settings));
+  }
+
   return args;
 }
