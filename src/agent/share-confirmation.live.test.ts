@@ -54,6 +54,7 @@ import {
 } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { recallRelevantMemories } from "../memory/repository.js";
+import { textOf } from "../test-support/mcp-client.js";
 import { toJid } from "../transport/jid.js";
 import {
   MEMORY_MCP_SERVER_NAME,
@@ -342,18 +343,3 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     expect(await grantCount(row.id)).toBe(0);
   });
 });
-
-function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
-  const content = result.content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) =>
-      typeof part === "object" &&
-      part !== null &&
-      "text" in part &&
-      typeof part.text === "string"
-        ? part.text
-        : "",
-    )
-    .join("\n");
-}

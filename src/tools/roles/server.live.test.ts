@@ -18,6 +18,7 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { textOf } from "../../test-support/mcp-client.js";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
@@ -65,21 +66,6 @@ async function startServerAs(callerJid: Jid) {
     transport as unknown as Parameters<typeof client.connect>[0],
   );
   return { server, client };
-}
-
-function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
-  const content = result.content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) =>
-      typeof part === "object" &&
-      part !== null &&
-      "text" in part &&
-      typeof part.text === "string"
-        ? part.text
-        : "",
-    )
-    .join("\n");
 }
 
 async function activeGrantsFor(contactJid: Jid, roleTierId: string) {
