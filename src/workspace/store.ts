@@ -168,6 +168,21 @@ export function openWorkspaceStore(
       if (await realPathEscapesRoot(root, parentDir)) {
         throw new WorkspacePathViolationError(relativePath);
       }
+      // The leaf itself, not just its parent — found in review 2026-08-14:
+      // `get`/`deleteFile`/`list` all check the fully-resolved *target*
+      // path, but `put` previously checked only the parent directory. A
+      // pre-existing symlink sitting at `relativePath` (its parent
+      // legitimately inside `root`, only the leaf itself resolving
+      // elsewhere) would let `fs.writeFile` below write straight through it
+      // to whatever the symlink points at, outside the workspace entirely.
+      // Nothing in this codebase's own write paths currently creates such a
+      // symlink, so this was latent rather than directly reachable today —
+      // still a real asymmetry against this module's own "every write and
+      // read path" claim, worth closing before anything ever does place one
+      // inside a workspace.
+      if (await realPathEscapesRoot(root, validated.absolutePath)) {
+        throw new WorkspacePathViolationError(relativePath);
+      }
       await fs.mkdir(parentDir, { recursive: true });
       await fs.writeFile(validated.absolutePath, data);
     },

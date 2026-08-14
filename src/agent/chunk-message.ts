@@ -24,12 +24,27 @@
 export const MAX_CHARS_PER_CHUNK = 4000;
 
 /**
- * Splits `text` into chunks, each at most `maxChars`, preferring to break at
- * a paragraph boundary, then a sentence boundary, then a plain word
- * boundary — only cutting mid-word if a single "word" (e.g. a long URL or
- * an unbroken code blob) is itself longer than `maxChars`. A single chunk
- * is returned unchanged (no markers added) when the whole text already
- * fits — the common case should look exactly as it did before this existed.
+ * Headroom reserved for the `"(i/n) "` marker itself, found missing in
+ * review 2026-08-14: the marker used to be prepended *after* content was
+ * already cut to exactly `maxChars`, so a marker-bearing chunk's real
+ * length could exceed `maxChars` — contradicting this function's own
+ * docstring ("each at most `maxChars`"). 12 chars comfortably covers any
+ * realistic part count (`"(999/999) "` is 10) with a small buffer; this
+ * codebase's only real call site (`MAX_CHARS_PER_CHUNK`'s 4000 against a
+ * true 4,096 ceiling) already had headroom to spare regardless, but the
+ * *function's own contract* needed to hold for any caller, not just that
+ * one.
+ */
+const RESERVED_MARKER_CHARS = 12;
+
+/**
+ * Splits `text` into chunks, each at most `maxChars` including any part
+ * marker, preferring to break at a paragraph boundary, then a sentence
+ * boundary, then a plain word boundary — only cutting mid-word if a single
+ * "word" (e.g. a long URL or an unbroken code blob) is itself longer than
+ * the per-chunk content budget. A single chunk is returned unchanged (no
+ * markers added) when the whole text already fits — the common case should
+ * look exactly as it did before this existed.
  */
 export function chunkMessage(
   text: string,
@@ -37,10 +52,14 @@ export function chunkMessage(
 ): string[] {
   if (text.length <= maxChars) return [text];
 
+  // Content is cut to this narrower budget throughout, not `maxChars`
+  // itself, so every chunk still has room for its own marker once one is
+  // prepended below.
+  const contentLimit = maxChars - RESERVED_MARKER_CHARS;
   const chunks: string[] = [];
   let remaining = text;
-  while (remaining.length > maxChars) {
-    const cut = findBreakPoint(remaining, maxChars);
+  while (remaining.length > contentLimit) {
+    const cut = findBreakPoint(remaining, contentLimit);
     chunks.push(remaining.slice(0, cut).trimEnd());
     remaining = remaining.slice(cut).trimStart();
   }

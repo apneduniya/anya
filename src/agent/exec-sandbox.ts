@@ -38,6 +38,32 @@
  * itself," not "never held in Anya's own process," which was never the
  * threat model ADR 0004 accepts (the host administrator can already read
  * that process's memory).
+ *
+ * **A second, separate danger this module also has to close, found in
+ * review 2026-08-14 and not previously handled anywhere**: the vendored
+ * `claude-cli` transport spawns the CLI subprocess with `{...process.env,
+ * ...SessionOptions.env}` (`vendor/rocky-proxy/core/src/profile.ts`'s
+ * `withClaudeProfile`) — i.e. it inherits Anya's *entire* own environment by
+ * default, not just whatever `SessionOptions.env` explicitly adds. Since
+ * Anya's own process is launched with every real credential this deployment
+ * holds (`DATABASE_URL`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, R2 keys, the
+ * Pipedream client secret, `BROKER_ENCRYPTION_KEY` itself — the full list
+ * `src/config/index.ts` reads), a `use_shell` turn's `Bash` tool could
+ * simply run `env`/`printenv` and read every one of them in cleartext —
+ * completely outside the mask mechanism above, which only ever intercepts
+ * outbound HTTP(S) to a *named* host for a credential explicitly enrolled
+ * via the broker. `AMBIENT_SECRET_ENV_VAR_NAMES` and
+ * `stripAmbientSecretsFromEnv` below close this: every name this app's own
+ * config schema reads is explicitly set to `undefined` in the env object
+ * handed to the CLI subprocess, which Node's own `child_process.spawn`
+ * treats as "omit this key from the child's environment" (verified
+ * empirically — an explicit `undefined` value is not the same as leaving a
+ * key absent from an object spread, and *does* suppress inheritance from
+ * `base`). This still leaves the CLI's own operational needs untouched
+ * (`PATH`, `HOME`, locale, version-manager variables, `CLAUDE_CONFIG_DIR`)
+ * — only this app's own named secrets are stripped, a denylist rather than
+ * an allowlist, so the CLI's own ability to actually run isn't put at risk
+ * by a guessed-incomplete "safe" allowlist.
  */
 import type { Db } from "../db/index.js";
 import {
@@ -57,15 +83,60 @@ function envVarNameFor(accountName: string): string {
   return `ANYA_BROKER_CRED_${sanitized}`;
 }
 
+/**
+ * Every environment variable name `src/config/index.ts` reads (verified
+ * against that file and `.env.example` directly, not guessed) — the
+ * complete set of this deployment's own real secrets/identifiers that must
+ * never reach a `use_shell` turn's spawned CLI subprocess. Kept as one
+ * explicit list rather than a pattern match (`/^ANYA_/`, say) so adding a
+ * new config field is a visible decision about whether it belongs here, not
+ * an accident of naming convention.
+ */
+const AMBIENT_SECRET_ENV_VAR_NAMES = [
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "DATABASE_URL",
+  "BROKER_ENCRYPTION_KEY",
+  "PIPEDREAM_CLIENT_ID",
+  "PIPEDREAM_CLIENT_SECRET",
+  "PIPEDREAM_PROJECT_ID",
+  "PIPEDREAM_ENVIRONMENT",
+  "R2_ACCOUNT_ID",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "R2_BUCKET_NAME",
+  "R2_ENDPOINT",
+  "WHATSAPP_PHONE_NUMBER",
+  "WHATSAPP_GROUP_JID",
+  "ANYA_ORGANISER_DM_JID",
+  "ORGANIZATION_SLUG",
+] as const;
+
+/**
+ * An explicit `undefined` per name, meant to be spread into
+ * `SessionOptions.env` — see this module's header comment for why that
+ * suppresses inheritance from the CLI subprocess's otherwise-full copy of
+ * Anya's own environment, rather than merely failing to add these names.
+ */
+function stripAmbientSecretsFromEnv(): Record<string, undefined> {
+  const stripped: Record<string, undefined> = {};
+  for (const name of AMBIENT_SECRET_ENV_VAR_NAMES) {
+    stripped[name] = undefined;
+  }
+  return stripped;
+}
+
 export interface ExecSandboxConfig {
   /** Passed as `SessionOptions.providerOptions.settings` — see
    * `vendor/rocky-proxy/claude-cli/src/options.ts`'s `--settings` wiring. */
   readonly settings: Record<string, unknown>;
   /** Merged into `SessionOptions.env` alongside `CLAUDE_CONFIG_DIR` and
-   * anything else `turn.ts` already sets — real secret values, scoped to
-   * this one session (ADR 0011 §1: fresh per turn, never resumed), masked
-   * away from the sandboxed process itself by `settings` above. */
-  readonly env: Record<string, string>;
+   * anything else `turn.ts` already sets. Carries two distinct kinds of
+   * entry: real, masked broker-credential values (strings, scoped to this
+   * one session, ADR 0011 §1), and explicit `undefined` entries stripping
+   * this deployment's own ambient secrets out of the spawned CLI
+   * subprocess's environment (see this module's header comment). */
+  readonly env: Record<string, string | undefined>;
 }
 
 /**
@@ -86,7 +157,12 @@ export async function resolveExecSandbox(
       : [];
 
   const envVars: { name: string; mode: string; injectHosts: readonly string[] }[] = [];
-  const env: Record<string, string> = {};
+  // Ambient secrets stripped first, so a shell-eligible broker credential
+  // below can still be set normally — the two lists don't overlap in
+  // practice (broker credential names are operator-chosen account names,
+  // never one of this app's own config keys), but ordering it this way
+  // means a real, intended env var always wins over the blanket strip.
+  const env: Record<string, string | undefined> = stripAmbientSecretsFromEnv();
 
   for (const credential of eligible) {
     const secret = await retrieveCredential(

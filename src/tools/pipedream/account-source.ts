@@ -201,9 +201,27 @@ export function createPipedreamAccountSource(
       if (token === null) return EMPTY_SESSION_TOOLS;
       const mintedToken = token;
 
-      return resolvePipedreamSessionTools(connections, asker, turn, (target) =>
-        buildPipedreamMcpServerConfig(config, mintedToken, target, nodeEnv),
-      );
+      // Found in review 2026-08-14: this call used to sit *outside* the
+      // try/catch above, so a synchronous throw from
+      // `buildPipedreamMcpServerConfig` (its own `resolveEnvironment` throws
+      // a plain `Error` on a real, realistic misconfiguration — a deployed
+      // `PIPEDREAM_ENVIRONMENT` that doesn't match `NODE_ENV`, edge case 10)
+      // propagated straight out of `resolveSessionTools`, contradicting this
+      // port's own contract (`types.ts`: "degrades to an empty
+      // `SessionToolConfig` on any failure... never throws") and AGENTS.md's
+      // claim that a Pipedream outage/misconfiguration degrades gracefully
+      // rather than failing the whole turn.
+      try {
+        return resolvePipedreamSessionTools(connections, asker, turn, (target) =>
+          buildPipedreamMcpServerConfig(config, mintedToken, target, nodeEnv),
+        );
+      } catch (err: unknown) {
+        log.error(
+          { err },
+          "pipedream account source: failed to resolve this turn's session tools — continuing with none",
+        );
+        return EMPTY_SESSION_TOOLS;
+      }
     },
   };
 }

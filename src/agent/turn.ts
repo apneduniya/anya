@@ -389,10 +389,19 @@ export async function runTurn(
   // indistinguishable from typed text everywhere downstream, matching plan
   // 0001 §4.2's already-settled reasoning that a transcript gets no special
   // treatment beyond what typed text already gets.
-  const voiceNoteOutcome = await resolveVoiceNote(
-    deps.transcriber,
-    input.voiceNote,
-  );
+  // Never attempted for a redelivered duplicate or a failed-to-record
+  // message (`input.sourceMessageId === null`) — transcription is a real,
+  // billed OpenAI call, and a WhatsApp redelivery after a reconnect
+  // (`transport/repository.ts`'s own `onConflictDoNothing` doc comment
+  // names this as a real, anticipated event) would otherwise re-transcribe
+  // — and re-bill — the exact same audio a second time. Matches the same
+  // `sourceMessageId !== null` guard `extractMemoriesFromTurn`'s block
+  // below already applies, for the same underlying reason: nothing to do
+  // against a message this codebase can't durably tie a side effect to.
+  const voiceNoteOutcome =
+    input.sourceMessageId !== null
+      ? await resolveVoiceNote(deps.transcriber, input.voiceNote)
+      : ({ kind: "none" } as const);
   if (voiceNoteOutcome.kind === "too_long") {
     return {
       replyText: VOICE_NOTE_TOO_LONG_REPLY,
@@ -1027,11 +1036,18 @@ export async function runTurn(
       : {}),
   };
 
-  let session = await deps.sessionFactory.createSession(
-    deps.provider,
-    sessionOptions,
-    { onPermission },
-  );
+  // `| null` exists solely for the fallback-retry path below: if creating
+  // the fallback session itself throws, `session` is explicitly set to
+  // `null` rather than left pointing at the already-closed primary session
+  // object, so `finally`'s teardown doesn't rely on `close()` being
+  // idempotent (an implementation detail neither vendored provider's own
+  // type documents as a contract) to avoid a double-close.
+  let session: Awaited<ReturnType<SessionFactory["createSession"]>> | null =
+    await deps.sessionFactory.createSession(
+      deps.provider,
+      sessionOptions,
+      { onPermission },
+    );
   let usedProvider = deps.provider;
 
   const state: {
@@ -1074,17 +1090,45 @@ export async function runTurn(
         );
       });
       usedProvider = deps.fallbackProvider;
-      session = await deps.sessionFactory.createSession(
-        usedProvider,
-        sessionOptions,
-        { onPermission },
-      );
-      state.text = "";
-      state.isError = false;
-      state.errorDetail = null;
-      session.send(sendInput);
-      for await (const event of session.events) {
-        if (consumeEvent(event, state) === "done") break;
+      // A real dollar cost can genuinely accompany an error result — tokens
+      // were consumed before the call failed (`consumeEvent`'s "result"
+      // case sets `costUsd` regardless of `isError`) — so it's captured
+      // here, before the state reset below discards it, and added back
+      // once the fallback attempt has run its own course. Recording only
+      // whichever of the two costs happened to survive the reset (the
+      // original bug) silently under-counts real spend in exactly the
+      // failure mode — a flaky primary provider — this feature exists to
+      // recover from.
+      const primaryCostUsd = state.costUsd;
+      try {
+        session = await deps.sessionFactory.createSession(
+          usedProvider,
+          sessionOptions,
+          { onPermission },
+        );
+      } catch (fallbackCreateErr: unknown) {
+        // Explicitly nulled rather than left pointing at the primary
+        // session just closed above — see `session`'s own doc comment.
+        deps.log.error(
+          { err: fallbackCreateErr, senderJid: input.senderJid },
+          "agent: failed to create the fallback session — leaving the turn in its original failed state",
+        );
+        session = null;
+      }
+      if (session !== null) {
+        state.text = "";
+        state.isError = false;
+        state.errorDetail = null;
+        delete state.costUsd;
+        session.send(sendInput);
+        for await (const event of session.events) {
+          if (consumeEvent(event, state) === "done") break;
+        }
+        if (primaryCostUsd !== undefined) {
+          state.costUsd = (state.costUsd ?? 0) + primaryCostUsd;
+        }
+      } else {
+        state.isError = true;
       }
     }
     if (state.isError) {
@@ -1100,13 +1144,23 @@ export async function runTurn(
     );
     state.isError = true;
   } finally {
-    await session.close();
     // Torn down with the session, not left running past this one turn —
     // matches the fresh-per-turn lifecycle `tools/memory/server.ts`'s doc
     // comment describes. A close failure is logged, never rethrown: the
     // reply has already been assembled by this point, and a leaked
     // listener on an ephemeral port is a resource leak worth knowing about,
-    // not a reason to fail a turn that otherwise succeeded.
+    // not a reason to fail a turn that otherwise succeeded. `?.` guards the
+    // case where the fallback-retry path above explicitly nulled `session`
+    // out after its own `createSession` call failed — nothing to close.
+    // (The `.catch` here was previously missing entirely, contradicting
+    // this very comment — a real close failure would have propagated out
+    // of `finally` and rejected an otherwise-successful turn.)
+    await session?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the turn's own session",
+      );
+    });
     await memoryServer?.close().catch((err: unknown) => {
       deps.log.error(
         { err, senderJid: input.senderJid },

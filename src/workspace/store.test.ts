@@ -104,6 +104,28 @@ describe("openWorkspaceStore", () => {
     );
   });
 
+  it("rejects writing through a symlink created inside the workspace that points outside it (leaf, not just parent)", async () => {
+    const scope = { kind: "private" as const, ownerJid: toJid(`919876501${randomUUID().slice(0, 3)}@s.whatsapp.net`) };
+    const store = openWorkspaceStore(baseDir, 1024 * 1024, scope);
+    await store.put("bootstrap.txt", Buffer.from("x")); // ensures the root exists
+    const root = workspaceRoot(baseDir, scope);
+    const outsideTarget = path.join(baseDir, "put-outside-target.txt");
+    await fs.writeFile(outsideTarget, "original outside content");
+    await fs.symlink(outsideTarget, path.join(root, "escape-write-link"));
+
+    // Found in review 2026-08-14: `put` previously validated only the
+    // parent directory's real path, never the leaf itself — a symlink
+    // whose parent is legitimately inside the workspace but whose own
+    // target resolves outside it sailed straight through, and
+    // `fs.writeFile` wrote through the symlink to the external file.
+    await expect(
+      store.put("escape-write-link", Buffer.from("attacker-controlled")),
+    ).rejects.toThrow(WorkspacePathViolationError);
+
+    const outsideContent = await fs.readFile(outsideTarget, "utf8");
+    expect(outsideContent).toBe("original outside content");
+  });
+
   it("enforces the quota before completing a write that would exceed it", async () => {
     const store = openWorkspaceStore(baseDir, 10, {
       kind: "private",

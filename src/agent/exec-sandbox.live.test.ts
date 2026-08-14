@@ -125,10 +125,47 @@ describe("resolveExecSandbox (live)", () => {
     expect(anyRevokedHost).toBe(false);
   });
 
-  it("an unconfigured broker (empty encryption key) still returns a real, enabled sandbox with nothing to mask", async () => {
+  it("an unconfigured broker (empty encryption key) still returns a real, enabled sandbox with no real credential to mask", async () => {
     const result = await resolveExecSandbox(handle.db, "", scope);
-    expect(Object.keys(result.env)).toHaveLength(0);
+    // `env` is never literally empty any more — it always carries the
+    // ambient-secret-stripping entries below — so this checks for the
+    // absence of any real (string-valued) credential rather than a zero
+    // key count.
+    expect(Object.values(result.env).some((v) => typeof v === "string")).toBe(
+      false,
+    );
     const settings = result.settings as { sandbox: { enabled: boolean } };
     expect(settings.sandbox.enabled).toBe(true);
+  });
+
+  it("strips this deployment's own ambient secrets out of the session env, even with a real shell-eligible credential also present", async () => {
+    await storeCredential(handle.db, clockAt(new Date()), ENCRYPTION_KEY, {
+      scope,
+      accountName: "ambient-strip-check",
+      secretValue: `sk-ambient-${randomUUID()}`,
+      createdByJid: owner,
+      allowedHosts: ["api.example.com"],
+    });
+
+    const result = await resolveExecSandbox(handle.db, ENCRYPTION_KEY, scope);
+
+    // Every one of this app's own real secret env vars must be explicitly
+    // `undefined` in the returned env — this is what suppresses the CLI
+    // subprocess's default inheritance of Anya's full process.env (verified
+    // empirically: an explicit `undefined` value, not merely an absent key,
+    // is required for Node's own env-merging to omit it from a spawned
+    // child). A leftover `.env` value for any of these in a real deployment
+    // must never reach a `use_shell` turn's `Bash` tool.
+    for (const name of [
+      "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY",
+      "DATABASE_URL",
+      "BROKER_ENCRYPTION_KEY",
+      "PIPEDREAM_CLIENT_SECRET",
+      "R2_SECRET_ACCESS_KEY",
+    ]) {
+      expect(name in result.env).toBe(true);
+      expect(result.env[name]).toBeUndefined();
+    }
   });
 });

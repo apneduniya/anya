@@ -16,7 +16,11 @@ describe("chunkMessage", () => {
 
   it("splits at a paragraph boundary when one exists in range", () => {
     const text = `${"a".repeat(30)}\n\n${"b".repeat(30)}`;
-    const result = chunkMessage(text, 35);
+    // 47, not 35: `chunkMessage` now reserves headroom for the marker
+    // itself out of `maxChars` (the marker-overflow fix, 2026-08-14), so
+    // the effective per-chunk content budget is `maxChars - 12` — 47 keeps
+    // that budget at the original 35 this test was written against.
+    const result = chunkMessage(text, 47);
     expect(result.length).toBe(2);
     expect(result[0]).toBe("(1/2) " + "a".repeat(30));
     expect(result[1]).toBe("(2/2) " + "b".repeat(30));

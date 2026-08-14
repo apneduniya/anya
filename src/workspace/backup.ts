@@ -25,6 +25,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { gunzip, gzip } from "node:zlib";
 import { promisify } from "node:util";
+import { z } from "zod";
+import { resolveWithinWorkspace } from "./paths.js";
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -33,6 +35,20 @@ interface SnapshotEntry {
   readonly path: string;
   readonly contentBase64: string;
 }
+
+/**
+ * Never trust a third-party payload's shape (AGENTS.md, code style) — a
+ * snapshot is JSON pulled out of R2, and the parse below used to be a bare
+ * `as SnapshotEntry[]` cast with zero runtime validation, before this fix.
+ * `path` is checked for the traversal shape zod itself can express
+ * (`z.string()` alone says nothing); `resolveWithinWorkspace` below is the
+ * real, path-resolution-aware check.
+ */
+const snapshotEntrySchema = z.object({
+  path: z.string().min(1),
+  contentBase64: z.string(),
+});
+const snapshotSchema = z.array(snapshotEntrySchema);
 
 /** Every regular file under `root`, as a path relative to it (POSIX
  * separators, so a snapshot taken on one OS restores correctly on another —
@@ -90,15 +106,47 @@ export async function buildWorkspaceSnapshot(root: string): Promise<Buffer> {
  * fresh host after the old one was lost) always restores into an empty
  * root, where the distinction is moot; a restore run by mistake against a
  * non-empty root should not also delete things the snapshot never captured.
+ *
+ * **Validated before anything is written, not trusted** — a real,
+ * confirmed path-traversal bug lived here until this fix: `entry.path` was
+ * joined onto `root` and written with no check at all that the result
+ * stayed inside it, and the snapshot itself was cast (`as SnapshotEntry[]`)
+ * rather than parsed, so a corrupted or tampered blob at this scope's own
+ * R2 key (`scripts/restore-workspace.ts`'s real input) could write
+ * attacker-controlled bytes to an arbitrary path on the host with the
+ * deploy user's own permissions — reproduced directly with an entry path of
+ * `"../outside-victim.txt"` before this fix. Every entry is now zod-parsed
+ * and every path re-validated with the same `resolveWithinWorkspace` check
+ * every other write path in this module already uses; the whole restore is
+ * refused (nothing is written) rather than silently skipping just the bad
+ * entry, since a snapshot containing even one such entry indicates real
+ * tampering or corruption worth stopping on rather than partially trusting.
  */
 export async function restoreWorkspaceSnapshot(
   root: string,
   snapshot: Buffer,
 ): Promise<void> {
   const raw = await gunzipAsync(snapshot);
-  const entries = JSON.parse(raw.toString("utf8")) as SnapshotEntry[];
+  const parsed = snapshotSchema.safeParse(JSON.parse(raw.toString("utf8")));
+  if (!parsed.success) {
+    throw new Error(
+      `restoreWorkspaceSnapshot: snapshot did not match the expected shape (${parsed.error.issues.length} issue(s))`,
+    );
+  }
+  const entries = parsed.data;
+
+  const resolved: { readonly absolutePath: string; readonly entry: SnapshotEntry }[] = [];
   for (const entry of entries) {
-    const absolutePath = path.join(root, ...entry.path.split("/"));
+    const validation = resolveWithinWorkspace(root, entry.path);
+    if (!validation.ok) {
+      throw new Error(
+        `restoreWorkspaceSnapshot: refusing to restore — entry path "${entry.path}" does not resolve inside the workspace root (${validation.reason})`,
+      );
+    }
+    resolved.push({ absolutePath: validation.absolutePath, entry });
+  }
+
+  for (const { absolutePath, entry } of resolved) {
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
     await fs.writeFile(absolutePath, Buffer.from(entry.contentBase64, "base64"));
   }

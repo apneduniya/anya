@@ -755,7 +755,23 @@ export async function startBrowserToolServer(
         };
       }
       await context.pages()[index]?.close();
-      if (activeTabIndex >= context.pages().length) activeTabIndex = 0;
+      // Found in review 2026-08-14: closing a tab shifts every
+      // higher-indexed tab down by one in Playwright's own `pages()`
+      // array, but this previously only reset `activeTabIndex` to 0 when
+      // it fell fully out of range — leaving it silently pointing at the
+      // *wrong* tab whenever a lower-indexed tab was closed while a
+      // different tab was active (e.g. tabs [0,1,2], active=1,
+      // close_tab({index:0}) used to leave activeTabIndex=1, which is now
+      // the *old* tab 2 — no error, no signal, just a wrong-tab click next).
+      if (index < activeTabIndex) {
+        activeTabIndex -= 1;
+      } else if (index === activeTabIndex) {
+        activeTabIndex = 0;
+      }
+      const newLength = context.pages().length;
+      if (activeTabIndex >= newLength) {
+        activeTabIndex = Math.max(newLength - 1, 0);
+      }
       return { content: [{ type: "text", text: `Done — closed tab ${index}.` }] };
     },
   );

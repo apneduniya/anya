@@ -23,6 +23,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { createServer, type Server as HttpServer } from "node:http";
+import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -51,7 +52,19 @@ import { RESERVED_DIR_NAME } from "../browser/profile.js";
  * directory name itself.
  */
 function touchesReservedPath(relativePath: string): boolean {
-  const first = relativePath.split(/[/\\]/)[0];
+  // `path.normalize` first — checking only the raw first segment let
+  // `./.browser-profile/Cookies` (first segment `"."`) and
+  // `x/../.browser-profile/Cookies` (first segment `"x"`) both sail past
+  // this check while still resolving inside `.browser-profile` once
+  // `resolveWithinWorkspace` processed them — a real, confirmed bypass
+  // found in review 2026-08-14. Normalizing collapses both down to
+  // `.browser-profile/...` before the segment check ever runs. Assumes a
+  // case-sensitive filesystem, matching this codebase's real deployment
+  // target (Linux, ADR 0003/0004) — not exhaustive against a
+  // case-insensitive one (e.g. local macOS dev), which is a narrower,
+  // disclosed gap rather than an attempt to solve every filesystem's rules.
+  const normalized = path.normalize(relativePath).replace(/\\/g, "/");
+  const first = normalized.split("/").filter((segment) => segment.length > 0)[0];
   return first === RESERVED_DIR_NAME;
 }
 

@@ -1,8 +1,22 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { gzip } from "node:zlib";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildWorkspaceSnapshot, restoreWorkspaceSnapshot } from "./backup.js";
+
+const gzipAsync = promisify(gzip);
+
+/** A snapshot never produced by `buildWorkspaceSnapshot` itself — crafted
+ * directly to exercise `restoreWorkspaceSnapshot`'s own validation against a
+ * corrupted or tampered blob (the real, confirmed threat this fix closes:
+ * a compromised R2 key/bucket/credential). */
+async function craftSnapshot(
+  entries: readonly { path: string; contentBase64: string }[],
+): Promise<Buffer> {
+  return await gzipAsync(Buffer.from(JSON.stringify(entries), "utf8"));
+}
 
 let sourceDir: string;
 let restoreDir: string;
@@ -95,5 +109,44 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
     expect(
       await fs.readFile(path.join(restoreDir, "sub", "nested.txt"), "utf8"),
     ).toBe("nested");
+  });
+
+  it("refuses a snapshot entry whose path escapes the restore root, and writes nothing outside it", async () => {
+    const snapshot = await craftSnapshot([
+      {
+        path: "../outside-victim.txt",
+        contentBase64: Buffer.from("attacker-controlled").toString("base64"),
+      },
+    ]);
+
+    await expect(restoreWorkspaceSnapshot(restoreDir, snapshot)).rejects.toThrow(
+      /does not resolve inside the workspace root/,
+    );
+
+    const escapedPath = path.join(path.dirname(restoreDir), "outside-victim.txt");
+    await expect(fs.access(escapedPath)).rejects.toThrow();
+  });
+
+  it("refuses the whole restore (nothing written) when only one of several entries escapes the root", async () => {
+    const snapshot = await craftSnapshot([
+      { path: "legit.txt", contentBase64: Buffer.from("fine").toString("base64") },
+      {
+        path: "../../etc/escape-attempt.txt",
+        contentBase64: Buffer.from("bad").toString("base64"),
+      },
+    ]);
+
+    await expect(restoreWorkspaceSnapshot(restoreDir, snapshot)).rejects.toThrow();
+    const entries = await fs.readdir(restoreDir);
+    expect(entries).toEqual([]);
+  });
+
+  it("refuses a snapshot whose shape doesn't match (never trusts the parse)", async () => {
+    const malformed = await gzipAsync(
+      Buffer.from(JSON.stringify([{ notAPath: 123 }]), "utf8"),
+    );
+    await expect(restoreWorkspaceSnapshot(restoreDir, malformed)).rejects.toThrow(
+      /did not match the expected shape/,
+    );
   });
 });
