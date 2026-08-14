@@ -221,4 +221,45 @@ describe("real character file — flavor leakage and required content", () => {
       expect(example.response).not.toContain("—");
     }
   });
+
+  /**
+   * "Papa"/"Mama" belong to her canon parents only — the GDG adaptation's
+   * one equivalent honorific is "Creator", scoped to a configured creator
+   * contact (see "The Creator concept" in persona.md). Neither word may ever
+   * appear as literal address text anywhere the model could pick it up as an
+   * example to imitate — a regression here means some future edit
+   * reintroduced exactly the failure a research pass on the JSON already
+   * caught and rejected once (generalizing "Papa" to every member).
+   */
+  it('never uses "Papa" or "Mama" as literal address text anywhere in the shipped character file', async () => {
+    const persona = await loadPersona();
+    // style.all and style.chat are deliberately excluded here — they're the
+    // two places these words are EXPECTED to appear, as the rule text
+    // forbidding them and (in style.chat) the warmth comparison point for
+    // the Creator honorific. Everything else is output-shaped content the
+    // model could directly imitate, and none of it should ever need either
+    // word: `system`/`bio` describe her, `messageExamples`/`postExamples`
+    // are literal few-shot text, and `style.post`/`style.report` are surfaces
+    // that have no reason to mention either honorific at all.
+    const haystacks = [
+      persona.system,
+      ...persona.bio,
+      ...persona.messageExamples.flatMap((e) => [e.input, e.response]),
+      ...persona.postExamples,
+      ...persona.style.post,
+      ...persona.style.report,
+    ];
+    for (const text of haystacks) {
+      expect(text).not.toMatch(/\bpapa\b/i);
+      expect(text).not.toMatch(/\bmama\b/i);
+    }
+    // Assert the rule is actually still there, rather than exempting
+    // style.all/style.chat from the check above and never verifying anything
+    // replaced them.
+    const allStyle = persona.style.all.join(" ").toLowerCase();
+    const chatStyle = persona.style.chat.join(" ").toLowerCase();
+    expect(allStyle).toContain("papa");
+    expect(allStyle).toMatch(/never say.*papa|papa.*never/);
+    expect(chatStyle).toContain("papa");
+  });
 });

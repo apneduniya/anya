@@ -43,6 +43,13 @@ import {
   extractStickerMarker,
   buildStickerInstruction,
 } from "./sticker-marker.js";
+import {
+  buildExpressionDirective,
+  capEmojiDensity,
+  computeExpressionBudget,
+  enforceExpressionBudget,
+  loadRecentAnyaMessages,
+} from "./expression-cooldown.js";
 import type { AgentTurnInput, AgentTurnResult } from "./types.js";
 import type { AttachmentStore } from "../attachments/types.js";
 import type { Embedder } from "../embeddings/index.js";
@@ -957,9 +964,19 @@ export async function runTurn(
   ];
 
   const persona = await loadPersona();
+  // Computed before the model ever sees the prompt — a deterministic budget
+  // per expression category (sticker/catchphrase/telepathy-gag), never a
+  // shared cooldown, matching the fact that a group chat's real usage of
+  // each has no reason to move together. `enforceExpressionBudget` below is
+  // the actual guarantee; this directive is a courtesy so the model's own
+  // reasoning stays coherent about what's available (see
+  // `expression-cooldown.ts`'s doc comment).
+  const recentAnyaMessages = await loadRecentAnyaMessages(deps.db, input.chatId);
+  const expressionBudget = computeExpressionBudget(recentAnyaMessages);
   const systemPrompt = [
     buildSystemPrompt(persona, "chat"),
     buildStickerInstruction(),
+    buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
   ].join("\n\n");
   const context = await assembleContext(
@@ -1237,8 +1254,20 @@ export async function runTurn(
   // Both markers stripped from the same raw text. Order does not matter — each
   // matches its own pattern — but they must both run, or an unstripped marker
   // reaches the chat as literal `[[...]]` noise.
-  const { text: stickerStripped, sticker } = extractStickerMarker(state.text);
-  const { text, retract } = extractRetractMarker(stickerStripped);
+  const { text: stickerStripped, sticker: rawSticker } =
+    extractStickerMarker(state.text);
+  const { text: retractStripped, retract } = extractRetractMarker(stickerStripped);
+
+  // The hard backstop — applied regardless of whether the model actually
+  // heeded `buildExpressionDirective`'s pre-generation directive above. This,
+  // not the directive, is what actually guarantees a suppressed marker never
+  // reaches the chat.
+  const { text: budgetEnforced, sticker } = enforceExpressionBudget(
+    retractStripped,
+    rawSticker,
+    expressionBudget,
+  );
+  const text = capEmojiDensity(budgetEnforced);
 
   // Fired after the reply is already assembled, never before and never
   // gating it — memory.md's write path is explicitly "not latency-

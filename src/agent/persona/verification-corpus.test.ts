@@ -63,4 +63,11 @@ describe("verification corpus — structural checks", () => {
       expect(usesCreator).toBe(example.category === "creator-contact");
     }
   });
+
+  it('never uses "Papa" or "Mama" as literal address text — "Creator" is the only equivalent honorific', () => {
+    for (const example of VERIFICATION_CORPUS) {
+      expect(example.response).not.toMatch(/\bpapa\b/i);
+      expect(example.response).not.toMatch(/\bmama\b/i);
+    }
+  });
 });
