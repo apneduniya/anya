@@ -763,6 +763,12 @@ Proxycurl precedent in view.
 
 ### Engineer for vendor death (assume it happens)
 
+> **2026-08-14:** this recommendation was superseded before being built. No `ListeningProvider`
+> port or local mention cache was ever implemented — `AGENTS.md`'s note explains why (live
+> per-need lookups through a real Pipedream connection instead). The underlying vendor-mortality
+> risk this section documents is still real and still worth knowing; the specific mitigation
+> below just isn't the one in place.
+
 1. One `ListeningProvider` interface, three swappable adapters.
 2. **Cache every mention row in Neon.** Historical analytics then survive any vendor shutdown —
    this is the single most important mitigation.

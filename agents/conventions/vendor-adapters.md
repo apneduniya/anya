@@ -2,7 +2,7 @@
 
 Every external service in this system is expected to disappear, reprice, or get suspended. Research
 §21 has the precedent: Proxycurl was the market-leading LinkedIn data API at $10M ARR and was gone
-in under six months. ADR 0006 knowingly accepts vendor lock on the *publishing* path.
+in under six months.
 
 **The mitigation is entirely in code structure, so it has to be a hard contract rather than good
 intentions.**
@@ -12,10 +12,17 @@ intentions.**
 | Port | Current adapters | Swap likelihood |
 |---|---|---|
 | `WhatsAppTransport` | `zaileys` | medium — ADR 0002 names its revisit triggers |
-| `Publisher` | Upload-Post (IG, LinkedIn), X direct | **high** — ADR 0006 accepts vendor lock here |
-| `ListeningProvider` | twitterapi.io, HikerAPI, ScrapeCreators | **high** — assume each dies |
-| `TaskStore` | Notion MCP | low, but keep the seam |
 | `MemoryStore` | Postgres | very low |
+
+No dedicated `TaskStore` port was ever built — Notion access goes through the same generic
+Pipedream connection every other third-party app does (`tools/pipedream/`), not a named
+Notion-specific interface. If that changes, add a real row here rather than reviving this one.
+
+`Publisher`/`ListeningProvider` (Upload-Post, twitterapi.io, HikerAPI, ScrapeCreators — ADR 0006)
+were the originally planned publish/listen ports; both were removed 2026-08-14 alongside
+`social/publish/`, `social/listen/`, and `insights/` (`AGENTS.md`'s note) in favour of going through
+Pipedream's own connect flow directly (`tools/connections/`, `tools/pipedream/`) — one broker
+already handles the vendor-swap risk this table exists to name, for any app, not just social ones.
 
 ### Do NOT wrap `@rocky-proxy/sdk`
 
@@ -29,10 +36,10 @@ whose replacement is plausible**, and the table above is that list.
 
 ## The seven rules
 
-1. **No vendor type crosses a module boundary.** `insights/` must never import a HikerAPI type;
-   `rules/` must never see a `zaileys` message. Enforce with an `oxlint` restricted-import rule —
-   only files under `social/listen/hikerapi/` may import that SDK. A convention nobody can violate
-   beats a convention everybody agrees with.
+1. **No vendor type crosses a module boundary.** `tools/pipedream/` must never import a raw
+   Pipedream SDK type past its own parse boundary; `rules/` must never see a `zaileys` message.
+   Enforce with an `oxlint` restricted-import rule — only files under `transport/zaileys/` may
+   import that SDK. A convention nobody can violate beats a convention everybody agrees with.
 
 2. **The adapter owns the parse.** Each adapter holds its own zod schema for the vendor's response
    and returns the **domain type**. The parse *is* the boundary. A vendor changing a field name is
@@ -45,11 +52,18 @@ whose replacement is plausible**, and the table above is that list.
 
 4. **Declare capabilities; never throw `NotImplemented`.** Vendors genuinely differ — LinkedIn has
    no public hashtag search at all (research §19), and Composio's Discord toolkit cannot post
-   (§15). So:
+   (§15). Real example, already built: `transport/types.ts`'s `TransportCapabilities` —
 
    ```ts
-   interface ListeningProvider {
-     readonly capabilities: { mentions: boolean; hashtagSearch: boolean; tagged: boolean }
+   interface TransportCapabilities {
+     readonly pollDecoding: boolean;
+     readonly buttons: boolean;
+     readonly pairingCodeAuth: boolean;
+     readonly fetchHistory: boolean;
+     readonly groupAdminFlags: boolean;
+     readonly stickers: boolean;
+     readonly attachments: boolean;
+     readonly deleteForEveryone: boolean;
      // methods present only for declared capabilities
    }
    ```
@@ -66,10 +80,12 @@ whose replacement is plausible**, and the table above is that list.
    and constructs adapters. Nothing else knows which vendor is active — no `if (vendor === 'x')`
    anywhere else in the tree. Adding a vendor is a new directory plus one line at the root.
 
-7. **Archive the raw payload alongside the normalised row.** Store the vendor's raw response (or a
-   compact sample plus a hash) with each cached mention. When a vendor dies, this is what lets you
-   verify a back-fill from the replacement rather than trusting it blindly. Research §22 requires
-   the cache; this makes the cache auditable.
+7. **Archive the raw payload alongside the normalised row, for any locally cached table a listening
+   adapter feeds.** Store the vendor's raw response (or a compact sample plus a hash) alongside it.
+   When a vendor dies, this is what lets you verify a back-fill from the replacement rather than
+   trusting it blindly. (The `mentions` table this rule was originally written around is gone —
+   removed 2026-08-14 alongside `insights/`, see `AGENTS.md`'s `src/social/listen/` note — but the
+   rule still applies to whatever, if anything, replaces it.)
 
 ## SOLID, applied concretely
 
@@ -78,10 +94,10 @@ Named principles are only useful when they cash out into a rule you can check.
 | Principle | What it means here |
 |---|---|
 | **SRP** | The module table in `docs/architecture.md` §3 — each module has one "owns" and an explicit "must not". If a file needs a second "and" to describe, split it. |
-| **OCP** | A new listening vendor is a **new directory plus one composition-root line**. Zero edits to `insights/`, `rules/`, or `scheduler/`. That is the test for whether OCP holds. |
+| **OCP** | A new listening vendor is a **new directory plus one composition-root line**. Zero edits to `rules/` or `scheduler/`. That is the test for whether OCP holds. |
 | **LSP** | Rule 5. Adapters are substitutable only if a shared suite passes against all of them. The usual failure is one vendor returning partial data and the caller quietly special-casing it — capability flags (rule 4) exist to stop that. |
-| **ISP** | Rule 4, plus keeping `Publisher` and `ListeningProvider` as separate ports. A fat `SocialProvider` would force every adapter to stub half its methods, and would put publish credentials structurally adjacent to read-only code — which rule 4 of `AGENTS.md` forbids. |
-| **DIP** | Rule 6. `insights/` depends on the `ListeningProvider` port; adapters are injected. Consequence: `insights/` is testable with the `fake` adapter and no network. |
+| **ISP** | Rule 4, plus `tools/pipedream/scope.ts`'s per-classification (read/write/immediate) resolution rather than one fat "can this connection do things" flag — a connection scoped to read never structurally sits adjacent to write authority, which rule 4 of `AGENTS.md` forbids. (The originally planned `Publisher`/`ListeningProvider` split made the identical point for social specifically; both ports were removed 2026-08-14 — `AGENTS.md`'s note — in favour of Pipedream's own scope model covering it generally.) |
+| **DIP** | Rule 6. `agent/turn.ts` depends on `WhatsAppTransport` and on Pipedream's connect flow through injected ports, never a concrete vendor import; adapters (and the fake transport) are injected. Consequence: `agent/`'s own tests run with `fake/` and no network. |
 
 ## DRY, honestly
 

@@ -71,7 +71,8 @@ guessed.
 
 **A new `directory_profiles` table** holds one row per synced person — bio, socials, the matched
 domain/tier, and `rawSourceData` (the sheet row verbatim, for audit and re-processing without
-re-fetching — the same archival convention already used for `mentions.rawPayload`). It also
+re-fetching — the same archival convention `mentions.rawPayload` used at the time this was written;
+that table was later removed, 2026-08-14, but the convention itself is unaffected). It also
 proactively upserts a bare `contacts` row for anyone in the sheet who hasn't messaged Anya yet, so
 a new lead is already known before their first message.
 

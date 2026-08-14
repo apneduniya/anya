@@ -134,7 +134,9 @@ actual content, in-persona, with no error. Confirmed, not assumed.
 **Easier**: any future local, low-stakes "part of composing the reply" behaviour (an emoji
 reaction, a reply-length hint) has a precedent to follow — a marker in text, validated against a
 closed set, rather than a new MCP server per idea. The mock environment is reusable for testing
-`social/publish/` and future phases the same way, once those exist.
+future phases the same way — already proven for `tools/automations/` and `tools/connections/`
+(plans 0003/0004), both of which post-date `social/publish/`'s removal (2026-08-14) as a planned
+phase.
 
 **Harder / still open**: sticker EXIF metadata (pack name, custom emoji tags) is unreachable
 through zaileys' public `MessageBuilder.sticker()` entry point — it hardcodes `emojis: ['🤖']`

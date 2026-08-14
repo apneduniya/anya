@@ -12,16 +12,18 @@ Mixing them is how a suite becomes something people ignore.
 
 ## Unit
 
-Pure logic, no network, no model. The highest-value targets are the ones that silently do damage —
-from `agents/architecture/reconciliation.md`:
+Pure logic, no network, no model. The highest-value targets are the ones that silently do damage.
 
-- case 7 — a date change un-fires future checkpoints
-- case 8 — catch-up storm suppressed by the staleness window
-- case 10 — crash between deciding and sending leaves a `pending` outbox row
-- case 11 — partial publish retries **only** the failed platform
-- case 9 — second instance fails to acquire the advisory lock and exits
+`agents/architecture/reconciliation.md`'s cases 7/8/10/11 (checkpoint rescheduling, catch-up
+storms, the outbox, partial-publish retry) described tests for the event-lifecycle schema removed
+2026-08-14 — historical now, not a current target list. Case 9 (second instance fails to acquire
+the advisory lock and exits, `LEADER_LOCK_KEY`) is still real and still worth its own test —
+nothing about that mechanism was tied to the removed schema.
 
-Plus the FSM: every state's permitted rule set, and that no rule can fire in a state omitting it.
+Current highest-value examples of the same "silently does damage" category: the guarded
+conditional updates in `tools/automations/repository.ts` (`claimScheduleRun`/`claimEvent` — two
+overlapping scheduler ticks must not double-fire the same automation), and `agent/confirmation.ts`'s
+state-machine transitions (one "yes" must unlock exactly one call, even under a race).
 
 ## Contract tests, per port
 

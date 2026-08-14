@@ -83,10 +83,12 @@ answerable.
 
 The chapter group contains real people who did not sign up to be profiled. Non-negotiable:
 
-- **`/whatdoyouknow`** — Anya lists everything she holds about the asker, with sources. If a person
-  cannot inspect their own record, the record should not exist.
-- **`/forget <id>`** — tombstones a memory (`valid_to = now`, reason recorded). Tombstone rather
-  than hard-delete so an audit still shows something was removed and by whom.
+- **`whatdoyouknow`** — a model-callable tool (`tools/memory/server.ts`), not a slash command; asked
+  for in plain conversation, and Anya lists everything she holds about the asker, with sources. If a
+  person cannot inspect their own record, the record should not exist.
+- **`forget <id>`** — same server, same natural-language invocation; tombstones a memory
+  (`valid_to = now`, reason recorded). Tombstone rather than hard-delete so an audit still shows
+  something was removed and by whom.
 - **No inferred sensitive attributes, with one narrow, deliberate exception (below).** Store what
   people said, not conclusions drawn about them. `kind` stays a closed enum for exactly this
   reason.
@@ -107,7 +109,7 @@ generally:
   (`gdg.example.ts`), withheld from `member`. This is an asker-side restriction, resolved through
   `identity/capabilities.ts`'s existing per-org capability map (ADR 0008) — never a hardcoded tier
   name, since tier names are fully custom per organization.
-- **Self-inspection stays absolute regardless of the above.** `/whatdoyouknow` shows a person every
+- **Self-inspection stays absolute regardless of the above.** `whatdoyouknow` shows a person every
   `rapport` row where *they* are the subject, with no capability check — the asker-tier gate only
   ever applies to asking about *other* people. This follows directly from this document's own
   non-negotiable two sections up ("if a person cannot inspect their own record, the record should
@@ -171,6 +173,12 @@ Extraction is a good Batch API candidate — it is not latency-sensitive, and Ba
 
 ## Deliberately deferred
 
-Vector embeddings, a knowledge graph, and cross-event entity resolution. All three are reasonable at
-scale and premature here. The schema above does not block any of them: `content` can be embedded
-later, and rows can be linked into a graph later, without a migration that loses provenance.
+A knowledge graph and cross-event entity resolution. Both are reasonable at scale and premature
+here. The schema above does not block either: rows can be linked into a graph later without a
+migration that loses provenance.
+
+**Vector embeddings are no longer deferred** — built 2026-08-12, ADR 0014 (accepted): `content` is
+embedded via `src/embeddings/` (OpenAI `text-embedding-3-small`, 512 dimensions, a `fake` adapter
+for tests) into `memories.embedding`, and recall reranks similarity-only matches against it.
+`OPENAI_API_KEY` unset degrades this to the pre-embedding full-text-plus-trigram behaviour rather
+than failing — embeddings are additive, never required.

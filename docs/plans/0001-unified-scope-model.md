@@ -290,7 +290,7 @@ Each phase is shippable on its own and leaves the tree green.
 | **4 — Capability registry** | Fold the split wiring (D6) into one registry: `CapabilityKey → { mcpServers, skills, primitives, memoryScopes }`; scope becomes an input | Adding a server touches one file |
 | **5 — Primitives** | Per-scope workspace → filesystem, then bash, then browser; credential broker with egress injection | S21–S25 covered; no credential inside any sandbox |
 | **6 — Breadth** | Skills loader (`SKILL.md`), then the MCP-source decision — **design deferred by explicit instruction** (§6 Q2) | A new capability is a file, not a code change |
-| **7 — Proactive** | The original unbuilt roadmap: `social/`, `insights/`, `scheduler/`, `rules/` | Unchanged by this plan |
+| **7 — Proactive** | The original unbuilt roadmap: `scheduler/`, `rules/` (`social/`, `insights/` were later removed entirely, 2026-08-14 — see `AGENTS.md`'s note; publishing/listening now go through Pipedream connections directly) | Unchanged by this plan |
 
 **Now: Phases 0 and 1.** They unblock everything else, change no behaviour, and are cheap to review.
 

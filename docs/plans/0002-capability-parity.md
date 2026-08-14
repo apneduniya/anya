@@ -42,7 +42,7 @@ parity-critical rather than late-stage work.
 | ✅ **Heartbeat** — periodic main-session turn, default 30 min, batches monitoring checks | — | **Take** the shape, **Improve** the trigger: OpenClaw wakes the *model* to decide; rule 1 says the decision to speak is deterministic code and the model only writes words | Sched |
 | ✅ **Standing intents** — event-conditioned prospective memory ("when X happens, do Y") | — | **Take** — genuinely good, and it fits the `rules/` module exactly | Rules |
 | ✅ **Hooks** on lifecycle events, with 5 bundled | — | **Take** — but as internal extension points, not user-installable scripts | Later |
-| ✅ **Background Tasks** — audit ledger of detached work | — | **Take** — pairs with `outbox`/`rule_firings` already designed | Rules |
+| ✅ **Background Tasks** — audit ledger of detached work | — | **Take** — `tools/automations/`'s `automation_runs` is this today, for standing automations; the `outbox`/`rule_firings` pair this row originally cited was removed 2026-08-14, never wired to a writer | Rules |
 | ✅ **Task Flow** — durable multi-step flows, revision tracking | — | **Defer** — revisit once event lifecycle (ADR 0005) exists; overlapping concern | — |
 | ✅ Documented limits: 48h agent-turn / 10min command / 900s script; 30s + 5-tool trigger gate; 16 KB state; 2000 run rows | — | **Take verbatim** — these are hard-won numbers, not worth rediscovering | Sched |
 | — | **Deterministic speak-gate**: explicit trigger, reason, cooldown, dedupe key (rule 1) | **Improve** — OpenClaw has no equivalent; the model decides there | — |

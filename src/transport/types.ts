@@ -258,9 +258,11 @@ export interface WhatsAppTransport {
   /**
    * Sends a text message. Rejects fast with a `VendorError` (never queues, never
    * blocks) if the socket is not connected — deciding whether to retry is the
-   * caller's business, not transport's. See the outbox design in
-   * agents/architecture/reconciliation.md case 10 for where retry policy for
-   * proactive sends actually belongs (a later phase, not this one).
+   * caller's business, not transport's. `tools/automations/`'s firings are
+   * currently best-effort (a failed send is logged, not retried); a retry-safe
+   * outbox was designed for this once (`agents/architecture/reconciliation.md`
+   * case 10) but that schema was removed 2026-08-14, never having been wired to
+   * a writer — revisit if guaranteed delivery is ever actually needed.
    */
   send(chatId: Jid, text: string, options?: SendOptions): Promise<SendResult>;
 

@@ -433,8 +433,11 @@ async function start({
   process.once("SIGTERM", () => runShutdown("SIGTERM"));
 
   // TODO(build order, docs/architecture.md §9): transport/ + trigger gate +
-  // identity/ + agent/ + Notion MCP done (phases 2-4) → social/publish/
-  // (X first) → social/listen/ + insights/ → scheduler/ + rules/
+  // identity/ + agent/ + Pipedream MCP (tools/pipedream/, tools/connections/,
+  // tools/automations/) done (phases 2-4, plans 0003-0004) → scheduler/ +
+  // rules/. social/publish/, social/listen/, and insights/ were removed
+  // entirely 2026-08-14 — see AGENTS.md's note — in favour of going through a
+  // real Pipedream connection directly.
 }
 
 main().catch((error: unknown) => {

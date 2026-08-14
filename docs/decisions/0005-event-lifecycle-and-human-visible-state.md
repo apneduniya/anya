@@ -1,7 +1,15 @@
 # 0005. Events are local entities keyed to Notion; bot state is mirrored to Notion for humans
 
-- **Status:** accepted
+- **Status:** accepted; its schema removed 2026-08-14 (see note below) — never wired to a writer
 - **Date:** 2026-08-10
+
+> **2026-08-14 note:** the `events`/`event_checkpoints`/`rule_firings`/`outbox` tables this
+> decision produced were confirmed empty and dropped — no reconciliation loop, scheduler
+> rule-evaluation, or Notion sync ever wrote to them. Two things changed since this was written:
+> "Notion owns tasks" is no longer Notion-specific (AGENTS.md rule 4 — whichever app is actually
+> connected), and live per-need lookups through that connection cover what's actually been needed
+> so far. The reasoning below (why a pure-Notion model can't dedupe rule firings) is still sound if
+> a real event-lifecycle rule engine is ever built; nothing here was wrong, it just never got used.
 
 ## Context
 

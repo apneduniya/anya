@@ -1,5 +1,13 @@
 # Reconciliation: Postgres ↔ Notion, End to End
 
+> **Historical, 2026-08-14.** The schema this page's 14 cases were written against
+> (`events`/`event_checkpoints`/`rule_firings`/`outbox`) was removed — never wired to any writer,
+> confirmed empty before dropping. Superseded by live per-need lookups through whichever
+> task-tracking app is actually connected (`AGENTS.md` rule 4 — no longer hardcoded to Notion
+> either) plus standing automations (`tools/automations/`) for anything proactive. Kept below for
+> the *shape* of the two-way-sync problem, which is real and well-argued, not as a description of
+> anything this codebase currently builds or plans to.
+
 ADR [0005](../../docs/decisions/0005-event-lifecycle-and-human-visible-state.md) splits state
 between Postgres (authoritative machine state) and Notion (human truth + a status mirror + a fixed
 override vocabulary). This page enumerates every case that split produces, best to worst, and the
