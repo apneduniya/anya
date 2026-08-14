@@ -512,45 +512,51 @@ out" — researched the real, exact tool/action lists of OpenClaw, Nous Research
 the actual Rust source constant array, since its README's tool list turned out to be a curated
 sample, not exhaustive).
 
-| Capability | Anya (before) | Anya (now) | OpenClaw | Hermes Agent | agent-browser `core` | playwright-mcp |
-|---|---|---|---|---|---|---|
-| Navigate | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Read page text | ✅ | ✅ | ✅ (snapshot) | ✅ (snapshot) | ✅ (`read`) | ✅ (snapshot) |
-| Click | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Type / fill | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Screenshot | ❌ | ✅ | ✅ | ✅ (vision) | ✅ | ✅ |
-| Scroll | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ (no dedicated tool, even here) |
-| Key press | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Wait for content | ❌ | ✅ | ✅ | ❌ | ✅ (4 tools) | ✅ |
-| Go back | ❌ | ✅ | not confirmed | ✅ | ✅ | ✅ |
-| Go forward | ❌ | ❌ | not confirmed | ❌ | ✅ | ❌ |
-| Select dropdown | ❌ | ✅ | ✅ | ❌ | ✅ | ✅ |
-| Hover | ❌ | ❌ | ✅ | ❌ | ❌ (`all`-only) | ✅ |
-| Clear/reset session | ✅ | ✅ | ✅ (profile mgmt) | ❌ | ❌ (partial, `state` profile) | ❌ |
-| Tab/multi-page mgmt | ❌ | ❌ | ✅ | ❌ | ✅ (basic) | ✅ |
-| Arbitrary JS eval | ❌ | ❌ (deliberate) | ✅ | ❌ | ✅ | ✅ |
-| File upload | ❌ | ❌ | not confirmed | ❌ | ❌ (`debug`-only) | ✅ |
+| Capability | Anya (final) | OpenClaw | Hermes Agent | agent-browser `core` | playwright-mcp |
+|---|---|---|---|---|---|
+| Navigate | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Read page text | ✅ | ✅ (snapshot) | ✅ (snapshot) | ✅ (`read`) | ✅ (snapshot) |
+| Click | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Type / fill | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Screenshot | ✅ | ✅ | ✅ (vision) | ✅ | ✅ |
+| Scroll | ✅ | ✅ | ✅ | ✅ | ❌ (no dedicated tool, even here) |
+| Key press | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Wait for content | ✅ | ✅ | ❌ | ✅ (4 tools) | ✅ |
+| Go back | ✅ | not confirmed | ✅ | ✅ | ✅ |
+| Go forward | ✅ | not confirmed | ❌ | ✅ | ❌ |
+| Select dropdown | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Hover | ✅ | ✅ | ❌ | ❌ (`all`-only) | ✅ |
+| Clear/reset session | ✅ | ✅ (profile mgmt) | ❌ | ❌ (partial) | ❌ |
+| Tab/multi-page mgmt | ✅ | ✅ | ❌ | ✅ (basic) | ✅ |
+| File upload | ✅ | not confirmed | ❌ | ❌ (`debug`-only) | ✅ |
+| Arbitrary JS eval | ✅ | ✅ | ❌ | ✅ | ✅ |
 
-**Added 6 tools** (`screenshot`, `scroll`, `press_key`, `wait_for`, `go_back`, `select_option`),
-closing the gap against every compared system's core set except forward-navigation, hover, and tab
-management. **Deliberately still not matching everything**, stated plainly rather than as an
-oversight: arbitrary JS eval (real in 3 of 4 compared systems) is a materially different, higher-risk
-capability than "one more browsing action" — it's a way to bypass every other tool's own boundary,
-not a parity gap to casually close. Multi-tab management is real complexity for low value against
-what Anya is actually asked to do on someone's behalf. File upload (playwright-mcp only) and forward-
-navigation/hover (a minority of the compared systems) are genuinely minor, not majority features being
-skipped. `screenshot` returns a real MCP `ImageContent` block (`{type:"image", data, mimeType}`,
-confirmed against the SDK's own `ImageContentSchema`) — verified this actually reaches the model's
-own vision, not just protocol-valid: a real `pnpm mock:whatsapp` turn asked Anya to screenshot
-`example.com`, and she correctly described the page's actual visual layout ("a plain little page,
-just the heading... sitting on a grey background"), not a generic non-answer.
+**First pass** added 6 tools (`screenshot`, `scroll`, `press_key`, `wait_for`, `go_back`,
+`select_option`). **Second pass, per your explicit "I want all the features Anya should have, leave
+nothing" direction**, closed every remaining gap: `go_forward`, `hover`, tab management
+(`list_tabs`/`new_tab`/`switch_tab`/`close_tab`), `upload_file`, and `evaluate_js` — **18 tools
+total**, matching or exceeding every capability in the comparison above.
 
-Classification: `press_key`/`select_option` joined the gated (write) tier — a key press routinely
-submits a form (Enter after typing into search), and a dropdown selection is the same class of state
-change `click`/`type_text` are already gated for. `screenshot`/`scroll`/`wait_for`/`go_back` joined
-the read tier — none of them mutate anything a group-scope's higher confirmation bar needs to catch,
-in the private-scope case; the existing group-scope "confirm everything" rule already covers them for
-free since it isn't a per-tool allowlist.
+`screenshot` returns a real MCP `ImageContent` block (`{type:"image", data, mimeType}`, confirmed
+against the SDK's own `ImageContentSchema`) — verified this actually reaches the model's own vision,
+not just protocol-valid: a real `pnpm mock:whatsapp` turn asked Anya to screenshot `example.com`, and
+she correctly described the page's actual visual layout ("a plain little page, just the heading...
+sitting on a grey background"), not a generic non-answer. `upload_file` reads its file from the
+caller's own ambient filesystem workspace (never a bare host path) — the same "no tool reaches outside
+its own scope" rule every other primitive here already follows.
+
+**Classification, including the one real exception:** `press_key`/`select_option`/`upload_file`/
+`new_tab`/`close_tab` joined the gated (write) tier — a key press routinely submits a form, a dropdown
+selection or file upload is the same class of state change `click`/`type_text` are already gated for,
+and opening/closing a tab is a real, lasting resource change. `screenshot`/`scroll`/`wait_for`/
+`go_back`/`go_forward`/`hover`/`list_tabs`/`switch_tab` joined the read tier — none of them mutate
+anything, so the existing group-scope "confirm everything" rule already covers them for free without
+needing a per-tool allowlist change. **`evaluate_js` is the one tool classified `"write"`
+unconditionally, in every scope, private included** — arbitrary JS can do anything every other tool
+does and more (read hidden state, submit forms, navigate, exfiltrate content), so it is deliberately
+*not* softened by the private-scope "more or less fine" rule the way `navigate`/`read_page` are; this
+is the one place the primitive treats a capability as categorically riskier than the rest, not just
+another action on the same read/write line.
 
 ### Exit criteria
 
@@ -563,11 +569,23 @@ in-memory browser process); two different scopes' profiles proved fully separate
 contamination on the same cookie test); `clear_browser_session` proved to actually delete the profile
 directory (confirmed both by a direct filesystem check and by revisiting the same page afterward and
 seeing "first visit" again); entitlement proved both ways (a non-member of a group gets `null` — no
-server at all — a real member gets one); the six new tools proved together in one real sequence
+server at all — a real member gets one); the first-pass six tools proved together in one real sequence
 (navigate → scroll → select_option → click → type_text → press_key → wait_for → screenshot → navigate
-→ go_back) against a locally-hosted, controllable test page. `tools/workspace/server.live.test.ts`
+→ go_back), and the second-pass six proved together in a second real sequence (hover → upload_file →
+evaluate_js → new_tab → list_tabs → switch_tab → close_tab → go_back → go_forward) — both against a
+locally-hosted, controllable test page, 8 live tests total. `tools/workspace/server.live.test.ts`
 gained one more test proving the reserved-path cross-primitive guard (BR9) holds over the real wire
 protocol.
+
+**Not re-verified via a second `pnpm mock:whatsapp` round, and worth naming rather than silently
+assuming**: the second-pass six tools (`go_forward`/`hover`/tab management/`upload_file`/
+`evaluate_js`) were proven against a real Chromium via live tests, the same rigor as every other tool
+here, but not through another live-model chat turn the way `navigate` and `screenshot` specifically
+were — those two were re-verified live because they were the ones with genuine protocol-level
+uncertainty (does the model actually reach for the tool at all; does an image content block really
+reach its vision). The remaining six return plain text, the same shape `read_page`/`click` already do,
+so there's no comparable new uncertainty for a live chat run to resolve that the live tests don't
+already cover.
 
 **Two real bugs the live tests caught — one in the test harness, one in production docs, neither in
 the primitive's own logic:**

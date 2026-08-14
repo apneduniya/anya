@@ -31,6 +31,7 @@ import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { browserProfileDir } from "./profile.js";
 import { startBrowserToolServer } from "./server.js";
+import { openWorkspaceStore } from "../../workspace/store.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -107,9 +108,15 @@ function startFormPage(): Promise<{ readonly url: string; close(): Promise<void>
         <select id="fruit"><option value="apple">Apple</option><option value="banana">Banana</option></select>
         <input id="search" />
         <div id="search-result" style="display:none">search submitted</div>
+        <input type="file" id="upload" />
+        <div id="upload-result"></div>
         <script>
           document.getElementById('search').addEventListener('keydown', (e) => {
             if (e.key === 'Enter') document.getElementById('search-result').style.display = 'block';
+          });
+          document.getElementById('upload').addEventListener('change', (e) => {
+            document.getElementById('upload-result').textContent =
+              'uploaded: ' + e.target.files[0].name;
           });
         </script>
         <a href="/page2">go to page 2</a>
@@ -256,6 +263,104 @@ describe("startBrowserToolServer (live)", () => {
       });
       const wentBack = await client.callTool({ name: "go_back", arguments: {} });
       expect(textOf(wentBack)).toContain("bottom marker reached");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 60_000);
+
+  it("exercises go_forward, hover, tab management, upload_file, and evaluate_js for real", async () => {
+    const scopeOwner = toJid("919876500188@s.whatsapp.net");
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: scopeOwner,
+      asker: asker(scopeOwner),
+      turn: { kind: "dm", peerJid: scopeOwner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+    });
+    if (!server) throw new Error("expected a server");
+
+    // Written directly through the workspace store (not through the browser
+    // server) — upload_file reads from the same on-disk scope, the same way
+    // a real turn would have gotten a file there via write_file first.
+    const store = openWorkspaceStore(baseDir, 50 * 1024 * 1024, {
+      kind: "private",
+      ownerJid: scopeOwner,
+    });
+    await store.put("notes.txt", Buffer.from("uploaded via test"));
+
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: formPage.url },
+      });
+
+      const hovered = await client.callTool({
+        name: "hover",
+        arguments: { selector: "#fruit" },
+      });
+      expect(textOf(hovered)).toContain("Done");
+
+      const uploaded = await client.callTool({
+        name: "upload_file",
+        arguments: { selector: "#upload", workspacePath: "notes.txt" },
+      });
+      expect(textOf(uploaded)).toContain("Done");
+      const afterUpload = await client.callTool({
+        name: "read_page",
+        arguments: {},
+      });
+      expect(textOf(afterUpload)).toContain("uploaded: notes.txt");
+
+      const evaluated = await client.callTool({
+        name: "evaluate_js",
+        arguments: { code: "document.querySelectorAll('a').length" },
+      });
+      expect(textOf(evaluated)).toBe("1");
+
+      const opened = await client.callTool({
+        name: "new_tab",
+        arguments: { url: `${formPage.url}page2` },
+      });
+      expect(textOf(opened)).toContain("Done");
+
+      const tabs = await client.callTool({ name: "list_tabs", arguments: {} });
+      const tabsText = textOf(tabs);
+      expect(tabsText).toContain("0.");
+      expect(tabsText).toContain("1.");
+      expect(tabsText).toContain("(active)");
+
+      const switched = await client.callTool({
+        name: "switch_tab",
+        arguments: { index: 0 },
+      });
+      expect(textOf(switched)).toContain("Done");
+      const backOnZero = await client.callTool({
+        name: "read_page",
+        arguments: {},
+      });
+      expect(textOf(backOnZero)).toContain("bottom marker reached");
+
+      const closed = await client.callTool({
+        name: "close_tab",
+        arguments: { index: 1 },
+      });
+      expect(textOf(closed)).toContain("Done");
+      const tabsAfterClose = await client.callTool({
+        name: "list_tabs",
+        arguments: {},
+      });
+      expect(textOf(tabsAfterClose)).not.toContain("1.");
+
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: `${formPage.url}page2` },
+      });
+      await client.callTool({ name: "go_back", arguments: {} });
+      const forward = await client.callTool({ name: "go_forward", arguments: {} });
+      expect(textOf(forward)).toContain("second page");
     } finally {
       await client.close();
       await server.close();

@@ -8,40 +8,35 @@
 /**
  * The self-authored MCP server behind the browser automation primitive
  * (plan 0005 Phase 5) — `navigate`, `read_page`, `click`, `type_text`,
- * `screenshot`, `scroll`, `press_key`, `wait_for`, `go_back`,
- * `select_option`, `clear_browser_session`. Same closed-over-identity
- * discipline as every other self-authored server here (`tools/memory/
- * server.ts`'s header note on why that isn't optional), with one real
- * architectural difference from the rest: this is the one primitive that
- * manages a real, stateful external process (a Chromium instance), not
- * just a database/filesystem read or write.
+ * `screenshot`, `scroll`, `press_key`, `wait_for`, `go_back`, `go_forward`,
+ * `select_option`, `hover`, `list_tabs`, `new_tab`, `switch_tab`,
+ * `close_tab`, `upload_file`, `evaluate_js`, `clear_browser_session`. Same
+ * closed-over-identity discipline as every other self-authored server here
+ * (`tools/memory/server.ts`'s header note on why that isn't optional), with
+ * one real architectural difference from the rest: this is the one
+ * primitive that manages a real, stateful external process (a Chromium
+ * instance), not just a database/filesystem read or write.
  *
- * **Tool set widened 2026-08-14 against a real competitive comparison**
- * (OpenClaw, Nous Research's Hermes Agent, `vercel-labs/agent-browser`,
- * Microsoft's `@playwright/mcp` — all real, all verified directly against
- * their own docs/source, not recalled). The original 5-tool set covered
- * navigate/read/click/type/clear-session but was missing several actions
- * present in every one of those four: a screenshot, scrolling, a raw key
- * press (Enter after typing into a search box is a very ordinary browsing
- * action none of the original 5 tools could do), waiting for dynamic
- * content, back-navigation, and selecting a `<select>` dropdown option —
- * none of which `click`/`type_text` alone can express. Added those six;
- * deliberately still **not** matching everything every competitor has —
- * see this file's own reasoning below on what was left out and why.
- *
- * **Deliberately still excluded, and why, so this isn't read as an
- * oversight:** arbitrary JS evaluation (real in OpenClaw/agent-browser/
- * playwright-mcp) is a materially different, higher-risk capability than
- * anything else here — it is not "one more browsing action," it is a way
- * to bypass every other tool's own boundary, and adding it would need its
- * own deliberate risk discussion, not a drive-by parity fix. Multi-tab
- * management (real in OpenClaw/agent-browser/playwright-mcp) is real
- * complexity with low value for what Anya is actually asked to do on
- * someone's behalf; file upload (playwright-mcp only) and download
- * handling (OpenClaw only) are genuinely niche across the comparison set,
- * not a majority feature being skipped. If any of these turn out to be
- * needed in practice, they're additive later — nothing about the tool set
- * below forecloses it.
+ * **Tool set built out in two passes, both against a real competitive
+ * comparison** (OpenClaw, Nous Research's Hermes Agent, `vercel-labs/
+ * agent-browser`, Microsoft's `@playwright/mcp` — all real, all verified
+ * directly against their own docs/source, not recalled). First pass added
+ * screenshot/scroll/press_key/wait_for/go_back/select_option — actions
+ * present in every one of those four that the original navigate/read/
+ * click/type/clear-session set couldn't express. **Second pass, per your
+ * explicit "leave nothing" direction, closes the rest**: `go_forward`,
+ * `hover`, tab management (`list_tabs`/`new_tab`/`switch_tab`/`close_tab`),
+ * `upload_file`, and `evaluate_js` — every capability any of the four
+ * compared systems has that Anya didn't. `evaluate_js` is the one tool
+ * classified `"write"` **unconditionally**, even in a private scope where
+ * every other read-tier tool is ungated — arbitrary JS is a materially
+ * different capability from "one more browsing action" (it can bypass
+ * every other tool's own boundary), so it gets the strictest gate this
+ * codebase has, always, not the scope-dependent one everything else here
+ * uses. `upload_file` reads its file from the caller's own ambient
+ * filesystem workspace (`workspace/store.ts`'s `WorkspaceStore.get`),
+ * never a bare host path — the same "no tool reaches outside its own
+ * scope" rule as every other primitive here.
  *
  * **No cross-scope selector, unlike `tools/workspace/server.ts`.** A turn
  * only ever reaches its own *ambient* profile (`workspace/scope.ts`'s
@@ -103,7 +98,15 @@ export const BROWSER_TOOL_NAMES = [
   "press_key",
   "wait_for",
   "go_back",
+  "go_forward",
   "select_option",
+  "hover",
+  "list_tabs",
+  "new_tab",
+  "switch_tab",
+  "close_tab",
+  "upload_file",
+  "evaluate_js",
   "clear_browser_session",
 ] as const;
 
@@ -168,6 +171,13 @@ export async function startBrowserToolServer(
   );
 
   let context: BrowserContext | null = null;
+  /** Which of `context.pages()` subsequent tool calls act on. Explicit
+   * rather than "always the first page," now that `new_tab`/`switch_tab`/
+   * `close_tab` make more than one page a real, addressable state instead
+   * of an edge case — a bare index into the live array rather than a page
+   * handle, since Playwright's own `pages()` order is stable across calls
+   * within one context. */
+  let activeTabIndex = 0;
 
   async function ensureContext(): Promise<
     { readonly ok: true; readonly context: BrowserContext } | { readonly ok: false; readonly message: string }
@@ -187,8 +197,14 @@ export async function startBrowserToolServer(
     }
   }
 
+  /** The active tab, falling back to the first page (or a fresh one) if
+   * `activeTabIndex` is out of range — e.g. the active tab was just closed. */
   async function currentPage(ctx: BrowserContext): Promise<Page> {
-    const [first] = ctx.pages();
+    const pages = ctx.pages();
+    const active = pages[activeTabIndex];
+    if (active) return active;
+    activeTabIndex = 0;
+    const [first] = pages;
     return first ?? (await ctx.newPage());
   }
 
@@ -567,6 +583,284 @@ export async function startBrowserToolServer(
   );
 
   mcp.registerTool(
+    "go_forward" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Goes forward again after a go_back, like a browser's forward button. No-op if there's " +
+        "nowhere to go forward to. Returns the resulting page's title and visible text.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      await page.goForward({ timeout: 15_000 }).catch(() => null);
+      const title = await page.title();
+      const text = await readVisibleText(page);
+      return {
+        content: [{ type: "text", text: `${title}\n\n${truncated(text)}` }],
+      };
+    },
+  );
+
+  mcp.registerTool(
+    "hover" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Hovers the mouse over an element on the currently open page, without clicking — use this " +
+        "for hover-triggered menus or tooltips. Call read_page first to see what's on the page.",
+      inputSchema: {
+        selector: z.string().min(1).describe("A CSS selector or a Playwright text selector."),
+      },
+    },
+    async ({ selector }) => {
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      try {
+        await page.hover(selector, { timeout: 10_000 });
+      } catch {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Couldn't find "${selector}" on the current page to hover over.`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: "Done — hovering over it." }] };
+    },
+  );
+
+  mcp.registerTool(
+    "list_tabs" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Lists every tab currently open in this conversation's browser, with each one's title, " +
+        "URL, and whether it's the active tab that other tools act on.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!context) {
+        return { content: [{ type: "text", text: "No browser is open yet." }] };
+      }
+      const pages = context.pages();
+      if (pages.length === 0) {
+        return { content: [{ type: "text", text: "No tabs are open." }] };
+      }
+      const lines = await Promise.all(
+        pages.map(async (p, i) => {
+          const title = await p.title().catch(() => "(untitled)");
+          const marker = i === activeTabIndex ? " (active)" : "";
+          return `${i}. ${title} — ${p.url()}${marker}`;
+        }),
+      );
+      return { content: [{ type: "text", text: lines.join("\n") }] };
+    },
+  );
+
+  mcp.registerTool(
+    "new_tab" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Opens a new tab in this conversation's browser, optionally navigating it to a URL right " +
+        "away, and makes it the active tab other tools act on.",
+      inputSchema: {
+        url: z.string().optional().describe("A URL to open in the new tab, if any."),
+      },
+    },
+    async ({ url }) => {
+      const quotaRefusal = await refuseIfOverQuota();
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      const opened = await ensureContext();
+      if (!opened.ok) return { content: [{ type: "text", text: opened.message }] };
+
+      const page = await opened.context.newPage();
+      activeTabIndex = opened.context.pages().length - 1;
+      if (url) {
+        try {
+          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+        } catch {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Opened a new tab, but couldn't load "${url}" in it.`,
+              },
+            ],
+          };
+        }
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Done — opened tab ${activeTabIndex}${url ? ` at ${url}` : ""}, now active.`,
+          },
+        ],
+      };
+    },
+  );
+
+  mcp.registerTool(
+    "switch_tab" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Makes a specific already-open tab the active one other tools act on. Use list_tabs first " +
+        "to see the index of each open tab.",
+      inputSchema: {
+        index: z.number().int().min(0).describe("The tab's index, from list_tabs."),
+      },
+    },
+    async ({ index }) => {
+      if (!context || !context.pages()[index]) {
+        return {
+          content: [
+            { type: "text", text: "There's no open tab at that index — check list_tabs." },
+          ],
+        };
+      }
+      activeTabIndex = index;
+      return { content: [{ type: "text", text: `Done — switched to tab ${index}.` }] };
+    },
+  );
+
+  mcp.registerTool(
+    "close_tab" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Closes a specific open tab. Use list_tabs first to see the index of each open tab. If " +
+        "the active tab is closed, another open tab (or a fresh blank one) becomes active.",
+      inputSchema: {
+        index: z.number().int().min(0).describe("The tab's index, from list_tabs."),
+      },
+    },
+    async ({ index }) => {
+      if (!context || !context.pages()[index]) {
+        return {
+          content: [
+            { type: "text", text: "There's no open tab at that index — check list_tabs." },
+          ],
+        };
+      }
+      await context.pages()[index]?.close();
+      if (activeTabIndex >= context.pages().length) activeTabIndex = 0;
+      return { content: [{ type: "text", text: `Done — closed tab ${index}.` }] };
+    },
+  );
+
+  mcp.registerTool(
+    "upload_file" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Uploads a file from this conversation's own workspace (see the workspace tools' " +
+        "write_file/list_files) into a file-input field on the currently open page. workspacePath " +
+        "is a path within this conversation's own workspace, not a path on any real computer.",
+      inputSchema: {
+        selector: z.string().min(1).describe("A CSS selector for the file-input element."),
+        workspacePath: z
+          .string()
+          .min(1)
+          .describe("The file's path within this conversation's own workspace."),
+      },
+    },
+    async ({ selector, workspacePath }) => {
+      const quotaRefusal = await refuseIfOverQuota();
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      let data: Buffer | null;
+      try {
+        data = await store.get(workspacePath);
+      } catch {
+        return {
+          content: [
+            { type: "text", text: "That path isn't valid for this workspace, so nothing was uploaded." },
+          ],
+        };
+      }
+      if (data === null) {
+        return {
+          content: [
+            { type: "text", text: "There's no file at that path in this workspace." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      const fileName = workspacePath.split("/").pop() ?? "file";
+      try {
+        await page.setInputFiles(selector, {
+          name: fileName,
+          mimeType: "application/octet-stream",
+          buffer: data,
+        });
+      } catch {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Couldn't find "${selector}" on the current page to upload into.`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: `Done — uploaded ${fileName}.` }] };
+    },
+  );
+
+  mcp.registerTool(
+    "evaluate_js" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Runs a JavaScript expression in the currently open page and returns its result. Only use " +
+        "this when nothing else here can do what's needed — it can do anything the other tools " +
+        "can and more, so it always needs confirmation first, in every scope. Example: " +
+        '"document.querySelectorAll(\'a\').length".',
+      inputSchema: {
+        code: z.string().min(1).describe("A JavaScript expression to evaluate on the page."),
+      },
+    },
+    async ({ code }) => {
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      let result: unknown;
+      try {
+        result = await page.evaluate(code);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          content: [{ type: "text", text: `That failed to run: ${truncated(message)}` }],
+        };
+      }
+      const rendered =
+        typeof result === "string" ? result : JSON.stringify(result) ?? String(result);
+      return { content: [{ type: "text", text: truncated(rendered) }] };
+    },
+  );
+
+  mcp.registerTool(
     "clear_browser_session" satisfies (typeof BROWSER_TOOL_NAMES)[number],
     {
       description:
@@ -583,6 +877,7 @@ export async function startBrowserToolServer(
           // matters; a close failure here shouldn't block the wipe.
         });
         context = null;
+        activeTabIndex = 0;
       }
       await fs.rm(profileDir, { recursive: true, force: true });
       return {

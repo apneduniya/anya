@@ -14,6 +14,10 @@ describe("classifyBrowserTool", () => {
     expect(classifyBrowserTool("scroll", scope)).toBe("read");
     expect(classifyBrowserTool("wait_for", scope)).toBe("read");
     expect(classifyBrowserTool("go_back", scope)).toBe("read");
+    expect(classifyBrowserTool("go_forward", scope)).toBe("read");
+    expect(classifyBrowserTool("hover", scope)).toBe("read");
+    expect(classifyBrowserTool("list_tabs", scope)).toBe("read");
+    expect(classifyBrowserTool("switch_tab", scope)).toBe("read");
   });
 
   it("private scope: state-changing tools are write", () => {
@@ -22,7 +26,15 @@ describe("classifyBrowserTool", () => {
     expect(classifyBrowserTool("type_text", scope)).toBe("write");
     expect(classifyBrowserTool("press_key", scope)).toBe("write");
     expect(classifyBrowserTool("select_option", scope)).toBe("write");
+    expect(classifyBrowserTool("upload_file", scope)).toBe("write");
+    expect(classifyBrowserTool("new_tab", scope)).toBe("write");
+    expect(classifyBrowserTool("close_tab", scope)).toBe("write");
     expect(classifyBrowserTool("clear_browser_session", scope)).toBe("write");
+  });
+
+  it("evaluate_js is unconditionally write, even in a private scope", () => {
+    const scope = { kind: "private" as const, ownerJid: owner };
+    expect(classifyBrowserTool("evaluate_js", scope)).toBe("write");
   });
 
   it("group scope: every tool is write, including bare reads", () => {
@@ -30,6 +42,8 @@ describe("classifyBrowserTool", () => {
     expect(classifyBrowserTool("navigate", scope)).toBe("write");
     expect(classifyBrowserTool("read_page", scope)).toBe("write");
     expect(classifyBrowserTool("click", scope)).toBe("write");
+    expect(classifyBrowserTool("list_tabs", scope)).toBe("write");
+    expect(classifyBrowserTool("evaluate_js", scope)).toBe("write");
   });
 
   it("an unreachable scope kind (organisers/internal) fails safe to write", () => {
