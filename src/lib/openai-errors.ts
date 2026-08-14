@@ -19,20 +19,38 @@
  * plain rate limit would mark an unpayable account "retryable" and burn a
  * request per retry against a failure that cannot self-resolve — the exact
  * mistake `errors.ts`'s own `billing` variant exists to prevent.
+ *
+ * The error body itself is zod-validated (`openAiErrorBodySchema`), not cast
+ * — a raw `as` assertion here was flagged in code review, 2026-08-15: this
+ * codebase's own rule (AGENTS.md, code style — "never trust a third-party
+ * API response shape... parse it") already governed the *success*-path body
+ * in the neighbouring `openai-classifier.ts`, but was missed on this file's
+ * error path. A response body that doesn't match OpenAI's own documented
+ * `{error:{type,code,message}}` shape (a proxy or WAF's own error page,
+ * say) now falls back to `undefined` through the same validated path real
+ * data takes, rather than an unchecked cast silently trusting whatever
+ * fields happen to be present — the concrete risk being a malformed 429
+ * body misclassified as a plain rate limit instead of `billing`, or a
+ * non-string `message` field leaking through as if it were one.
  */
+import { z } from "zod";
 import {
   VendorError,
   type ErrorContext,
   type VendorFailure,
 } from "./errors.js";
 
-interface OpenAiErrorBody {
-  readonly error?: {
-    readonly type?: string;
-    readonly code?: string;
-    readonly message?: string;
-  };
-}
+const openAiErrorBodySchema = z.object({
+  error: z
+    .object({
+      type: z.string().optional(),
+      code: z.string().optional(),
+      message: z.string().optional(),
+    })
+    .optional(),
+});
+
+type OpenAiErrorBody = z.infer<typeof openAiErrorBodySchema>;
 
 function classify(
   status: number,
@@ -64,10 +82,8 @@ export function toOpenAiVendorErrorFromResponse(
   body: unknown,
   context: ErrorContext,
 ): VendorError {
-  const parsedBody =
-    typeof body === "object" && body !== null
-      ? (body as OpenAiErrorBody)
-      : undefined;
+  const parsedResult = openAiErrorBodySchema.safeParse(body);
+  const parsedBody = parsedResult.success ? parsedResult.data : undefined;
   const { failure, retryable } = classify(status, parsedBody);
   const message = parsedBody?.error?.message ?? `HTTP ${status}`;
   return new VendorError({

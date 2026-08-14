@@ -174,6 +174,15 @@ export async function callOpenAiClassifier<T>(
  * test.ts`'s architectural guard holds every OpenAI port to exactly one
  * file that may reach the vendor's endpoint, and this is that one file for
  * the classifier port.
+ *
+ * Bounded by the same `TIMEOUT_MS` as `callOpenAiClassifier` — this matters
+ * more here than there: `src/index.ts`'s `main()` awaits
+ * `checkClassifierReadiness` (which calls this) before opening the database
+ * connection or starting the transport, so a hang here with no timeout would
+ * have blocked Anya's entire boot indefinitely on a connection that accepts
+ * the request but never responds, not just degraded the classifiers this
+ * check is meant to fail open on (caught in code review, 2026-08-15 — an
+ * earlier version of this function omitted the `signal`).
  */
 export async function probeOpenAiClassifier(
   config: { readonly apiKey: string; readonly model: string },
@@ -192,6 +201,7 @@ export async function probeOpenAiClassifier(
         max_completion_tokens: 1,
         messages: [{ role: "user", content: "ok" }],
       }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (cause) {
     throw toOpenAiVendorErrorFromNetworkFailure(cause, context);
