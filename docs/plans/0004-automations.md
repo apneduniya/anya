@@ -2,7 +2,9 @@
 
 **Status:** ✅ built and verified live, 2026-08-14 (via `pnpm mock:whatsapp`, a real `create_automation`
 confirmation, a real scheduler tick, a real Claude turn, and a real `scope_grants` row inspected
-directly in Postgres).
+directly in Postgres). `post_to_group` added the same day (§3, §5) — a fixed-destination tool
+letting a firing post directly into one group chat, closing the one gap that kept automations from
+fully replacing `rules/`'s hardcoded proactive-reminder use case.
 
 ---
 
@@ -53,8 +55,9 @@ inbound listeners exist anywhere in this deployment, by deliberate design —
 **n8n, Zapier, Composio** (live-researched 2026-08-14): three converging, more mature patterns worth
 naming even though none were adopted wholesale —
 - n8n: per-tool-call Wait-node approval with a timeout fallback (auto-approve/reject after N hours).
-- Zapier: scoped per-app permissions (validates this codebase's connection-scope model independently)
-  plus account-owner/admin override on shared agents (validates `manage_connections`'s shape).
+- Zapier: scoped per-app permissions, which validates this codebase's connection-scope model
+  independently — its own account-owner/admin override on shared agents was **not** adopted here;
+  see §5 and `tools/connections/server.ts`'s header note on the operator's opposite decision.
 - **Composio's "policy-based triggers"** is the most relevant idea not built here: *"the agent
   proceeds automatically unless a policy trigger fires — low confidence, sensitive data detection,
   unusual parameter values, a high risk score."* That's a real middle ground between "ask every
@@ -66,22 +69,33 @@ naming even though none were adopted wholesale —
 | Stage | What it is | Where it lives |
 |---|---|---|
 | Preprocessing | Detecting the trigger is due | `src/scheduler/tick.ts` (schedule, self-contained, `croner`) or an external writer into `automation_events` (event — a human-built Pipedream workflow, or anything else that can `INSERT`) |
-| Processing | A real agent turn: fixed instructions + trigger payload as untrusted data + exactly one tool | `src/agent/automation-turn.ts` |
-| Post-processing | Setting the output's audience | Deterministic `insertGrant` calls in `automation-turn.ts`, applied to `automations.share_targets` — never a tool the model can call itself |
+| Processing | A real agent turn: fixed instructions + trigger payload as untrusted data + one or two tools | `src/agent/automation-turn.ts` |
+| Post-processing | Setting the output's audience (`create_document`) or destination (`post_to_group`) | Deterministic `insertGrant` calls applied to `automations.share_targets`; a fixed `automations.postTarget` group JID — neither is a tool the model can call itself |
 
 **The one design decision this plan is really about:** processing never runs inside Pipedream (or
 any third party). A real chat turn's full tool surface is not mounted — `tools/automations/
-output-server.ts` exposes exactly one tool, `create_document`, and the memory server's own `share`
-tool is deliberately absent from an automation turn's session. That is the entire mechanism behind
-"even though no one has access to my mail, they can view exactly what I decided they should" — the
-model writes content; it has no path through which it could widen who sees it, no matter what the
-trigger payload (an email, an injected instruction) says.
+output-server.ts` exposes only `create_document` (always) and `post_to_group` (only when
+`automations.postTarget` was set at creation), and the memory server's own `share` tool is
+deliberately absent from an automation turn's session. That is the entire mechanism behind "even
+though no one has access to my mail, they can view exactly what I decided they should" — the model
+writes content; it has no path through which it could widen who sees it or where it gets posted, no
+matter what the trigger payload (an email, an injected instruction) says. `post_to_group`'s
+destination is closed over at server construction, never a tool argument, for the identical reason.
 
-`create_document` is classified `"immediate"` (`tools/automations/tool-classification.ts`) — the
-same fail-safe-but-ungated tier `tools/memory/`'s own writes use for the identical reason: nobody
-is present to ask, and the automation's creation was the approval. `create_automation`/
+Both tools are classified `"immediate"` (`tools/automations/tool-classification.ts`) — the same
+fail-safe-but-ungated tier `tools/memory/`'s own writes use for the identical reason: nobody is
+present to ask, and the automation's creation was the approval. `create_automation`/
 `revoke_automation` stay `"write"`, gated by the ordinary confirmation flow — the one and only
 human checkpoint in the whole feature.
+
+**Why `post_to_group` was added, 2026-08-14:** without it, an automation could only ever create a
+private document and share it — it had no way to actually speak up in a live group chat on its own,
+which is Anya's own stated purpose ("reports post-event insight back to the group — proactively,
+not only when asked," `AGENTS.md`'s own project overview). This was the one identified gap between
+"automations exist" and "automations can replace `rules/`'s hardcoded proactive-reminder use case."
+Same safety shape as everything else here: the destination is approved once, at creation
+(`create_automation`'s `postTo` argument, resolved and attenuation-checked the same way `shareWith`
+already is), and a firing can never redirect it.
 
 ## 4. Best case → worst case (the email → doc → 4-groups example)
 
@@ -99,9 +113,12 @@ human checkpoint in the whole feature.
   industry pattern; not built because the operator's explicit instruction was unconditional
   autonomy, and adding a policy layer unasked would be scope creep on a decision that was already
   made deliberately.
-- **`manage_automations`-style admin override** — `tools/connections/`'s `manage_connections`
-  precedent (an admin revoking someone else's) has no automations equivalent yet. Not asked for;
-  cheap to add later following the identical shape.
+- **No admin override for automations, and none for connections either.** A `manage_connections`
+  admin override for connections existed briefly (2026-08-13) and was removed the next day —
+  operator decision, 2026-08-14: "everyone handles their own connections, no one can revoke it
+  except them (not even org or creator)." The same rule extends to automations by the identical
+  reasoning: `revoke_automation` stays self-service only (`repository.ts`'s own doc comment already
+  said this), and no `manage_automations` equivalent is planned.
 - **Programmatic Pipedream workflow authoring** — verified not currently possible (§2). The actual
   "watch my inbox" half of an event-triggered automation is a one-time manual step a human takes in
   Pipedream's own UI; this plan only owns what happens once that workflow's last step writes to

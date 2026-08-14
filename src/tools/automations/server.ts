@@ -199,9 +199,19 @@ export async function startAutomationsToolServer(
           .describe(
             "Who any document this automation creates should be shared with. Applied automatically after every firing — never decided in the moment. Empty means private to the owner only.",
           ),
+        postTo: z
+          .object({
+            label: z
+              .string()
+              .describe("The group's name, exactly as known in this chapter."),
+          })
+          .optional()
+          .describe(
+            "If set, lets this automation post its output directly into this group chat on every firing, in addition to (or instead of) creating a private document. The destination is fixed here and can never change per firing. Requires you to currently be a member of that group.",
+          ),
       },
     },
-    async ({ label, trigger, instructions, shareWith }) => {
+    async ({ label, trigger, instructions, shareWith, postTo }) => {
       if (trigger.kind === "schedule") {
         try {
           new Cron(trigger.cron);
@@ -227,6 +237,39 @@ export async function startAutomationsToolServer(
         return { content: [{ type: "text", text: resolved.message }] };
       }
 
+      let postTarget: { groupJid: Jid } | null = null;
+      if (postTo) {
+        const resolvedGroup = await resolveGroupTargetByLabel(
+          db,
+          organizationId,
+          postTo.label,
+        );
+        if (!resolvedGroup.ok) {
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  resolvedGroup.reason === "ambiguous"
+                    ? `More than one group matches "${postTo.label}" — I won't guess which one you meant.`
+                    : `I couldn't find a group called "${postTo.label}", so nothing was created.`,
+              },
+            ],
+          };
+        }
+        if (!groupJids.has(resolvedGroup.group.jid)) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `You're not currently a member of "${postTo.label}", so you can't set up posting into it — nothing was created.`,
+              },
+            ],
+          };
+        }
+        postTarget = { groupJid: resolvedGroup.group.jid };
+      }
+
       const triggerConfig: AutomationTriggerConfig =
         trigger.kind === "schedule"
           ? { cron: trigger.cron }
@@ -241,13 +284,17 @@ export async function startAutomationsToolServer(
         instructions,
         shareTargets: resolved.subjects,
         createdBy: callerJid,
+        postTarget,
       });
 
       return {
         content: [
           {
             type: "text",
-            text: `Done — "${label}" is active, ${describeTrigger(triggerConfig)}.`,
+            text:
+              `Done — "${label}" is active, ${describeTrigger(triggerConfig)}` +
+              (postTarget ? `, posting directly into "${postTo?.label}"` : "") +
+              `.`,
           },
         ],
       };
@@ -295,7 +342,15 @@ export async function startAutomationsToolServer(
           );
           const shareSummary =
             shareDescriptions.length === 0 ? "private, not shared" : shareDescriptions.join(", ");
-          return `- "${a.label}" (id ${a.id}) — ${describeTrigger(a.triggerConfig)} — shared with: ${shareSummary}`;
+          let postSummary = "";
+          if (a.postTarget) {
+            const [group] = await db
+              .select({ label: chapterGroups.label })
+              .from(chapterGroups)
+              .where(eq(chapterGroups.jid, a.postTarget.groupJid));
+            postSummary = ` — also posts directly into: ${group?.label ?? a.postTarget.groupJid}`;
+          }
+          return `- "${a.label}" (id ${a.id}) — ${describeTrigger(a.triggerConfig)} — shared with: ${shareSummary}${postSummary}`;
         }),
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };

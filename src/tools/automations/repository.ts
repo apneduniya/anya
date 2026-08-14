@@ -36,6 +36,10 @@ export interface Automation {
   readonly shareTargets: readonly GrantSubject[];
   readonly createdBy: Jid;
   readonly createdAt: Date;
+  /** Fixed at creation, same as `shareTargets` — see `db/schema.ts`'s own
+   * doc comment on `automations.postTarget`. `null` means this automation
+   * never posts directly into a group; only `create_document` is mounted. */
+  readonly postTarget: { readonly groupJid: Jid } | null;
   readonly revokedAt: Date | null;
   readonly lastRunAt: Date | null;
 }
@@ -59,6 +63,9 @@ function toAutomation(row: typeof automations.$inferSelect): Automation {
     ),
     createdBy: row.createdBy as Jid,
     createdAt: row.createdAt,
+    postTarget: row.postTarget
+      ? { groupJid: row.postTarget.groupJid as Jid }
+      : null,
     revokedAt: row.revokedAt,
     lastRunAt: row.lastRunAt,
   };
@@ -85,6 +92,9 @@ export async function createAutomation(
     readonly instructions: string;
     readonly shareTargets: readonly GrantSubject[];
     readonly createdBy: Jid;
+    /** `null` (the default) means this automation never posts directly
+     * into a group — see `Automation.postTarget`'s own doc comment. */
+    readonly postTarget?: { readonly groupJid: Jid } | null;
   },
 ): Promise<Automation> {
   const [row] = await db
@@ -98,6 +108,7 @@ export async function createAutomation(
       instructions: args.instructions,
       shareTargets: shareTargetColumns(args.shareTargets),
       createdBy: args.createdBy,
+      postTarget: args.postTarget ?? null,
     })
     .returning();
   if (!row) throw new Error("createAutomation: insert returned no row");
@@ -120,17 +131,6 @@ export async function loadActiveAutomations(
       ),
     );
   return rows.map(toAutomation);
-}
-
-export async function loadAutomationById(
-  db: Db,
-  automationId: string,
-): Promise<Automation | null> {
-  const [row] = await db
-    .select()
-    .from(automations)
-    .where(eq(automations.id, automationId));
-  return row ? toAutomation(row) : null;
 }
 
 /** Self-service only, mirroring `pipedreamConnections.revokeConnection`. */

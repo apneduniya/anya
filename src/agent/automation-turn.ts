@@ -122,6 +122,8 @@ export async function runAutomationTurn(
     sourceMessageId,
     clock: deps.clock,
     createdMemoryIds,
+    postTarget: automation.postTarget,
+    whatsapp: deps.whatsapp,
   });
 
   const state = { text: "", isError: false, errorDetail: null as string | null };
@@ -138,18 +140,31 @@ export async function runAutomationTurn(
         automation.instructions,
       )}\n${END_OF_QUOTED_CONTEXT}`,
       `This firing's trigger: ${firing.triggerDescription}`,
+      ...(automation.postTarget
+        ? [
+            "You also have post_to_group — it posts directly into the one group chat this " +
+              "automation was approved to post into. Use it when the task calls for telling the " +
+              "group something directly, not only recording a private document.",
+          ]
+        : []),
     ].join("\n\n");
 
-    const qualifiedTool = qualifyMcpTool(
-      AUTOMATION_OUTPUT_MCP_SERVER_NAME,
-      "create_document",
-    );
+    // Two tools when this automation was approved to post directly into a
+    // group, one otherwise — server omission decided this already
+    // (`output-server.ts`), this just has to describe the same set to the
+    // session so `create_document`-only firings never even see the other
+    // tool listed as permitted.
+    const qualifiedTools = (
+      automation.postTarget
+        ? (["create_document", "post_to_group"] as const)
+        : (["create_document"] as const)
+    ).map((name) => qualifyMcpTool(AUTOMATION_OUTPUT_MCP_SERVER_NAME, name));
     const onPermission = buildPermissionHandler({
       db: deps.db,
       clock: deps.clock,
       senderJid: automation.ownerJid,
       chatId: automation.ownerJid,
-      permittedTools: new Set([qualifiedTool]),
+      permittedTools: new Set(qualifiedTools),
       log: deps.log,
       dryRun: false,
     });
@@ -159,7 +174,7 @@ export async function runAutomationTurn(
       {
         model: deps.mainModel,
         systemPrompt,
-        allowedTools: [qualifiedTool],
+        allowedTools: qualifiedTools,
         disallowedTools: [...DENIED_BUILTIN_TOOLS],
         mcpServers: {
           [AUTOMATION_OUTPUT_MCP_SERVER_NAME]: {

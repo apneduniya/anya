@@ -14,6 +14,7 @@ import { connect, type DbHandle } from "../../db/index.js";
 import { contacts, memories, messages } from "../../db/schema.js";
 import { ANYA_CONTACT_JID } from "../../transport/repository.js";
 import { toJid } from "../../transport/jid.js";
+import type { Jid } from "../../transport/types.js";
 import { startAutomationOutputServer } from "./output-server.js";
 
 const config = loadConfig();
@@ -61,6 +62,8 @@ describe("create_document", () => {
       sourceMessageId,
       clock: () => new Date(),
       createdMemoryIds,
+      postTarget: null,
+      whatsapp: null,
     });
     const client = new Client({ name: "automation-output-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
@@ -105,6 +108,8 @@ describe("create_document", () => {
       sourceMessageId,
       clock: () => new Date(),
       createdMemoryIds,
+      postTarget: null,
+      whatsapp: null,
     });
     const client = new Client({ name: "automation-output-test-2", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
@@ -115,6 +120,79 @@ describe("create_document", () => {
     await client.callTool({ name: "create_document", arguments: { content: "first" } });
     await client.callTool({ name: "create_document", arguments: { content: "second" } });
     expect(createdMemoryIds).toHaveLength(2);
+
+    await client.close();
+    await server.close();
+  });
+});
+
+describe("post_to_group", () => {
+  it("posts through whatsapp and records the outbound message, when a post target is set", async () => {
+    const createdMemoryIds: string[] = [];
+    const sent: { chatId: Jid; text: string }[] = [];
+    const groupJid = toJid("120363000000000501@g.us");
+    const server = await startAutomationOutputServer({
+      db: handle.db,
+      ownerJid: owner,
+      sourceMessageId,
+      clock: () => new Date(),
+      createdMemoryIds,
+      postTarget: { groupJid },
+      whatsapp: {
+        send: async (chatId, text) => {
+          sent.push({ chatId, text });
+          return { providerMessageId: "fake-provider-id" };
+        },
+      },
+    });
+    const client = new Client({ name: "post-to-group-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(server.url));
+    await client.connect(
+      transport as unknown as Parameters<typeof client.connect>[0],
+    );
+
+    const token = randomUUID().slice(0, 8);
+    await client.callTool({
+      name: "post_to_group",
+      arguments: { content: `announcement ${token}` },
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.chatId).toBe(groupJid);
+    expect(sent[0]?.text).toContain(token);
+
+    const [posted] = await handle.db
+      .select()
+      .from(messages)
+      .where(eq(messages.chatId, groupJid));
+    expect(posted?.body).toContain(token);
+    expect(posted?.isGroup).toBe(true);
+    expect(posted?.senderJid).toBe(ANYA_CONTACT_JID);
+
+    await handle.db.delete(messages).where(eq(messages.chatId, groupJid));
+    await client.close();
+    await server.close();
+  });
+
+  it("is not mounted at all when the automation has no post target", async () => {
+    const createdMemoryIds: string[] = [];
+    const server = await startAutomationOutputServer({
+      db: handle.db,
+      ownerJid: owner,
+      sourceMessageId,
+      clock: () => new Date(),
+      createdMemoryIds,
+      postTarget: null,
+      whatsapp: null,
+    });
+    const client = new Client({ name: "post-to-group-absent-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(server.url));
+    await client.connect(
+      transport as unknown as Parameters<typeof client.connect>[0],
+    );
+
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).not.toContain("post_to_group");
 
     await client.close();
     await server.close();

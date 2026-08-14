@@ -29,6 +29,7 @@ import type {
   SessionOptions,
 } from "@rocky-proxy/sdk";
 import type { SessionFactory } from "../agent/rocky/index.js";
+import type { WhatsAppTransport } from "../transport/types.js";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
 import {
@@ -107,7 +108,11 @@ function fakeAutomationSession(
   };
 }
 
-function tickDeps(sessionFactory: SessionFactory, clock: () => Date) {
+function tickDeps(
+  sessionFactory: SessionFactory,
+  clock: () => Date,
+  whatsapp: Pick<WhatsAppTransport, "send"> | null = null,
+) {
   return {
     db: handle.db,
     clock,
@@ -115,8 +120,66 @@ function tickDeps(sessionFactory: SessionFactory, clock: () => Date) {
     sessionFactory,
     mainModel: "test-model",
     provider: "claude-cli" as ProviderId,
-    whatsapp: null,
+    whatsapp,
     organizationId,
+  };
+}
+
+/** In place of a real LLM turn calling `create_document`: calls whatever MCP
+ * server the runner mounted with a single `post_to_group` call. */
+function fakePostToGroupSession(content: string): SessionFactory {
+  return {
+    async createSession(
+      id: ProviderId,
+      options: SessionOptions,
+    ): Promise<AgentSession> {
+      const serverEntry = Object.values(options.mcpServers ?? {})[0];
+      return {
+        id: "fake-post-to-group-session",
+        provider: id,
+        events: (async function* (): AsyncGenerator<RockyEvent> {
+          if (serverEntry && "url" in serverEntry) {
+            const client = new Client({ name: "fake-model", version: "1.0.0" });
+            const transport = new StreamableHTTPClientTransport(
+              new URL(serverEntry.url),
+            );
+            await client.connect(
+              transport as unknown as Parameters<typeof client.connect>[0],
+            );
+            await client.callTool({
+              name: "post_to_group",
+              arguments: { content },
+            });
+            await client.close();
+          }
+          yield { type: "result", subtype: "success", isError: false };
+        })(),
+        send() {},
+        async steer() {},
+        async interrupt() {},
+        async setModel() {},
+        async setPermissionMode() {},
+        async setEffort() {},
+        async usage() {
+          return undefined;
+        },
+        async account() {
+          return undefined;
+        },
+        async close() {},
+      };
+    },
+  };
+}
+
+function fakeWhatsapp() {
+  const sent: { chatId: string; text: string }[] = [];
+  return {
+    sent,
+    send: async (chatId: string, text: string) => {
+      sent.push({ chatId, text });
+      return { providerMessageId: `fake-${sent.length}` };
+    },
   };
 }
 
@@ -162,7 +225,9 @@ afterAll(async () => {
       .where(inArray(automationRuns.automationId, automationIds));
   }
   await handle.db.delete(memories).where(eq(memories.subjectJid, owner));
-  await handle.db.delete(messages).where(eq(messages.chatId, owner));
+  await handle.db
+    .delete(messages)
+    .where(inArray(messages.chatId, [owner, memberGroupJid, otherGroupJid]));
   await handle.db
     .delete(automationEvents)
     .where(eq(automationEvents.organizationId, organizationId));
@@ -282,6 +347,57 @@ describe("scheduled automations", () => {
     expect(grants).toHaveLength(1);
     expect(grants[0]?.subjectGroupJid).toBe(memberGroupJid);
     expect(grants.some((g) => g.subjectGroupJid === otherGroupJid)).toBe(false);
+
+    await handle.db
+      .update(automations)
+      .set({ revokedAt: now })
+      .where(eq(automations.id, automation.id));
+  });
+
+  it("posts directly into the automation's fixed group via post_to_group, and records the message", async () => {
+    const now = new Date(Date.now() + 2 * 60_000);
+    const whatsapp = fakeWhatsapp();
+    const automation = await createAutomation(handle.db, {
+      organizationId,
+      ownerJid: owner,
+      label: "Post to group test",
+      triggerKind: "schedule",
+      triggerConfig: { cron: "* * * * *" },
+      instructions: "Post a note to the group.",
+      shareTargets: [],
+      postTarget: { groupJid: memberGroupJid },
+      createdBy: owner,
+    });
+
+    const token = randomUUID().slice(0, 8);
+    await runSchedulerTick(
+      tickDeps(fakePostToGroupSession(`hello ${token}`), () => now, whatsapp),
+    );
+
+    expect(whatsapp.sent).toHaveLength(1);
+    expect(whatsapp.sent[0]?.chatId).toBe(memberGroupJid);
+    expect(whatsapp.sent[0]?.text).toContain(token);
+
+    const [posted] = await handle.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.chatId, memberGroupJid),
+          eq(messages.body, `hello ${token}`),
+        ),
+      );
+    expect(posted).toBeDefined();
+    expect(posted?.isGroup).toBe(true);
+
+    // No memory/scope-grant side effects from this firing — post_to_group
+    // is independent of create_document's share-target machinery.
+    const runs = await handle.db
+      .select()
+      .from(automationRuns)
+      .where(eq(automationRuns.automationId, automation.id));
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.outcome).toBe("success");
 
     await handle.db
       .update(automations)

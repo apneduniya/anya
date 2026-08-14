@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { and, eq, inArray } from "drizzle-orm";
+import { textOf } from "../../test-support/mcp-client.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
@@ -49,21 +50,6 @@ async function startServerAs(
     transport as unknown as Parameters<typeof client.connect>[0],
   );
   return { server, client };
-}
-
-function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
-  const content = result.content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) =>
-      typeof part === "object" &&
-      part !== null &&
-      "text" in part &&
-      typeof part.text === "string"
-        ? part.text
-        : "",
-    )
-    .join("\n");
 }
 
 beforeAll(async () => {
@@ -199,6 +185,58 @@ describe("create_automation", () => {
         and(
           eq(automations.organizationId, organizationId),
           eq(automations.label, "Sneaky share"),
+        ),
+      );
+    expect(rows).toHaveLength(0);
+  });
+
+  it("creates an automation with postTo — posting directly into a group", async () => {
+    const { client } = await startServerAs(alice, new Set([designGroupJid]));
+    const result = await client.callTool({
+      name: "create_automation",
+      arguments: {
+        label: "Group announcer",
+        trigger: { kind: "schedule", cron: "0 9 * * 1" },
+        instructions: "Post the weekly reminder to the group.",
+        shareWith: [],
+        postTo: { label: "Design" },
+      },
+    });
+    expect(textOf(result).toLowerCase()).toContain("done");
+
+    const [row] = await handle.db
+      .select()
+      .from(automations)
+      .where(
+        and(
+          eq(automations.organizationId, organizationId),
+          eq(automations.label, "Group announcer"),
+        ),
+      );
+    expect(row?.postTarget).toEqual({ groupJid: designGroupJid });
+  });
+
+  it("refuses postTo into a group the creator is not a member of, creating nothing", async () => {
+    const { client } = await startServerAs(bob, new Set());
+    const result = await client.callTool({
+      name: "create_automation",
+      arguments: {
+        label: "Sneaky post",
+        trigger: { kind: "schedule", cron: "0 9 * * 1" },
+        instructions: "Do something.",
+        shareWith: [],
+        postTo: { label: "Design" },
+      },
+    });
+    expect(textOf(result).toLowerCase()).toContain("not currently a member");
+
+    const rows = await handle.db
+      .select()
+      .from(automations)
+      .where(
+        and(
+          eq(automations.organizationId, organizationId),
+          eq(automations.label, "Sneaky post"),
         ),
       );
     expect(rows).toHaveLength(0);
