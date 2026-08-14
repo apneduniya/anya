@@ -1262,6 +1262,7 @@ export async function runTurn(
         messageText: effectiveText,
         observedAt: input.sentAt,
         turn: turnScope,
+        organizationId: deps.organizationId,
       },
     ).catch((err: unknown) => {
       deps.log.error(

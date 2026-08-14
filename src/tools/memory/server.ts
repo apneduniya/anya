@@ -117,6 +117,36 @@ function describeShareFailure(failure: ShareFailure): string {
   }
 }
 
+/**
+ * The `share` tool's target shape — a discriminated union rather than three
+ * optional fields, so "share with the design group" cannot arrive as a
+ * person named "design group" simply because two fields were both filled
+ * in. Named so plan 0006 D10's `targets` array can reuse it directly rather
+ * than duplicating the union inline.
+ */
+const shareTargetSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("group"),
+    label: z.string().describe("The group's name, as it is known in this chapter."),
+  }),
+  z.object({
+    kind: z.literal("person"),
+    name: z.string().describe("The person's name, as it appears in the directory."),
+  }),
+  z.object({
+    kind: z.literal("role"),
+    roleSlug: z.string().describe("The role's name, e.g. core."),
+  }),
+]);
+
+/**
+ * At most this many targets in one `share` call — plan 0006 D10. Nothing in
+ * the plan requires a specific number; this matches this codebase's own
+ * existing convention of bounding a model-facing array rather than trusting
+ * it unbounded (`extract.ts`'s `MAX_CANDIDATES_PER_MESSAGE`).
+ */
+const MAX_SHARE_TARGETS = 10;
+
 function describeSubject(subject: GrantSubject): string {
   switch (subject.kind) {
     case "person":
@@ -144,6 +174,7 @@ function describeSubject(subject: GrantSubject): string {
  */
 function formatOwnRecord(
   record: Awaited<ReturnType<typeof getOwnRecord>>,
+  callerJid: Jid,
 ): string {
   const { rows, hiddenHereCount } = record;
   // The notice leads, and is phrased as an instruction rather than a trailing
@@ -172,13 +203,40 @@ function formatOwnRecord(
       : `${notice}Nothing about this person can be read out in this chat.`;
   }
 
+  // Same "say what must be done with it" posture as the `hiddenHereCount`
+  // notice above, applied to the bracketed reference each row carries: a
+  // raw id is unavoidably needed as a tool-call argument (forget/share/
+  // who_can_see all take one), but it is not something a person wants read
+  // out to them in a WhatsApp chat, and an earlier live rehearsal
+  // (2026-08-14) showed the model doing exactly that — quoting a
+  // shortened, wrong copy of one back to a human, which then propagated
+  // into an actual mismatched tool call on the next turn. Restated inline
+  // with the data itself rather than left to the tool description alone,
+  // since a bare instruction buried upstream is easy for a model to lose
+  // track of by the time it composes a reply several steps later.
+  const idInstruction =
+    "IMPORTANT — each line below starts with a reference id in brackets. " +
+    "That id is for YOUR OWN later tool calls (forget/share/who_can_see) " +
+    "only. Never read it aloud, print it, abbreviate it, or otherwise " +
+    "include it in anything you say to the person — refer to a fact by " +
+    "its content instead (\"the venue booking note\"). If you need the id " +
+    "again in a later turn, call whatdoyouknow again rather than reusing " +
+    "one from earlier in the conversation.\n\n";
+
   return (
     notice +
+    idInstruction +
     rows
-      .map(
-        (r) =>
-          `- [${r.id}] (${r.kind}, ${r.scope}) ${r.content} — recorded ${r.observedAt.toISOString().slice(0, 10)}`,
-      )
+      .map((r) => {
+        // Plan 0006 D4: a row someone else said about this person (a
+        // third-party claim) is materially different information from one
+        // they said themselves, and the record's own subject has no other
+        // way to tell the two apart — surfaced here rather than left
+        // implicit, matching this function's own "say what must be done
+        // with it" posture for `hiddenHereCount` above.
+        const authorship = r.authoredByJid === callerJid ? "" : ", said by someone else";
+        return `- [${r.id}] (${r.kind}, ${r.scope}${authorship}) ${r.content} — recorded ${r.observedAt.toISOString().slice(0, 10)}`;
+      })
       .join("\n")
   );
 }
@@ -210,7 +268,9 @@ export async function startMemoryToolServer(
     },
     async () => {
       const record = await getOwnRecord(db, callerJid, input.turn);
-      return { content: [{ type: "text", text: formatOwnRecord(record) }] };
+      return {
+        content: [{ type: "text", text: formatOwnRecord(record, callerJid) }],
+      };
     },
   );
 
@@ -220,7 +280,9 @@ export async function startMemoryToolServer(
       description:
         "Tombstones one specific remembered fact by its id, permanently, for the person you're " +
         "talking to. Only ever affects the asker's own record — never anyone else's, no matter " +
-        "what id is given. Look up the id via whatdoyouknow first; never guess one.",
+        "what id is given. Look up the id via whatdoyouknow first; never guess one, and never " +
+        "reuse an id you only remember from earlier in the conversation — call whatdoyouknow " +
+        "fresh instead. Confirm what you're forgetting to the person by its content, not its id.",
       inputSchema: {
         memoryId: z
           .string()
@@ -270,39 +332,25 @@ export async function startMemoryToolServer(
     "share" satisfies (typeof MEMORY_TOOL_NAMES)[number],
     {
       description:
-        "Shares one specific remembered fact, by its id, with a named group, a named person, or " +
-        "everyone holding a named role. Widens who may see that one fact; it never changes the " +
-        "fact itself and never shares anything else. Look the id up with whatdoyouknow first; " +
-        "never guess one. Name the target the way a person would say it — the group's name, the " +
-        "person's name, the role's name — and if the name doesn't match anything I will tell you " +
-        "rather than pick something close.",
+        "Shares one specific remembered fact, by its id, with one or more named groups, named " +
+        "people, or roles. Widens who may see that one fact; it never changes the fact itself and " +
+        "never shares anything else. Look the id up with whatdoyouknow first; never guess one, " +
+        "and never reuse an id you only remember from earlier in the conversation — call " +
+        "whatdoyouknow fresh instead, even if you looked it up a few turns ago. Name each target " +
+        "the way a person would say it — the group's name, the person's name, the role's name — " +
+        "and if a name doesn't match anything I will tell you rather than pick something close. " +
+        "Pass more than one target to share with several people/groups/roles at once — each is " +
+        "resolved and reported on independently, so one bad name never blocks the others. " +
+        "Describe the fact you're sharing to the person by its content, never by its id.",
       inputSchema: {
         memoryId: z
           .string()
           .describe("The exact memory id, as shown by whatdoyouknow."),
-        // A discriminated union rather than three optional fields, so "share
-        // with the design group" cannot arrive as a person named "design
-        // group" simply because two fields were both filled in.
-        target: z
-          .discriminatedUnion("kind", [
-            z.object({
-              kind: z.literal("group"),
-              label: z
-                .string()
-                .describe("The group's name, as it is known in this chapter."),
-            }),
-            z.object({
-              kind: z.literal("person"),
-              name: z
-                .string()
-                .describe("The person's name, as it appears in the directory."),
-            }),
-            z.object({
-              kind: z.literal("role"),
-              roleSlug: z.string().describe("The role's name, e.g. core."),
-            }),
-          ])
-          .describe("Who to share it with."),
+        targets: z
+          .array(shareTargetSchema)
+          .min(1)
+          .max(MAX_SHARE_TARGETS)
+          .describe("Who to share it with — one or more targets."),
         reason: z
           .string()
           .describe(
@@ -310,7 +358,7 @@ export async function startMemoryToolServer(
           ),
       },
     },
-    async ({ memoryId, target, reason }) => {
+    async ({ memoryId, targets, reason }) => {
       if (input.organizationId === null) {
         return {
           content: [
@@ -321,32 +369,45 @@ export async function startMemoryToolServer(
           ],
         };
       }
+      const organizationId = input.organizationId;
 
-      const outcome = await shareMemory(db, input.asker, {
-        organizationId: input.organizationId,
-        memoryId,
-        target,
-        hasShareCapability: input.hasShareCapability,
-        reason,
-      });
+      // Every target independently resolved and gated — unlike
+      // `automations.shareTargets` (pre-resolved once at creation and
+      // trusted at every later firing), these are names a human just typed
+      // in the moment, so each one still goes through `shareMemory`'s own
+      // `resolveShareTarget` + `canShare` exactly as the single-target path
+      // always has. A duplicate or a mix of good and bad names must not
+      // fail the whole call — each target's outcome is independent and
+      // reported on its own line, never collapsed into one pass/fail.
+      const lines: string[] = [];
+      for (const target of targets) {
+        const outcome = await shareMemory(db, input.asker, {
+          organizationId,
+          memoryId,
+          target,
+          hasShareCapability: input.hasShareCapability,
+          reason,
+        });
 
-      if (!outcome.ok) {
-        return {
-          content: [
-            { type: "text", text: describeShareFailure(outcome.failure) },
-          ],
-        };
+        if (!outcome.ok) {
+          lines.push(describeShareFailure(outcome.failure));
+          continue;
+        }
+
+        const who = describeSubject(outcome.subject);
+        // "Already shared" is reported as its own outcome rather than as
+        // success — saying "done" when nothing happened would let someone
+        // believe they had just re-shared something they had in fact
+        // shared last week, and the audit trail would disagree with what
+        // Anya said.
+        lines.push(
+          outcome.created
+            ? `Done — ${who} can see that one now.`
+            : `That was already shared with ${who}, so nothing changed.`,
+        );
       }
 
-      const who = describeSubject(outcome.subject);
-      // "Already shared" is reported as its own outcome rather than as success.
-      // Saying "done" when nothing happened would let someone believe they had
-      // just re-shared something they had in fact shared last week — and the
-      // audit trail would disagree with what Anya said.
-      const text = outcome.created
-        ? `Done — ${who} can see that one now. Nothing else was shared.`
-        : `That was already shared with ${who}, so nothing changed.`;
-      return { content: [{ type: "text", text }] };
+      return { content: [{ type: "text", text: lines.join("\n") }] };
     },
   );
 
@@ -391,7 +452,8 @@ export async function startMemoryToolServer(
         "Says who can currently see one remembered fact: its base audience, plus anyone it has been " +
         "shared with. Use this whenever someone asks whether something is still shared, or who knows " +
         "it — never answer that from the conversation, because shares are added and revoked between " +
-        "turns. Look the id up with whatdoyouknow first.",
+        "turns. Look the id up with whatdoyouknow first, fresh — never reuse one remembered from " +
+        "earlier in the conversation. Refer to the fact by its content when speaking to the person.",
       inputSchema: {
         memoryId: z
           .string()

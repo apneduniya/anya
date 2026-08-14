@@ -21,7 +21,13 @@ import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import { contacts, memories, messages } from "../db/schema.js";
+import {
+  contacts,
+  directoryProfiles,
+  memories,
+  messages,
+  organizations,
+} from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
 import { extractMemoriesFromTurn } from "./extract.js";
@@ -39,6 +45,16 @@ let handle: DbHandle;
 const sender = toJid("919876500151@s.whatsapp.net");
 const chatId = toJid("919876500151@s.whatsapp.net");
 let sourceMessageId: string;
+
+// Plan 0006 D4 fixtures — a real roster to resolve third-party names
+// against. `arjun` is uniquely named ("Arjun") — the unambiguous-match
+// success case. `priyaA`/`priyaB` both share the display name "Priya" — real
+// seeded ambiguity, not a stubbed count.
+const arjun = toJid("919876500153@s.whatsapp.net");
+const priyaA = toJid("919876500154@s.whatsapp.net");
+const priyaB = toJid("919876500155@s.whatsapp.net");
+let organizationId: string;
+const ORG_SLUG = "extract-live-fixture";
 
 const classifier = () => ({
   apiKey: config.model.anthropicApiKey,
@@ -58,6 +74,7 @@ async function extract(messageText: string): Promise<void> {
       messageText,
       observedAt: new Date(),
       turn: { kind: "dm", peerJid: sender },
+      organizationId,
     },
   );
 }
@@ -71,8 +88,41 @@ beforeAll(async () => {
   handle = connect(config.databaseUrl);
   await handle.db
     .insert(contacts)
-    .values({ jid: sender })
+    .values([
+      { jid: sender },
+      { jid: arjun },
+      { jid: priyaA },
+      { jid: priyaB },
+    ])
     .onConflictDoNothing({ target: contacts.jid });
+
+  const [org] = await handle.db
+    .insert(organizations)
+    .values({ slug: ORG_SLUG, name: "Extract Live Fixture" })
+    .returning({ id: organizations.id });
+  if (!org) throw new Error("fixture organization insert returned no row");
+  organizationId = org.id;
+
+  await handle.db.insert(directoryProfiles).values([
+    {
+      organizationId,
+      contactJid: arjun,
+      displayName: "Arjun",
+      sourceSystem: "test",
+    },
+    {
+      organizationId,
+      contactJid: priyaA,
+      displayName: "Priya",
+      sourceSystem: "test",
+    },
+    {
+      organizationId,
+      contactJid: priyaB,
+      displayName: "Priya",
+      sourceSystem: "test",
+    },
+  ]);
 
   const [row] = await handle.db
     .insert(messages)
@@ -91,9 +141,17 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await handle.db.delete(memories).where(eq(memories.subjectJid, sender));
+  await handle.db
+    .delete(memories)
+    .where(inArray(memories.subjectJid, [sender, arjun, priyaA, priyaB]));
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
-  await handle.db.delete(contacts).where(inArray(contacts.jid, [sender]));
+  // `directory_profiles` cascades from `organizations`.
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
+  await handle.db
+    .delete(contacts)
+    .where(inArray(contacts.jid, [sender, arjun, priyaA, priyaB]));
   await handle.close();
 });
 
@@ -246,6 +304,7 @@ async function extractWithOutcome(messageText: string) {
       messageText,
       observedAt: new Date(),
       turn: { kind: "dm", peerJid: sender },
+      organizationId,
     },
   );
   return outcome;
@@ -379,6 +438,7 @@ describe("extraction cannot echo a private row into a group (review finding, HIG
         messageText: `actually I am staying put, not job hunting any more ${token}`,
         observedAt: new Date(),
         turn: { kind: "group", groupJid, configured: true },
+        organizationId,
       },
     );
 
@@ -396,5 +456,88 @@ describe("extraction cannot echo a private row into a group (review finding, HIG
     // And the private row is untouched — a group message must not reach it.
     const { rows } = await getOwnRecord(handle.db, sender);
     expect(rows.map((r) => r.id)).toContain(priv.id);
+  });
+});
+
+describe("third-party extraction, gated to unambiguous roster match (plan 0006 D4)", () => {
+  it("extracts a third-party claim when the named subject resolves to exactly one contact", async () => {
+    // No uniqueness token appended: the classifier paraphrases content into
+    // an atomic third-person statement and a trailing random-looking suffix
+    // is exactly the kind of noise it correctly drops — verified directly
+    // (a standalone call returned `content: "Handling the venue booking
+    // now"` with no trace of an appended token). `arjun`'s own record is
+    // already the isolation this test needs: nothing else in this suite
+    // ever writes to it.
+    await extract("Arjun is handling the venue booking now");
+
+    const { rows } = await getOwnRecord(handle.db, arjun);
+    const match = rows.find((r) => r.content.toLowerCase().includes("venue"));
+    expect(match).toBeDefined();
+    expect(match?.authoredByJid).toBe(sender);
+    expect(match?.confidence).toBeLessThanOrEqual(0.7);
+  });
+
+  it("discards a third-party claim when the named subject is ambiguous", async () => {
+    await extract("Priya is handling registration now");
+
+    const priyaARows = (await getOwnRecord(handle.db, priyaA)).rows;
+    const priyaBRows = (await getOwnRecord(handle.db, priyaB)).rows;
+    expect(
+      priyaARows.some((r) => r.content.toLowerCase().includes("registration")),
+    ).toBe(false);
+    expect(
+      priyaBRows.some((r) => r.content.toLowerCase().includes("registration")),
+    ).toBe(false);
+  });
+
+  it("discards a third-party claim naming someone outside the roster", async () => {
+    const token = `willowmere ${randomUUID().slice(0, 8)}`;
+    const before = (await getOwnRecord(handle.db, sender)).rows.length;
+    await extract(`Zephyrine is handling the AV setup now ${token}`);
+    // A third-party claim never touches the sender's own record — this
+    // just confirms nothing was stored where it could otherwise leak.
+    const after = (await getOwnRecord(handle.db, sender)).rows.length;
+    expect(after).toBe(before);
+  });
+
+  it("the actual subject's own later self-report supersedes an earlier third-party claim about them", async () => {
+    const token = `graymoor ${randomUUID().slice(0, 8)}`;
+    const thirdPartyRow = await insertMemory(handle.db, {
+      subjectJid: arjun,
+      scope: "private",
+      scopeGroupJid: null,
+      kind: "fact",
+      content: `Is handling the sponsor outreach ${token}`,
+      sourceMessageId,
+      authoredByJid: sender,
+      observedAt: new Date(),
+      confidence: 0.7,
+    });
+
+    const beforeIds = (await getOwnRecord(handle.db, arjun)).rows.map(
+      (r) => r.id,
+    );
+    expect(beforeIds).toContain(thirdPartyRow.id);
+
+    await extractMemoriesFromTurn(
+      handle.db,
+      classifier(),
+      { log, embedder: null },
+      {
+        senderJid: arjun,
+        isGroup: false,
+        chatId: arjun,
+        sourceMessageId,
+        messageText: `actually I'm not handling sponsor outreach any more ${token}`,
+        observedAt: new Date(),
+        turn: { kind: "dm", peerJid: arjun },
+        organizationId,
+      },
+    );
+
+    const afterIds = (await getOwnRecord(handle.db, arjun)).rows.map(
+      (r) => r.id,
+    );
+    expect(afterIds).not.toContain(thirdPartyRow.id);
   });
 });

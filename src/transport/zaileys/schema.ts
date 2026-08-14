@@ -71,3 +71,25 @@ export const disconnectPayloadSchema = z.object({
 });
 
 export type ParsedDisconnectPayload = z.infer<typeof disconnectPayloadSchema>;
+
+/**
+ * Mirrors Baileys' `IMessageKey` (verified against
+ * `baileys/WAProto/index.d.ts`) — every field genuinely optional/nullable on
+ * the wire. Validates only what `computeZaileysUniqueId`/`toInboundDelete`
+ * read (rule 2), never the full vendor key shape.
+ */
+export const deleteKeySchema = z.object({
+  remoteJid: z.string().nullable().optional(),
+  id: z.string().nullable().optional(),
+  fromMe: z.boolean().nullable().optional(),
+});
+
+/** Mirrors zaileys' `DeletePayload` (`events/types.d.ts`). */
+export const deletePayloadSchema = z.object({
+  key: deleteKeySchema,
+  deletedFor: z.enum(["everyone", "me"]),
+  sender: z.object({ jid: z.string().min(1) }),
+  timestamp: z.number(),
+});
+
+export type ParsedDeletePayload = z.infer<typeof deletePayloadSchema>;

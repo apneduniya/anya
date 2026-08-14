@@ -263,6 +263,114 @@ describe("buildPermissionHandler", () => {
     expect(second.behavior).toBe("deny");
   });
 
+  it("denies (and expires the stale approval) when a confirmed call's arguments don't match what was reviewed", async () => {
+    const now = new Date();
+    await createPendingConfirmation(handle.db, fixedClock(now), {
+      contactJid: jids.writeApproved,
+      chatId: testChat,
+      toolName: writeToolName(),
+      description: "share the venue note with Rahul",
+      inputSnapshot: { memoryId: "real-id-abc", reason: "shared as reviewed" },
+    });
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeApproved,
+      testChat,
+    );
+    if (!open) throw new Error("expected an open confirmation");
+    await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
+
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.writeApproved,
+      chatId: testChat,
+      permittedTools: new Set([writeToolName()]),
+      log,
+      dryRun: false,
+    });
+
+    // A different `memoryId` from what was actually reviewed — the exact
+    // shape of the real 2026-08-14 failure (a model reconstructing a
+    // confirmed write's arguments from chat history rather than replaying
+    // the originally-reviewed call).
+    const mismatched = await handler(
+      toolRequest(writeToolName(), {
+        memoryId: "wrong-reconstructed-id",
+        reason: "shared as reviewed",
+      }),
+    );
+    expect(mismatched.behavior).toBe("deny");
+
+    // The stale approval must not still be sitting there usable by some
+    // later, still-different call either — "consumed" is the only state
+    // `resolveConfirmation`'s own guard allows a transition from
+    // `"approved"`, so that's what this uses, not `"expired"`.
+    const stillApproved = await handle.db.query.pendingConfirmations.findFirst(
+      { where: eq(pendingConfirmations.id, open.id) },
+    );
+    expect(stillApproved?.resolvedAs).toBe("consumed");
+
+    // A call with the CORRECT, matching arguments — after the mismatch was
+    // rejected — must go through the normal ask-again path, not be treated
+    // as somehow already covered.
+    const correct = await handler(
+      toolRequest(writeToolName(), {
+        memoryId: "real-id-abc",
+        reason: "shared as reviewed",
+      }),
+    );
+    expect(correct.behavior).toBe("deny");
+  });
+
+  it("allows a confirmed call through even when its free-text reason is reworded, as long as the actual target matches", async () => {
+    // The exact real failure mode 2026-08-14: a model composes `reason`
+    // fresh each call rather than quoting it back verbatim, and an earlier
+    // version of this check treated ANY difference — including a reworded
+    // reason — as a mismatch, rejecting a correctly-targeted retry twice in
+    // a row live. `reason` is descriptive-only everywhere in this codebase
+    // (forget/share/grant_role all take one); it must never gate this check.
+    const now = new Date();
+    await createPendingConfirmation(handle.db, fixedClock(now), {
+      contactJid: jids.writeApproved,
+      chatId: testChat,
+      toolName: writeToolName(),
+      description: "share the sponsor booth note with Rahul and Ananya",
+      inputSnapshot: {
+        memoryId: "real-id-xyz",
+        reason: "Priya asked to share her sponsor booth note",
+      },
+    });
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeApproved,
+      testChat,
+    );
+    if (!open) throw new Error("expected an open confirmation");
+    await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
+
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.writeApproved,
+      chatId: testChat,
+      permittedTools: new Set([writeToolName()]),
+      log,
+      dryRun: false,
+    });
+
+    const decision = await handler(
+      toolRequest(writeToolName(), {
+        memoryId: "real-id-xyz",
+        // Same target, differently-worded explanation.
+        reason: "sharing the sponsor booth coordination fact as requested",
+      }),
+    );
+    expect(decision.behavior).toBe("allow");
+  });
+
   it("dry run denies a write-classified tool without ever creating a pending_confirmations row", async () => {
     const now = new Date();
     const handler = buildPermissionHandler({
@@ -344,7 +452,7 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
 });
 
 describe("the confirmation row is readable after the fact", () => {
-  it("records the arguments in the description, not only in input_snapshot", async () => {
+  it("records human-relevant arguments in the description, but redacts internal id fields", async () => {
     const handler = buildPermissionHandler({
       db: handle.db,
       clock: fixedClock(new Date()),
@@ -369,7 +477,10 @@ describe("the confirmation row is readable after the fact", () => {
     });
 
     const [row] = await handle.db
-      .select({ description: pendingConfirmations.description })
+      .select({
+        description: pendingConfirmations.description,
+        inputSnapshot: pendingConfirmations.inputSnapshot,
+      })
       .from(pendingConfirmations)
       .where(eq(pendingConfirmations.contactJid, jids.writeDenied))
       .orderBy(desc(pendingConfirmations.createdAt))
@@ -377,7 +488,18 @@ describe("the confirmation row is readable after the fact", () => {
 
     // A real row from a live share read `use the tool "Share"` — true, and
     // useless for answering "what was approved" after an incident.
-    expect(row?.description).toContain("memoryId=abc-123");
     expect(row?.description).toContain("reason=asked in the group");
+
+    // `memoryId` is a `...Id`-shaped internal reference — never rendered into
+    // the description a model reads and might echo back to a human (a real
+    // observed failure, 2026-08-14: the model quoted a shortened, wrong copy
+    // of one straight into its reply). Redacted here, but not lost: the full,
+    // exact value still lives in `inputSnapshot` for anything that actually
+    // needs it.
+    expect(row?.description).not.toContain("memoryId");
+    expect(row?.description).not.toContain("abc-123");
+    expect(
+      (row?.inputSnapshot as { memoryId?: string } | null)?.memoryId,
+    ).toBe("abc-123");
   });
 });

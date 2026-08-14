@@ -278,6 +278,36 @@ export async function loadLastOutboundRun(
 }
 
 /**
+ * Looks up the internal `messages` row a `(chatId, providerMessageId)` pair
+ * identifies — plan 0006 D8's correlation step, turning an inbound WhatsApp
+ * delete event into the row it targets. Backed directly by
+ * `messages_chat_provider_key`, the same composite-unique index
+ * `recordInboundMessage`'s own `onConflictDoNothing` already relies on, so
+ * this can never return more than one row.
+ *
+ * Returns `null` for a delete of a message this deployment never recorded
+ * (predates it, or arrived with no resolvable `providerMessageId` at the
+ * time) — an ordinary, expected case, never an error.
+ */
+export async function findMessageByProviderId(
+  db: Db,
+  chatId: Jid,
+  providerMessageId: string,
+): Promise<{ readonly id: string; readonly senderJid: Jid } | null> {
+  const [row] = await db
+    .select({ id: messages.id, senderJid: messages.senderJid })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.providerMessageId, providerMessageId),
+      ),
+    )
+    .limit(1);
+  return row ? { id: row.id, senderJid: row.senderJid as Jid } : null;
+}
+
+/**
  * Marks rows as retracted. The `body` is left untouched — see
  * `messages.retractedAt` on why the record has to outlive the message.
  */

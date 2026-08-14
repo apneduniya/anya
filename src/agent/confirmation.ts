@@ -47,6 +47,11 @@ export interface PendingConfirmation {
    * still act as a trigger — "their next message is the answer" is a position in
    * the conversation, not a duration. */
   readonly createdAt: Date;
+  /** The exact tool-call arguments this row was raised for. `permissions.ts`
+   * compares a confirmed call's actual arguments against this before ever
+   * allowing it through — an approval only ever covers the specific action
+   * it was raised for, never "any call to this tool name." */
+  readonly inputSnapshot: unknown;
 }
 
 /**
@@ -118,6 +123,7 @@ function toPendingConfirmation(row: {
   description: string;
   expiresAt: Date;
   createdAt: Date;
+  inputSnapshot: unknown;
 }): PendingConfirmation {
   return {
     id: row.id,
@@ -127,6 +133,7 @@ function toPendingConfirmation(row: {
     description: row.description,
     expiresAt: row.expiresAt,
     createdAt: row.createdAt,
+    inputSnapshot: row.inputSnapshot,
   };
 }
 

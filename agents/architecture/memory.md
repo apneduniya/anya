@@ -177,11 +177,20 @@ Therefore:
 
 Memories are extracted, not volunteered by the model mid-sentence:
 
-1. After a turn, a cheap classifier pass (Haiku) proposes candidate memories from the message.
+1. After a turn, a cheap classifier pass (Haiku) proposes candidate memories from the message —
+   either self-reported (`subjectJid` = the sender) or, since plan 0006 D4 (built 2026-08-14), a
+   named third-party claim ("Priya owns the venue now"). The classifier only ever proposes a
+   **name**; `src/memory/extract.ts` resolves it deterministically against the roster via the same
+   case-insensitive exact-match-or-refuse rule `identity/roles-repository.ts` and `scope/share.ts`
+   already use, and silently discards anything but exactly one match — the model never supplies a
+   JID, and a third-party candidate's confidence is capped well below a self-report's.
 2. Each candidate is validated against the schema and **must carry the source message id** or it is
    discarded.
 3. Contradiction check against currently-valid rows for the same `subject_jid` + `kind`; on
-   conflict, supersede rather than duplicate.
+   conflict, supersede rather than duplicate. A third-party candidate is never itself supersede-
+   eligible in this pass (the "currently believed" set shown to the classifier is about the sender,
+   not the third party) — but the actual subject's own later self-report supersedes it through this
+   same mechanism, since the candidate query keys on `subject_jid` alone, not `authored_by_jid`.
 4. Insert.
 
 Extraction is a good Batch API candidate — it is not latency-sensitive, and Batch is 50% cheaper
@@ -191,7 +200,9 @@ Extraction is a good Batch API candidate — it is not latency-sensitive, and Ba
 
 A knowledge graph and cross-event entity resolution. Both are reasonable at scale and premature
 here. The schema above does not block either: rows can be linked into a graph later without a
-migration that loses provenance.
+migration that loses provenance. (Third-party *attribution* — one row correctly crediting a claim to
+someone other than its subject — is a narrower thing than a graph, and is no longer deferred; see
+"Write path" above and plan 0006 D4.)
 
 **Vector embeddings are no longer deferred** — built 2026-08-12, ADR 0014 (accepted): `content` is
 embedded via `src/embeddings/` (OpenAI `text-embedding-3-small`, 512 dimensions, a `fake` adapter

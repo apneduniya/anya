@@ -817,6 +817,35 @@ export interface ForgetOutcome {
  * One transaction, deliberately, so a crash between the two statements cannot
  * leave a tombstoned row with live shares — precisely the state this fixes.
  */
+/**
+ * Plan 0006 D8's self-authored-and-currently-believed scope: the rows a
+ * deleted source message may auto-forget. Deliberately narrower than "every
+ * row this message produced" — `subjectJid = subjectJid` excludes any
+ * third-party-authored row the same message may also have produced (plan
+ * 0006 D4), since deleting one's own words is not the same act as denying a
+ * claim someone else made about a third party. `validTo IS NULL AND
+ * forgottenReason IS NULL` excludes anything already superseded or
+ * forgotten — forgetting the original message must not resurrect or double-
+ * tombstone a row that has already moved on.
+ */
+export async function findSelfAuthoredMemoriesBySourceMessage(
+  db: Db,
+  sourceMessageId: string,
+  subjectJid: Jid,
+): Promise<readonly { readonly id: string }[]> {
+  return await db
+    .select({ id: memories.id })
+    .from(memories)
+    .where(
+      and(
+        eq(memories.sourceMessageId, sourceMessageId),
+        eq(memories.subjectJid, subjectJid),
+        isNull(memories.validTo),
+        isNull(memories.forgottenReason),
+      ),
+    );
+}
+
 export async function forgetMemory(
   db: Db,
   callerJid: Jid,

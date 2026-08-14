@@ -214,6 +214,34 @@ export interface InboundMessage {
   readonly raw: unknown;
 }
 
+/**
+ * Someone deleted one of their own messages for everyone in the chat —
+ * plan 0006 D8, the trigger for auto-forgetting any memory solely sourced
+ * from that message.
+ *
+ * Deliberately carries no raw "deleted for me / deleted for everyone" flag:
+ * that filter is adapter-level normalisation, the same way `isFromMe`
+ * filtering already lives in the adapter rather than the port. A "deleted
+ * for me" event — the deleter's own client-side hide, not a real retraction
+ * — never reaches this port at all; every `InboundDelete` an adapter emits
+ * already passed that filter.
+ */
+export interface InboundDelete {
+  readonly chatId: Jid;
+  /** The same id `InboundMessage.id` carried for the original message —
+   * correlate via `(chatId, providerMessageId)`, the composite-unique key
+   * `messages` is already keyed on. */
+  readonly providerMessageId: string;
+  /** Who performed the delete. For a group, this is not necessarily the
+   * original message's author — a group admin can delete-for-everyone a
+   * message they didn't send. Callers must compare this against the
+   * original message's own recorded sender before treating a deletion as
+   * that person retracting their own words; this port makes no such
+   * judgement itself. */
+  readonly deletedByJid: Jid;
+  readonly deletedAt: Date;
+}
+
 export interface SendOptions {
   readonly replyToId?: string;
   readonly mentions?: readonly Jid[];
@@ -299,6 +327,15 @@ export interface WhatsAppTransport {
    * without transport needing to know how many callers exist. */
   onMessage(handler: (message: InboundMessage) => void): () => void;
   onStateChange(handler: (state: ConnectionState) => void): () => void;
+  /**
+   * Fires when someone deletes-for-everyone a message they themselves sent
+   * (plan 0006 D8). Never fires for a "delete for me" — see `InboundDelete`'s
+   * own doc comment. An adapter that cannot detect deletion at all is free to
+   * never call any registered handler; there is no capability flag for this
+   * because nothing downstream treats its absence as an error, only as
+   * "nothing to forget automatically here."
+   */
+  onDelete(handler: (event: InboundDelete) => void): () => void;
 
   /**
    * Sends a text message. Rejects fast with a `VendorError` (never queues, never
