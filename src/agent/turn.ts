@@ -461,7 +461,6 @@ export async function runTurn(
         callerJid: input.senderJid,
         organizationId: deps.organizationId,
         groupJids,
-        hasManageConnections: input.capabilities.has("manage_connections"),
         pipedream: deps.pipedream,
         mintPipedreamToken: deps.mintPipedreamToken,
         createConnectToken,

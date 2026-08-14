@@ -3,17 +3,14 @@
  * connections (plan 0003 §3) — `connect_app` (start a new connection),
  * `list_connections`, `set_connection_scope`, and `revoke_connection`.
  *
- * Self-service by default, mirroring `pipedreamConnections.revokeConnection`'s
- * own existing rule: every tool checks `connectorJid === callerJid` and
- * refuses otherwise. `manage_connections` (plan 0003 §8, resolved) is the one
- * narrow admin override — it lets someone reach into *another* person's
- * connection to revoke it (an org lead pulling access from someone who left,
- * or shutting down a shared connection its owner can no longer manage) and
- * lets `list_connections` show every connection in the organization rather
- * than only the caller's own, since an admin cannot revoke a connection they
- * cannot first see. It grants nothing beyond that: `manage_connections` never
- * lets anyone else *use* a connection, `set_connection_scope` still only
- * changes for a connection the caller owns.
+ * Self-service, absolutely: every tool checks `connectorJid === callerJid`
+ * and refuses otherwise. There is deliberately no admin override — not for
+ * an org lead, not for whoever set the connection up on someone's behalf.
+ * Operator decision, 2026-08-14: "everyone handles their own connections, no
+ * one can revoke it except them (not even org or creator)." An earlier
+ * `manage_connections` capability briefly existed and was removed the same
+ * day, before it shipped to any real deployment — a misread of the original
+ * ask, corrected once the intended meaning was stated plainly.
  *
  * `callerJid`/`organizationId`/`groupJids` are all closed over at
  * construction time from the actual turn, never accepted as tool
@@ -34,10 +31,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
-import {
-  loadDisplayNames,
-  resolveGroupTargetByLabel,
-} from "../../identity/roles-repository.js";
+import { resolveGroupTargetByLabel } from "../../identity/roles-repository.js";
 import type { ResourceScope } from "../../scope/types.js";
 import { serializeScope } from "../../scope/types.js";
 import type { Jid } from "../../transport/types.js";
@@ -51,7 +45,6 @@ import {
   loadConnectionById,
   loadConnectionScopes,
   revokeConnection,
-  revokeConnectionAsAdmin,
   setConnectionScope,
 } from "../pipedream/repository.js";
 import {
@@ -76,14 +69,6 @@ export interface ConnectionsToolServerInput {
    * (`scope.ts`'s `canWidenConnectionScope`) — the same reasoning
    * `scope/grants.ts`'s rule 3 already applies to sharing a memory. */
   readonly groupJids: ReadonlySet<Jid>;
-  /** Whether the caller holds `manage_connections` this turn — the one
-   * admin override, letting `revoke_connection` reach someone else's
-   * connection and `list_connections` show every connection in the
-   * organization rather than only the caller's own. Resolved once by
-   * `turn.ts` from the turn's already-resolved capability set, never
-   * re-derived here — this server has no other route to "which
-   * capabilities does this person hold." */
-  readonly hasManageConnections: boolean;
   readonly pipedream: PipedreamConfig;
   readonly mintPipedreamToken: (config: PipedreamConfig) => Promise<string>;
   readonly createConnectToken: (
@@ -268,37 +253,21 @@ export async function startConnectionsToolServer(
   mcp.registerTool(
     "list_connections" satisfies (typeof CONNECTIONS_TOOL_NAMES)[number],
     {
-      description: input.hasManageConnections
-        ? "Lists every connected app in the organization and who owns each one, plus its " +
-          "current scope. Available because the requester holds manage_connections."
-        : "Lists the requester's own connected apps and each one's current scope. Never shows " +
-          "another person's connections.",
+      description:
+        "Lists the requester's own connected apps and each one's current scope. Never shows " +
+        "another person's connections.",
       inputSchema: {},
     },
     async () => {
       const all = await loadActiveConnections(db, organizationId);
-      const visible = input.hasManageConnections
-        ? all
-        : all.filter((c) => c.connectorJid === callerJid);
+      const visible = all.filter((c) => c.connectorJid === callerJid);
       if (visible.length === 0) {
         return {
           content: [
-            {
-              type: "text",
-              text: input.hasManageConnections
-                ? "There are no connected apps in the organization right now."
-                : "You don't have any connected apps right now.",
-            },
+            { type: "text", text: "You don't have any connected apps right now." },
           ],
         };
       }
-      const displayNames = input.hasManageConnections
-        ? await loadDisplayNames(
-            db,
-            organizationId,
-            visible.map((c) => c.connectorJid),
-          )
-        : new Map<Jid, string>();
       const lines = await Promise.all(
         visible.map(async (connection) => {
           const scopes = await loadConnectionScopes(db, connection.id);
@@ -311,10 +280,7 @@ export async function startConnectionsToolServer(
                       `${row.toolName ?? row.classification}: ${row.scope}`,
                   )
                   .join(", ");
-          const owner = input.hasManageConnections
-            ? ` — owner: ${displayNames.get(connection.connectorJid) ?? connection.connectorJid}`
-            : "";
-          return `- ${connection.appSlug} (id ${connection.id})${owner} — ${scopeSummary}`;
+          return `- ${connection.appSlug} (id ${connection.id}) — ${scopeSummary}`;
         }),
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };
@@ -415,11 +381,10 @@ export async function startConnectionsToolServer(
   mcp.registerTool(
     "revoke_connection" satisfies (typeof CONNECTIONS_TOOL_NAMES)[number],
     {
-      description: input.hasManageConnections
-        ? "Revokes any connection in the organization, including someone else's — available " +
-          "because the requester holds manage_connections."
-        : "Revokes one of the requester's own connections. Only the connection's own owner may " +
-          "revoke it.",
+      description:
+        "Revokes one of the requester's own connections. Only the connection's own owner may " +
+        "revoke it — nobody else, including an org lead or whoever set it up on someone's " +
+        "behalf, can revoke it for them.",
       inputSchema: {
         connectionId: z
           .string()
@@ -427,23 +392,19 @@ export async function startConnectionsToolServer(
       },
     },
     async ({ connectionId }) => {
-      const revoked = input.hasManageConnections
-        ? await revokeConnectionAsAdmin(
-            db,
-            () => new Date(),
-            organizationId,
-            connectionId,
-          )
-        : await revokeConnection(db, () => new Date(), connectionId, callerJid);
+      const revoked = await revokeConnection(
+        db,
+        () => new Date(),
+        connectionId,
+        callerJid,
+      );
       return {
         content: [
           {
             type: "text",
             text: revoked
               ? "Done — that connection is revoked."
-              : input.hasManageConnections
-                ? "I couldn't find an active connection like that in this organization, so nothing was changed."
-                : "I couldn't find an active connection like that owned by you, so nothing was changed.",
+              : "I couldn't find an active connection like that owned by you, so nothing was changed.",
           },
         ],
       };

@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { and, eq, inArray } from "drizzle-orm";
+import { textOf } from "../../test-support/mcp-client.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
@@ -77,7 +78,6 @@ async function startServerAs(
      * test has to null-check before reading `.sent`. */
     noTransport?: boolean;
     createConnectToken?: ReturnType<typeof fakeCreateConnectToken>;
-    hasManageConnections?: boolean;
   } = {},
 ) {
   const whatsapp = overrides.whatsapp ?? fakeWhatsapp();
@@ -86,7 +86,6 @@ async function startServerAs(
     callerJid,
     organizationId,
     groupJids: overrides.groupJids ?? new Set<Jid>(),
-    hasManageConnections: overrides.hasManageConnections ?? false,
     pipedream: pipedreamConfig,
     mintPipedreamToken: async () => "fake-token",
     createConnectToken: overrides.createConnectToken ?? fakeCreateConnectToken(),
@@ -98,21 +97,6 @@ async function startServerAs(
     transport as unknown as Parameters<typeof client.connect>[0],
   );
   return { server, client, whatsapp };
-}
-
-function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
-  const content = result.content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) =>
-      typeof part === "object" &&
-      part !== null &&
-      "text" in part &&
-      typeof part.text === "string"
-        ? part.text
-        : "",
-    )
-    .join("\n");
 }
 
 beforeAll(async () => {
@@ -436,8 +420,12 @@ describe("revoke_connection", () => {
   });
 });
 
-describe("manage_connections (admin override)", () => {
-  it("lets a holder revoke someone else's connection", async () => {
+describe("revoke_connection — no admin override exists", () => {
+  it("refuses even for someone who created the connection on another's behalf", async () => {
+    // Same case as "refuses to revoke someone else's connection" above,
+    // restated on purpose: operator decision, 2026-08-14 — "everyone
+    // handles their own connections, no one can revoke it except them (not
+    // even org or creator)." There is no capability that overrides this.
     const asAlice = await startServerAs(alice);
     await asAlice.client.callTool({
       name: "connect_app",
@@ -455,40 +443,17 @@ describe("manage_connections (admin override)", () => {
       );
     if (!connection) throw new Error("expected the dropbox connection to exist");
 
-    const asAdminBob = await startServerAs(bob, { hasManageConnections: true });
-    const result = await asAdminBob.client.callTool({
+    const asBob = await startServerAs(bob);
+    const result = await asBob.client.callTool({
       name: "revoke_connection",
       arguments: { connectionId: connection.id },
     });
-    expect(textOf(result).toLowerCase()).toContain("revoked");
+    expect(textOf(result).toLowerCase()).toContain("couldn't find an active connection");
 
     const [after] = await handle.db
       .select()
       .from(pipedreamConnections)
       .where(eq(pipedreamConnections.id, connection.id));
-    expect(after?.revokedAt).not.toBeNull();
-  });
-
-  it("shows every connection in the organization, not just the caller's own", async () => {
-    const asAlice = await startServerAs(alice);
-    await asAlice.client.callTool({
-      name: "connect_app",
-      arguments: { appSlug: "airtable" },
-    });
-
-    const asAdminBob = await startServerAs(bob, { hasManageConnections: true });
-    const result = await asAdminBob.client.callTool({
-      name: "list_connections",
-      arguments: {},
-    });
-    expect(textOf(result)).toContain("airtable");
-
-    // Without the capability, bob still sees only his own connections.
-    const asPlainBob = await startServerAs(bob);
-    const plainResult = await asPlainBob.client.callTool({
-      name: "list_connections",
-      arguments: {},
-    });
-    expect(textOf(plainResult)).not.toContain("airtable");
+    expect(after?.revokedAt).toBeNull();
   });
 });

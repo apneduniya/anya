@@ -20,7 +20,8 @@ import type { Jid } from "../transport/types.js";
 export const CAPABILITY_KEYS = [
   /** What's happening, who owns what. */
   "ask_status",
-  /** `/whatdoyouknow`, `/forget` — a person's own memory record. */
+  /** `whatdoyouknow`, `forget` (model-callable tools, not slash commands) — a
+   * person's own memory record. */
   "ask_own_memory",
   /** Event analytics, aggregates only — no per-person breakdown. */
   "ask_insight_summary",
@@ -28,7 +29,10 @@ export const CAPABILITY_KEYS = [
    * granting this without ask_insight_summary is a config mistake this
    * module does not correct for — see the header note on explicit mapping. */
   "ask_insight_full",
-  /** Create/edit Notion tasks, assign owners. */
+  /** Create/edit tasks, assign owners — whichever task-tracking app the
+   * organization actually connected (Notion originally, but never assumed;
+   * AGENTS.md rule 4). Key name predates that generalisation; not renamed
+   * without a reason to touch every seeded org profile that already sets it. */
   "notion_write",
   /** Post to LinkedIn / X / Instagram. Irreversible and public — see
    * permissions-and-intents.md on why this stays the most tightly held key. */
@@ -38,7 +42,7 @@ export const CAPABILITY_KEYS = [
   /** Widen a memory's scope (e.g. private -> group). */
   "memory_promote",
   /** Query a `rapport`-kind memory ABOUT SOMEONE ELSE. Never gates a
-   * person's own record — self-inspection (`/whatdoyouknow`) always shows a
+   * person's own record — self-inspection (`whatdoyouknow`) always shows a
    * subject their own rapport rows regardless of this capability
    * (agents/architecture/memory.md, "the rapport exception"). */
   "ask_rapport_memory",
@@ -60,18 +64,6 @@ export const CAPABILITY_KEYS = [
    * cannot, then hand it to someone else.
    */
   "manage_roles",
-  /**
-   * Revoke *another person's* Pipedream connection (plan 0003 §8, open
-   * question 3). Never needed for a person's own connection —
-   * `tools/connections/server.ts`'s `revoke_connection` and
-   * `list_connections` are self-service by default with no capability at
-   * all, since "anyone may connect an account for their own use" is the
-   * plan's own answered question. This key exists only for the narrower,
-   * more privileged act of reaching into *someone else's* connection —
-   * an org lead pulling access from a member who left, or shutting down a
-   * shared connection its original owner can no longer manage.
-   */
-  "manage_connections",
   /** Search the raw chat/attachment archive (`archive/repository.ts`) —
    * gates whether the tool exists at all, universally granted by default.
    * The real protection is inside the query itself, not this key: a group
