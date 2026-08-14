@@ -205,6 +205,22 @@ const schema = z.object({
     retentionDays: positiveInt(365),
   }),
 
+  /**
+   * Per-scope filesystem workspaces (plan 0005 Phase A) — the foundation
+   * both the browser and shell/exec primitives build on. One well-known root
+   * directory on purpose, not scattered per-scope config: a single top-level
+   * path is what makes host backup ("tar/rsync this one directory") a
+   * one-line operation instead of a discovery problem after a VM is already
+   * gone (ADR 0004's disposability requires this to be provable, not just
+   * asserted).
+   */
+  workspace: z.object({
+    rootDir: defaulted(".anya-workspaces"),
+    /** Per scope, not global — one scope's runaway usage must not starve
+     * every other scope's workspace on the same disk. */
+    quotaBytes: positiveInt(500 * 1024 * 1024),
+  }),
+
   model: z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
@@ -278,6 +294,10 @@ function read(env: NodeJS.ProcessEnv) {
       r2BucketName: env.R2_BUCKET_NAME,
       r2Endpoint: env.R2_ENDPOINT,
       retentionDays: env.ANYA_ATTACHMENT_RETENTION_DAYS,
+    },
+    workspace: {
+      rootDir: env.ANYA_WORKSPACE_ROOT_DIR,
+      quotaBytes: env.ANYA_WORKSPACE_QUOTA_BYTES,
     },
     model: {
       anthropicApiKey: env.ANTHROPIC_API_KEY,

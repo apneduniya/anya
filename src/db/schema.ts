@@ -708,12 +708,34 @@ export const pendingConfirmations = pgTable(
 
 // ── Scope grants (plan 0001 Phase 3) ────────────────────────────────────────
 
+/**
+ * One row per scope's filesystem/browser-profile workspace (plan 0005 Phase
+ * A) — exists solely to give a scope's workspace a stable id that
+ * `scope_grants` can reference, the same way a `memories`/`messages` row
+ * already does. Nothing else reads or writes this table's columns; `scope`
+ * (the serialized `ResourceScope`) is looked up once to resolve or create
+ * this id, never re-derived per file operation.
+ */
+export const workspaces = pgTable(
+  "workspaces",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** `scope/types.ts`'s `SerializedScope` — `private:<jid>`, `group:<jid>`,
+     * `organisers`, or `internal`. Unique: one workspace per scope, never
+     * one per turn or per person (`workspace/paths.ts`'s own header note). */
+    scope: text("scope").notNull(),
+    createdAt: now(),
+  },
+  (t) => [uniqueIndex("workspaces_scope_key").on(t.scope)],
+);
+
 /** Which kind of thing a grant is attached to. A closed set of *our own*
  * categories rather than a vendor's, so a real enum is right — same reasoning
  * as `roleGrantSourceEnum`. */
 export const grantResourceKindEnum = pgEnum("grant_resource_kind", [
   "memory",
   "message",
+  "workspace",
 ]);
 
 /** Who a share is made out to. `role` is preferred over `person` wherever a

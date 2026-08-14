@@ -26,8 +26,12 @@ import type { Clock } from "../lib/time.js";
 import type { Jid } from "../transport/types.js";
 import type { Asker, Grant, GrantSubject, ResourceScope } from "./types.js";
 
-/** Which table a grant points at. Mirrors `grantResourceKindEnum`. */
-export type GrantResourceKind = "memory" | "message";
+/** Which table a grant points at. Mirrors `grantResourceKindEnum`.
+ * `"workspace"` (plan 0005 Phase A) points at `workspaces.id`, never at a
+ * scope's serialized string directly — a stable row id is what lets a
+ * workspace be shared exactly like a memory or a message, through this same
+ * table, rather than inventing a second sharing mechanism for it. */
+export type GrantResourceKind = "memory" | "message" | "workspace";
 
 function toGrant(row: typeof scopeGrants.$inferSelect): Grant {
   return {
