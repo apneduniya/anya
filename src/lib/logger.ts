@@ -21,9 +21,6 @@ const REDACT_PATHS = [
   "*.apiSecret",
   "*.accessToken",
   "*.accessTokenSecret",
-  "config.notion.token",
-  "config.publish",
-  "config.listen",
   "config.model.anthropicApiKey",
   "headers.authorization",
   // The dedicated SIM's phone number is longer-lived than the log entries it

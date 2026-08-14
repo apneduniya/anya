@@ -4,11 +4,6 @@
  * Everything is parsed once at boot and handed downward as a typed value, so a
  * missing or malformed variable fails immediately with a readable message rather
  * than surfacing as `undefined` somewhere in a rule three hours later.
- *
- * Secrets are grouped by *failure domain*, not by convenience: `publish` and
- * `listen` are separate objects because the write path and the read path must
- * never share credentials (AGENTS.md rule 3). Keeping them apart in the type
- * makes an accidental cross-wiring a compile error rather than a policy note.
  */
 import { z } from "zod";
 
@@ -174,12 +169,6 @@ const schema = z.object({
       path: ["phoneNumber"],
     }),
 
-  notion: z.object({
-    token: z.string().default(""),
-    tasksDbId: z.string().default(""),
-    eventOpsDbId: z.string().default(""),
-  }),
-
   /**
    * Pipedream Connect (plan 0003) — the single MCP broker replacing per-app
    * servers. Same absent-means-disabled posture as `notion` above: an empty
@@ -214,25 +203,6 @@ const schema = z.object({
      * enough at chapter scale that nothing forces this; see that plan's
      * own R2-pricing correction. */
     retentionDays: positiveInt(365),
-  }),
-
-  /** Write path. Official APIs, real chapter accounts. Never shared with `listen`. */
-  publish: z.object({
-    uploadPostApiKey: z.string().default(""),
-    uploadPostProfile: z.string().default(""),
-    x: z.object({
-      apiKey: z.string().default(""),
-      apiSecret: z.string().default(""),
-      accessToken: z.string().default(""),
-      accessTokenSecret: z.string().default(""),
-    }),
-  }),
-
-  /** Read path. Third-party, read-only. Must never hold an account credential. */
-  listen: z.object({
-    twitterApiIoKey: z.string().default(""),
-    hikerApiKey: z.string().default(""),
-    scrapeCreatorsKey: z.string().default(""),
   }),
 
   model: z.object({
@@ -295,11 +265,6 @@ function read(env: NodeJS.ProcessEnv) {
       phoneNumber: env.WHATSAPP_PHONE_NUMBER,
       commandPrefix: env.WHATSAPP_COMMAND_PREFIX,
     },
-    notion: {
-      token: env.NOTION_TOKEN,
-      tasksDbId: env.NOTION_TASKS_DB_ID,
-      eventOpsDbId: env.NOTION_EVENT_OPS_DB_ID,
-    },
     pipedream: {
       clientId: env.PIPEDREAM_CLIENT_ID,
       clientSecret: env.PIPEDREAM_CLIENT_SECRET,
@@ -313,21 +278,6 @@ function read(env: NodeJS.ProcessEnv) {
       r2BucketName: env.R2_BUCKET_NAME,
       r2Endpoint: env.R2_ENDPOINT,
       retentionDays: env.ANYA_ATTACHMENT_RETENTION_DAYS,
-    },
-    publish: {
-      uploadPostApiKey: env.UPLOAD_POST_API_KEY,
-      uploadPostProfile: env.UPLOAD_POST_PROFILE,
-      x: {
-        apiKey: env.X_API_KEY,
-        apiSecret: env.X_API_SECRET,
-        accessToken: env.X_ACCESS_TOKEN,
-        accessTokenSecret: env.X_ACCESS_TOKEN_SECRET,
-      },
-    },
-    listen: {
-      twitterApiIoKey: env.TWITTERAPI_IO_KEY,
-      hikerApiKey: env.HIKERAPI_KEY,
-      scrapeCreatorsKey: env.SCRAPECREATORS_KEY,
     },
     model: {
       anthropicApiKey: env.ANTHROPIC_API_KEY,

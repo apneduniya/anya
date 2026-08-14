@@ -29,17 +29,6 @@ describe("loadConfig", () => {
     );
   });
 
-  it("keeps write-path and read-path credentials in separate objects", () => {
-    const config = loadConfig({
-      ...minimal,
-      X_API_KEY: "w",
-      HIKERAPI_KEY: "r",
-    });
-    expect(config.publish.x.apiKey).toBe("w");
-    expect(config.listen.hikerApiKey).toBe("r");
-    expect(Object.values(config.listen)).not.toContain("w");
-  });
-
   it("requires a phone number when auth method is pairing (the default)", () => {
     expect(() => loadConfig({ DATABASE_URL: minimal.DATABASE_URL })).toThrow(
       /WHATSAPP_PHONE_NUMBER is required when WHATSAPP_AUTH_METHOD=pairing/,

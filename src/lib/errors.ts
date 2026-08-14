@@ -97,29 +97,3 @@ function defaultRetryable(failure: VendorFailure): boolean {
 
 /** Configuration or wiring is wrong. Never retryable; fail fast at boot. */
 export class ConfigError extends AnyaError {}
-
-/**
- * A guardrail refused an action: the FSM disallowed the rule in this state, the
- * proactive budget was spent, a dedupe key already existed, or a Notion override
- * suppressed it. Expected in normal operation — log at info, never at error.
- */
-export class SuppressedError extends AnyaError {
-  readonly reason: string;
-
-  constructor(reason: string, context: ErrorContext = {}) {
-    super(`suppressed: ${reason}`, context);
-    this.reason = reason;
-  }
-}
-
-/** The asker's role does not permit the requested intent (permissions-and-intents.md). */
-export class NotPermittedError extends AnyaError {
-  readonly intent: string;
-  readonly role: string;
-
-  constructor(intent: string, role: string) {
-    super(`role '${role}' may not '${intent}'`, { intent, role });
-    this.intent = intent;
-    this.role = role;
-  }
-}

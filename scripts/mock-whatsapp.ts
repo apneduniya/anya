@@ -5,13 +5,13 @@
  * no `zaileys` session at all — only the transport is mocked
  * (`src/transport/mock/`). Everything else is real: `identity/`'s trigger
  * gate and capability resolution, `agent/`'s session construction, and (with
- * real credentials in `.env`) a real Claude session and real Notion MCP
- * calls.
+ * real credentials in `.env`) a real Claude session and real Pipedream MCP
+ * calls (plan 0003 — Notion access, like every other third-party app, goes
+ * through a Pipedream connection now, not a dedicated `NOTION_TOKEN`).
  *
  * Usage: `pnpm mock:whatsapp`
  *
- * Needs a real `DATABASE_URL` and, for Notion-capable people, a real
- * `NOTION_TOKEN`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
+ * Needs a real `DATABASE_URL`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
  * `agent/rocky/index.ts`'s `resolveDefaultProvider` checks for a usable
  * `claude` CLI session first (verified empirically, 2026-08-11: a turn
  * succeeds off the CLI's own already-authenticated session, the headless-auth
