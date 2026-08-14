@@ -1,24 +1,20 @@
 /**
  * Drizzle schema.
  *
- * Five things here exist because of specific cases in
- * `agents/architecture/reconciliation.md`, and each was much cheaper to get into
- * the first migration than to retrofit:
+ * Every timestamp is `timestamptz`, and the chapter timezone is config
+ * (`config.chapterTimezone`), never a column default — human-facing date
+ * arithmetic must happen in the chapter's own zone, not UTC.
  *
- * 1. `eventCheckpoints` is keyed by **checkpoint**, not by date (case 7) — a
- *    date-keyed dedupe cannot express "this checkpoint moved", so a rescheduled
- *    event could never un-fire a reminder.
- * 2. `outbox` rows are **per platform**, not per logical post (case 11) —
- *    retrying a fan-out would double-post to the platform that succeeded.
- * 3. `events.notionPageId` is UNIQUE (case 12) — a duplicated Notion page becomes
- *    a detectable second event rather than a silent collision.
- * 4. `events.notionLastEditedTime` is the ETag equivalent for skipping unchanged
- *    pages on reconcile.
- * 5. Every timestamp is `timestamptz`, and the chapter timezone is config, not a
- *    column default (case 14).
+ * Postgres advisory-lock key for leader election lives in `LEADER_LOCK_KEY`:
+ * a VM migration is exactly when two instances briefly run.
  *
- * Postgres advisory-lock key for leader election lives in `LEADER_LOCK_KEY`
- * (case 9): a VM migration is exactly when two instances briefly run.
+ * `agents/architecture/reconciliation.md`'s 14 cases and the `events`/
+ * `eventCheckpoints`/`ruleFirings`/`outbox` schema built for them were removed
+ * 2026-08-14 — never wired to any writer (confirmed empty before dropping,
+ * migration `0021`), superseded by live per-need lookups through whatever
+ * task-tracking app is actually connected (AGENTS.md rule 4) plus standing
+ * automations (`tools/automations/`) for anything proactive. See
+ * `reconciliation.md`'s own added note.
  */
 import { sql } from "drizzle-orm";
 import {
@@ -45,33 +41,6 @@ const ts = (name: string) =>
 const now = () => ts("created_at").notNull().defaultNow();
 
 // ── Enums ────────────────────────────────────────────────────────────────────
-
-/** Lifecycle FSM states (agents/architecture/lifecycle-and-guardrails.md layer 1). */
-export const eventStateEnum = pgEnum("event_state", [
-  "draft",
-  "announced",
-  "promoting",
-  "imminent",
-  "live",
-  "wrapping",
-  "reported",
-  "archived",
-  "cancelled",
-]);
-
-export const platformEnum = pgEnum("platform", [
-  "x",
-  "linkedin",
-  "instagram",
-  "whatsapp",
-]);
-
-export const outboxStatusEnum = pgEnum("outbox_status", [
-  "pending",
-  "sent",
-  "failed",
-  "abandoned",
-]);
 
 /** `evicted` is set by the scheduled age-based cleanup job (chat archive
  * plan Phase 4), never a row delete — the `messages` row and its history
@@ -120,12 +89,6 @@ export const memoryKindEnum = pgEnum("memory_kind", [
   "fact",
   "correction",
   "rapport",
-]);
-
-export const sentimentEnum = pgEnum("sentiment", [
-  "positive",
-  "neutral",
-  "negative",
 ]);
 
 /**
@@ -483,7 +446,7 @@ export const directoryProfiles = pgTable(
     roleRaw: text("role_raw"),
     sourceSystem: text("source_system").notNull(),
     /** The raw sheet row (or future Notion page), archived verbatim — same convention as
-     * `mentions.rawPayload`: lets a normalisation bug be diagnosed without re-fetching. */
+     * `messages.rawPayload`: lets a normalisation bug be diagnosed without re-fetching. */
     rawSourceData: jsonb("raw_source_data"),
     needsReview: boolean("needs_review").notNull().default(false),
     reviewReason: text("review_reason"),
@@ -552,183 +515,6 @@ export const messages = pgTable(
   (t) => [
     index("messages_chat_sent_idx").on(t.chatId, t.sentAt),
     uniqueIndex("messages_chat_provider_key").on(t.chatId, t.providerMessageId),
-  ],
-);
-
-// ── Events ───────────────────────────────────────────────────────────────────
-
-export const events = pgTable(
-  "events",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    /** UNIQUE so a duplicated Notion page is a detectable collision, not a silent merge. */
-    notionPageId: text("notion_page_id").notNull(),
-    title: text("title").notNull(),
-    startsAt: ts("starts_at"),
-    endsAt: ts("ends_at"),
-    state: eventStateEnum("state").notNull().default("draft"),
-    /** The one join key that makes cross-platform listening answerable. */
-    hashtag: text("hashtag"),
-
-    /** Cheap ETag equivalent: skip re-parsing unchanged Notion pages on reconcile. */
-    notionLastEditedTime: ts("notion_last_edited_time"),
-    lastReconciledAt: ts("last_reconciled_at"),
-
-    /**
-     * Overrides mirrored from Notion. Humans edit *intent*, never state (ADR 0005).
-     * Re-read on every `speak()`, not only at reconcile — a Paused flag set 30
-     * seconds ago must be honoured immediately.
-     */
-    paused: boolean("paused").notNull().default(false),
-    skipNextReminder: boolean("skip_next_reminder").notNull().default(false),
-    forceReport: boolean("force_report").notNull().default(false),
-    suppressedRules: jsonb("suppressed_rules")
-      .$type<string[]>()
-      .notNull()
-      .default([]),
-
-    /** Deleted in Notion: stop scheduling, keep history. Never hard-delete (case 13). */
-    orphanedAt: ts("orphaned_at"),
-    createdAt: now(),
-  },
-  (t) => [
-    uniqueIndex("events_notion_page_id_key").on(t.notionPageId),
-    index("events_state_starts_idx").on(t.state, t.startsAt),
-  ],
-);
-
-/**
- * Scheduled lifecycle moments. Keyed by **checkpoint**, so moving an event's date
- * can delete future rows and let them fire again (case 7).
- */
-export const eventCheckpoints = pgTable(
-  "event_checkpoints",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    eventId: uuid("event_id")
-      .notNull()
-      .references(() => events.id, { onDelete: "cascade" }),
-    /** e.g. `t-7d`, `t-1d`, `live`, `t+2h`, `t+24h`, `t+7d`. */
-    checkpoint: text("checkpoint").notNull(),
-    scheduledFor: ts("scheduled_for").notNull(),
-    firedAt: ts("fired_at"),
-    /** Set when the staleness window elapsed and the send was skipped (case 8). */
-    suppressedReason: text("suppressed_reason"),
-  },
-  (t) => [
-    uniqueIndex("event_checkpoints_event_checkpoint_key").on(
-      t.eventId,
-      t.checkpoint,
-    ),
-    index("event_checkpoints_due_idx").on(t.firedAt, t.scheduledFor),
-  ],
-);
-
-/** Dedupe ledger. A row here means "this was decided"; the outbox means "this was sent". */
-export const ruleFirings = pgTable(
-  "rule_firings",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    ruleId: text("rule_id").notNull(),
-    eventId: uuid("event_id").references(() => events.id, {
-      onDelete: "cascade",
-    }),
-    /** `(ruleId, eventId, checkpoint)` — see the header note on case 7. */
-    dedupeKey: text("dedupe_key").notNull(),
-    reason: text("reason").notNull(),
-    stateAtFiring: eventStateEnum("state_at_firing"),
-    firedAt: ts("fired_at").notNull().defaultNow(),
-  },
-  (t) => [
-    uniqueIndex("rule_firings_dedupe_key_key").on(t.dedupeKey),
-    index("rule_firings_rule_fired_idx").on(t.ruleId, t.firedAt),
-  ],
-);
-
-/**
- * Transactional outbox. The dedupe row and the outbox row are written in one
- * transaction; a separate worker sends. One row **per platform** (case 11).
- */
-export const outbox = pgTable(
-  "outbox",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    /** `whatsapp_message` | `social_post` */
-    kind: text("kind").notNull(),
-    platform: platformEnum("platform").notNull(),
-    /** Recipient JID for WhatsApp; account handle for social. */
-    target: text("target").notNull(),
-    payload: jsonb("payload").notNull(),
-    /** Sent to the platform so a retry cannot double-accept. */
-    idempotencyKey: text("idempotency_key").notNull(),
-    status: outboxStatusEnum("status").notNull().default("pending"),
-    attempts: integer("attempts").notNull().default(0),
-    lastError: text("last_error"),
-    ruleFiringId: uuid("rule_firing_id").references(() => ruleFirings.id),
-    createdAt: now(),
-    sentAt: ts("sent_at"),
-  },
-  (t) => [
-    uniqueIndex("outbox_idempotency_key_key").on(t.idempotencyKey),
-    index("outbox_pending_idx").on(t.status, t.createdAt),
-  ],
-);
-
-// ── Listening ────────────────────────────────────────────────────────────────
-
-/**
- * Cached mentions. Required by AGENTS.md rule 5: insight must survive a
- * listening-vendor shutdown, and repeat-attendee and co-tag metrics need local
- * history that cannot be reconstructed later.
- */
-export const mentions = pgTable(
-  "mentions",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    eventId: uuid("event_id").references(() => events.id, {
-      onDelete: "set null",
-    }),
-    platform: platformEnum("platform").notNull(),
-    platformPostId: text("platform_post_id").notNull(),
-    authorHandle: text("author_handle"),
-    authorFollowers: integer("author_followers"),
-    body: text("body").notNull(),
-    postedAt: ts("posted_at"),
-
-    /** Derived by `insights/`: does the post reference one of our handles? */
-    mentionsUs: boolean("mentions_us").notNull().default(false),
-    usedHashtag: boolean("used_hashtag").notNull().default(false),
-    sentiment: sentimentEnum("sentiment"),
-
-    /** Which adapter produced this, and its raw payload — makes a vendor swap auditable. */
-    sourceVendor: text("source_vendor").notNull(),
-    rawPayload: jsonb("raw_payload"),
-    fetchedAt: ts("fetched_at").notNull().defaultNow(),
-  },
-  (t) => [
-    uniqueIndex("mentions_platform_post_key").on(t.platform, t.platformPostId),
-    index("mentions_event_posted_idx").on(t.eventId, t.postedAt),
-  ],
-);
-
-/**
- * Every `@handle` extracted from a mention's text. This table is what answers
- * "who did they tag instead of us" — no vendor sells that as an endpoint; it is
- * post-processing on post text (research §22).
- */
-export const mentionHandles = pgTable(
-  "mention_handles",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    mentionId: uuid("mention_id")
-      .notNull()
-      .references(() => mentions.id, { onDelete: "cascade" }),
-    handle: text("handle").notNull(),
-    isOurs: boolean("is_ours").notNull().default(false),
-  },
-  (t) => [
-    uniqueIndex("mention_handles_mention_handle_key").on(t.mentionId, t.handle),
-    index("mention_handles_handle_idx").on(t.handle),
   ],
 );
 
@@ -1257,6 +1043,20 @@ export const automations = pgTable(
       .notNull()
       .references(() => contacts.jid),
     createdAt: now(),
+    /**
+     * Fixed at creation, same guarantee and same reasoning as
+     * `shareTargets` above — never resolved from a firing's own trigger
+     * payload. Non-null only when this automation was approved to post
+     * directly into one group chat (`tools/automations/output-server.ts`'s
+     * `post_to_group`, mounted only when this is non-null); `null` means
+     * that tool does not exist for this automation's firings at all.
+     *
+     * Deliberately one fixed group, not a list or a name the model could
+     * pick at firing time — the same one-fixed-destination posture that
+     * keeps a firing's blast radius bounded to exactly what a human
+     * approved, applied to a live group chat instead of a private memory.
+     */
+    postTarget: jsonb("post_target").$type<{ groupJid: string } | null>(),
     /** Non-null once revoked — tombstone, same posture as
      * `pipedream_connections.revokedAt`. */
     revokedAt: ts("revoked_at"),
