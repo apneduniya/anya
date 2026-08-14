@@ -23,6 +23,10 @@ auth_info*/
 *.sqlite
 *.sqlite-journal
 
+# Per-scope filesystem workspaces (plan 0005 Phase 2) — real user/scope data
+# and browser profiles (cookies, login state), never source.
+.anya-workspaces/
+
 # Logs
 logs/
 *.log

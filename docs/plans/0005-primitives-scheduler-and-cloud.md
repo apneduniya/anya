@@ -473,7 +473,8 @@ API docs), exposing a small, curated, hand-classified tool set — matching this
 established pattern for every other primitive here (memory, archive, workspace, connections,
 automations are all small self-authored servers wrapping a library directly, never an off-the-shelf
 server with an unreviewed tool surface). This sidesteps the classification-surface problem entirely:
-5 tools, each explicitly reasoned about, rather than 40+ inherited ones.
+11 tools (5 at first ship, 6 more added same day after the competitor comparison below), each
+explicitly reasoned about, rather than 40-70+ inherited ones.
 
 **One real design wrinkle this decision surfaced, not anticipated going in:** point 2 above ("group
 scope confirms *every* action, private confirms only state-changing ones") means browser-tool
@@ -502,10 +503,59 @@ ever the one being automated specifically, a narrower and separate decision from
 | BR9 | **Worst:** a private-scope profile's directory name is derived from something guessable/user-suppliable rather than the scope itself, letting one scope's turn reach another scope's login session | Worst — **closed** | Shipped as a reserved `.browser-profile` subdirectory *inside* that scope's own filesystem workspace (`tools/browser/profile.ts`'s `browserProfileDir`, built on `workspace/paths.ts`'s existing `workspaceRoot`) — the same scope-safe derivation every workspace file path already goes through, not a bespoke second naming scheme (`scopeFingerprint` was considered but wasn't actually needed: nesting inside the real workspace root already gives per-scope uniqueness for free). One real corollary this surfaced: `tools/workspace/server.ts`'s own `list_files`/`read_file`/`write_file`/`delete_file` had to be taught to refuse that reserved path — without that, the filesystem primitive could read or tamper with the browser primitive's raw profile data (cookies, local storage) through a completely different, never-reviewed-for-that tool surface. Live-tested directly (`tools/workspace/server.live.test.ts`'s reserved-path test) |
 | BR10 | A human wants to fully reset a scope's accumulated login state (wrong account, stale session, "log me out of everything") | Bad if no path exists — **closed** | Shipped: `clear_browser_session` — delete-and-recreate that scope's profile directory, self-service, no operator filesystem access needed. Live-tested: wipes a real accumulated cookie, confirmed by revisiting the same page afterward and seeing "first visit" again |
 
+### Tool set widened 2026-08-14 against a real competitor comparison
+
+Per your explicit ask — "compare our browser with other bots' browsers... so Anya doesn't feel left
+out" — researched the real, exact tool/action lists of OpenClaw, Nous Research's Hermes Agent
+(`agent-browser`-based), `vercel-labs/agent-browser`'s own `core` profile, and Microsoft's
+`@playwright/mcp`, verified against primary sources (docs pages, READMEs, and in agent-browser's case
+the actual Rust source constant array, since its README's tool list turned out to be a curated
+sample, not exhaustive).
+
+| Capability | Anya (before) | Anya (now) | OpenClaw | Hermes Agent | agent-browser `core` | playwright-mcp |
+|---|---|---|---|---|---|---|
+| Navigate | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Read page text | ✅ | ✅ | ✅ (snapshot) | ✅ (snapshot) | ✅ (`read`) | ✅ (snapshot) |
+| Click | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Type / fill | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Screenshot | ❌ | ✅ | ✅ | ✅ (vision) | ✅ | ✅ |
+| Scroll | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ (no dedicated tool, even here) |
+| Key press | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Wait for content | ❌ | ✅ | ✅ | ❌ | ✅ (4 tools) | ✅ |
+| Go back | ❌ | ✅ | not confirmed | ✅ | ✅ | ✅ |
+| Go forward | ❌ | ❌ | not confirmed | ❌ | ✅ | ❌ |
+| Select dropdown | ❌ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Hover | ❌ | ❌ | ✅ | ❌ | ❌ (`all`-only) | ✅ |
+| Clear/reset session | ✅ | ✅ | ✅ (profile mgmt) | ❌ | ❌ (partial, `state` profile) | ❌ |
+| Tab/multi-page mgmt | ❌ | ❌ | ✅ | ❌ | ✅ (basic) | ✅ |
+| Arbitrary JS eval | ❌ | ❌ (deliberate) | ✅ | ❌ | ✅ | ✅ |
+| File upload | ❌ | ❌ | not confirmed | ❌ | ❌ (`debug`-only) | ✅ |
+
+**Added 6 tools** (`screenshot`, `scroll`, `press_key`, `wait_for`, `go_back`, `select_option`),
+closing the gap against every compared system's core set except forward-navigation, hover, and tab
+management. **Deliberately still not matching everything**, stated plainly rather than as an
+oversight: arbitrary JS eval (real in 3 of 4 compared systems) is a materially different, higher-risk
+capability than "one more browsing action" — it's a way to bypass every other tool's own boundary,
+not a parity gap to casually close. Multi-tab management is real complexity for low value against
+what Anya is actually asked to do on someone's behalf. File upload (playwright-mcp only) and forward-
+navigation/hover (a minority of the compared systems) are genuinely minor, not majority features being
+skipped. `screenshot` returns a real MCP `ImageContent` block (`{type:"image", data, mimeType}`,
+confirmed against the SDK's own `ImageContentSchema`) — verified this actually reaches the model's
+own vision, not just protocol-valid: a real `pnpm mock:whatsapp` turn asked Anya to screenshot
+`example.com`, and she correctly described the page's actual visual layout ("a plain little page,
+just the heading... sitting on a grey background"), not a generic non-answer.
+
+Classification: `press_key`/`select_option` joined the gated (write) tier — a key press routinely
+submits a form (Enter after typing into search), and a dropdown selection is the same class of state
+change `click`/`type_text` are already gated for. `screenshot`/`scroll`/`wait_for`/`go_back` joined
+the read tier — none of them mutate anything a group-scope's higher confirmation bar needs to catch,
+in the private-scope case; the existing group-scope "confirm everything" rule already covers them for
+free since it isn't a per-tool allowlist.
+
 ### Exit criteria
 
 ✅ **Met, 2026-08-14, real Chromium + real Postgres, not mocks of either** —
-`src/tools/browser/server.live.test.ts` (6 tests): navigate/read_page against a real page
+`src/tools/browser/server.live.test.ts` (7 tests): navigate/read_page against a real page
 (`example.com`) returns real title/text; **persistence proved genuinely end-to-end** — a real cookie
 set by a first server instance is read back as "returning visitor" by a *second, separate*
 `startBrowserToolServer` call against the same scope (proving the on-disk profile persists, not an
@@ -513,15 +563,35 @@ in-memory browser process); two different scopes' profiles proved fully separate
 contamination on the same cookie test); `clear_browser_session` proved to actually delete the profile
 directory (confirmed both by a direct filesystem check and by revisiting the same page afterward and
 seeing "first visit" again); entitlement proved both ways (a non-member of a group gets `null` — no
-server at all — a real member gets one). `tools/workspace/server.live.test.ts` gained one more test
-proving the reserved-path cross-primitive guard (BR9) holds over the real wire protocol.
+server at all — a real member gets one); the six new tools proved together in one real sequence
+(navigate → scroll → select_option → click → type_text → press_key → wait_for → screenshot → navigate
+→ go_back) against a locally-hosted, controllable test page. `tools/workspace/server.live.test.ts`
+gained one more test proving the reserved-path cross-primitive guard (BR9) holds over the real wire
+protocol.
 
-**One real bug the live tests caught in the test harness itself, not the feature** — worth recording
-since it's the kind of mistake this exact test shape invites: the first version of the persistence
-test used a session cookie (no `Max-Age`), which every real browser correctly discards on restart —
-that's standard, correct behaviour, not a defect. A quick isolated Playwright repro
-(`chromium.launchPersistentContext` called twice against the same profile dir, once with a session
-cookie and once with `Max-Age=3600`) confirmed the test's cookie was the problem, not the feature.
+**Two real bugs the live tests caught — one in the test harness, one in production docs, neither in
+the primitive's own logic:**
+
+1. The first version of the persistence test used a session cookie (no `Max-Age`), which every real
+   browser correctly discards on restart — standard, correct behaviour, not a defect. A quick isolated
+   Playwright repro (`launchPersistentContext` called twice, once with a session cookie and once with
+   `Max-Age=3600`) confirmed the test's cookie was the problem, not the feature.
+2. **A real, production-relevant one, found only by actually running `pnpm mock:whatsapp` end to end**
+   (per your explicit ask, not something a `*.live.test.ts` file could have caught): Anya refused to
+   use the real `navigate` tool on the first real attempt, saying her "own project notes say no
+   browsing tool has actually been built for her yet." Root cause: `AGENTS.md`'s STATUS paragraph was
+   stale — it still said "everything above [`tools/automations/`] does not yet [exist]," written
+   before this phase shipped, and the `claude` CLI (this project's `claude-cli` provider) auto-loads
+   `CLAUDE.md`→`AGENTS.md` as project context on **every** turn, independent of and *on top of* this
+   codebase's own constructed `systemPrompt`. Anya correctly noticed the contradiction between her
+   real tool list and her own stale project notes and asked rather than guessed — the right behaviour,
+   pointed at a real bug. Fixed by updating `AGENTS.md`'s STATUS line and adding real module-
+   description bullets for `src/workspace/`/`src/tools/browser/`; re-ran the identical prompt and Anya
+   correctly called `navigate`, got the real page, and reported it accurately, closing with "Anya's
+   own project notes just got updated today... that earlier confusion is resolved." **This is a
+   standing risk for every future phase, not a one-off**: `AGENTS.md`'s STATUS paragraph must be kept
+   current whenever a new module ships, or the next primitive will hit the identical refusal for the
+   identical reason.
 
 Confirmation classification was live-tested at the unit level (`tool-classification.test.ts`) rather
 than by driving a real chat confirmation round-trip through natural-language DM text — the "always
@@ -530,11 +600,10 @@ same generic `pending_confirmations` mechanism every other write-classified tool
 through and already has its own live coverage (`confirmation.live.test.ts`,
 `share-confirmation.live.test.ts`); nothing new needed proving there.
 
-Not verified this round, and worth naming rather than silently skipping: a full `pnpm mock:whatsapp`
-round trip where a live model genuinely chooses to call `navigate` mid-conversation. Everything below
-the model's own tool-selection — the server, the persistence, the entitlement check, the
-classification, the confirmation gate — is real and proven; whether a live Claude session reliably
-reaches for this tool when asked is a prompting/UX question or, at minimum, a separate real chat run.
+**Verified this round, closing the one gap the previous draft named**: a full `pnpm mock:whatsapp`
+round trip where a live model genuinely chose to call `navigate` (and separately, `screenshot`)
+mid-conversation, unprompted beyond a plain-language request — not scripted, not asserted, a real
+Claude CLI turn against the real tool server.
 
 ---
 
@@ -689,7 +758,7 @@ open question (§2) it's waiting on.
 | PR6 | Usage/cost tracking (cap-check-before-start, fail-closed-on-metering-outage) | 3 | ⚠️ Blocked on Q2 (cap shape) | Deliberately split from the broker below — usage tracking has value **today**, gating existing Pipedream/automation calls, and doesn't need Q1 (broker implementation) answered first |
 | PR7 | Credential broker (egress injection, named accounts) | 3 | ⚠️ Blocked on Q1 (broker impl.) + ideally Q4 (cloud-first sequencing) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal). Still the highest-stakes single PR in this plan — recommend it lands after Phase 7's infra is real |
 | PR8 | Shell/exec primitive, reusing Claude Code's own native Bash + settings-file sandbox | 4 | ⚠️ Blocked on a small real vendor patch (`claude-cli/src/options.ts` needs a `--settings` passthrough) + PR7 | **Design corrected 2026-08-14** — not a bespoke MCP exec server; see Phase 4's Goal |
-| PR9+PR10 | Browser primitive, ambient per-scope profile — both the anonymous/research path and the authenticated/action path, plus `clear_browser_session` | 5 | ✅ **Shipped 2026-08-14, fully** (`src/tools/browser/`) | Shipped as one PR rather than split, since the engine-choice decision (question 6) settled before either path was built and a self-authored 5-tool server doesn't split cleanly along that line the way an off-the-shelf 40-tool server might have. Never depended on PR7 (Phase 5's Goal) |
+| PR9+PR10 | Browser primitive, ambient per-scope profile — both the anonymous/research path and the authenticated/action path, plus `clear_browser_session`, widened same-day to 11 tools after a real competitor comparison | 5 | ✅ **Shipped 2026-08-14, fully** (`src/tools/browser/`) | Shipped as one PR rather than split, since the engine-choice decision (question 6) settled before either path was built and a self-authored server doesn't split cleanly along that line the way an off-the-shelf 40-tool server might have. Never depended on PR7 (Phase 5's Goal). Verified via a real `pnpm mock:whatsapp` round trip, not just live tests |
 | PR11 | Skills loader (`SKILL.md`, progressive disclosure) | 6 | ✅ Ready | Independent of PR1; can land before or after it |
 | PR12 | Cloud: real instance + documented same-day redeploy runbook | 7 | ⚠️ Blocked on Q3 (account ownership) | Infra-as-a-PR: the runbook itself belongs in `agents/workflows/`, reviewable as a doc + scripts even without a live instance attached to the review |
 | PR13 | Cloud: secret-rotation drill, executed and documented | 7 | Depends on PR12 | Separate from PR12 because "the runbook exists" and "the runbook was actually run once" are different claims, and plan 0005 §"Phase 7 exit criteria" requires both |

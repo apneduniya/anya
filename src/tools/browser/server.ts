@@ -1,12 +1,47 @@
+/// <reference lib="dom" />
+// The line above brings in `window`/`document` types for this file only
+// (the project's own tsconfig deliberately has no "dom" in `lib` — this is
+// a Node process, not a browser) — needed because `scroll`'s
+// `page.evaluate` callback below runs *inside* the real browser Playwright
+// controls, not in this Node process, even though it's typechecked
+// alongside everything else in this file.
 /**
  * The self-authored MCP server behind the browser automation primitive
  * (plan 0005 Phase 5) — `navigate`, `read_page`, `click`, `type_text`,
- * `clear_browser_session`. Same closed-over-identity discipline as every
- * other self-authored server here (`tools/memory/server.ts`'s header note
- * on why that isn't optional), with one real architectural difference from
- * the rest: this is the one primitive that manages a real, stateful
- * external process (a Chromium instance), not just a database/filesystem
- * read or write.
+ * `screenshot`, `scroll`, `press_key`, `wait_for`, `go_back`,
+ * `select_option`, `clear_browser_session`. Same closed-over-identity
+ * discipline as every other self-authored server here (`tools/memory/
+ * server.ts`'s header note on why that isn't optional), with one real
+ * architectural difference from the rest: this is the one primitive that
+ * manages a real, stateful external process (a Chromium instance), not
+ * just a database/filesystem read or write.
+ *
+ * **Tool set widened 2026-08-14 against a real competitive comparison**
+ * (OpenClaw, Nous Research's Hermes Agent, `vercel-labs/agent-browser`,
+ * Microsoft's `@playwright/mcp` — all real, all verified directly against
+ * their own docs/source, not recalled). The original 5-tool set covered
+ * navigate/read/click/type/clear-session but was missing several actions
+ * present in every one of those four: a screenshot, scrolling, a raw key
+ * press (Enter after typing into a search box is a very ordinary browsing
+ * action none of the original 5 tools could do), waiting for dynamic
+ * content, back-navigation, and selecting a `<select>` dropdown option —
+ * none of which `click`/`type_text` alone can express. Added those six;
+ * deliberately still **not** matching everything every competitor has —
+ * see this file's own reasoning below on what was left out and why.
+ *
+ * **Deliberately still excluded, and why, so this isn't read as an
+ * oversight:** arbitrary JS evaluation (real in OpenClaw/agent-browser/
+ * playwright-mcp) is a materially different, higher-risk capability than
+ * anything else here — it is not "one more browsing action," it is a way
+ * to bypass every other tool's own boundary, and adding it would need its
+ * own deliberate risk discussion, not a drive-by parity fix. Multi-tab
+ * management (real in OpenClaw/agent-browser/playwright-mcp) is real
+ * complexity with low value for what Anya is actually asked to do on
+ * someone's behalf; file upload (playwright-mcp only) and download
+ * handling (OpenClaw only) are genuinely niche across the comparison set,
+ * not a majority feature being skipped. If any of these turn out to be
+ * needed in practice, they're additive later — nothing about the tool set
+ * below forecloses it.
  *
  * **No cross-scope selector, unlike `tools/workspace/server.ts`.** A turn
  * only ever reaches its own *ambient* profile (`workspace/scope.ts`'s
@@ -63,6 +98,12 @@ export const BROWSER_TOOL_NAMES = [
   "read_page",
   "click",
   "type_text",
+  "screenshot",
+  "scroll",
+  "press_key",
+  "wait_for",
+  "go_back",
+  "select_option",
   "clear_browser_session",
 ] as const;
 
@@ -309,6 +350,219 @@ export async function startBrowserToolServer(
         };
       }
       return { content: [{ type: "text", text: "Done — typed it in." }] };
+    },
+  );
+
+  mcp.registerTool(
+    "screenshot" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Takes a screenshot of the currently open page and returns it as an image. Use this when " +
+        "text alone doesn't answer the question — a layout, a chart, an image-heavy page, or " +
+        "confirming what something actually looks like. Use navigate first if nothing is open yet.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      let png: Buffer;
+      try {
+        png = await page.screenshot({ type: "png" });
+      } catch {
+        return {
+          content: [
+            { type: "text", text: "Couldn't capture a screenshot of the current page." },
+          ],
+        };
+      }
+      return {
+        content: [
+          { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+        ],
+      };
+    },
+  );
+
+  mcp.registerTool(
+    "scroll" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Scrolls the currently open page. direction is 'down', 'up', 'top', or 'bottom'. Use this " +
+        "to reach content below the fold that read_page's current view didn't show.",
+      inputSchema: {
+        direction: z
+          .enum(["down", "up", "top", "bottom"])
+          .describe("Which way to scroll."),
+      },
+    },
+    async ({ direction }) => {
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      await page.evaluate((dir) => {
+        if (dir === "top") window.scrollTo(0, 0);
+        else if (dir === "bottom") window.scrollTo(0, document.body.scrollHeight);
+        else window.scrollBy(0, dir === "down" ? window.innerHeight : -window.innerHeight);
+      }, direction);
+      const text = await readVisibleText(page);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Scrolled ${direction}. Visible text now:\n\n${truncated(text)}`,
+          },
+        ],
+      };
+    },
+  );
+
+  mcp.registerTool(
+    "press_key" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Presses a single keyboard key on the currently open page — e.g. 'Enter' to submit a " +
+        "search box after type_text, or 'Escape' to close a dialog. Use Playwright's own key " +
+        'names (e.g. "Enter", "Tab", "Escape", "ArrowDown").',
+      inputSchema: {
+        key: z.string().min(1).describe('The key name, e.g. "Enter", "Tab", "Escape".'),
+      },
+    },
+    async ({ key }) => {
+      const quotaRefusal = await refuseIfOverQuota();
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      try {
+        await page.keyboard.press(key);
+      } catch {
+        return {
+          content: [{ type: "text", text: `"${key}" isn't a recognised key name.` }],
+        };
+      }
+      return { content: [{ type: "text", text: `Done — pressed ${key}.` }] };
+    },
+  );
+
+  mcp.registerTool(
+    "wait_for" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Waits for specific visible text to appear on the currently open page, up to 10 seconds — " +
+        "use this after an action that loads content dynamically (a search, a form submit) before " +
+        "reading the page, instead of guessing whether it's ready yet.",
+      inputSchema: {
+        text: z.string().min(1).describe("The visible text to wait for."),
+      },
+    },
+    async ({ text }) => {
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      try {
+        await page
+          .getByText(text)
+          .first()
+          .waitFor({ state: "visible", timeout: 10_000 });
+      } catch {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `"${text}" never showed up on the page within 10 seconds.`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: `"${text}" appeared.` }] };
+    },
+  );
+
+  mcp.registerTool(
+    "go_back" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Goes back to the previously open page in this conversation's browser, like a browser's " +
+        "back button. Returns the new page's title and visible text.",
+      inputSchema: {},
+    },
+    async () => {
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      await page.goBack({ timeout: 15_000 }).catch(() => null);
+      const title = await page.title();
+      const text = await readVisibleText(page);
+      return {
+        content: [{ type: "text", text: `${title}\n\n${truncated(text)}` }],
+      };
+    },
+  );
+
+  mcp.registerTool(
+    "select_option" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Chooses an option in a dropdown (<select>) element on the currently open page. selector " +
+        "is a Playwright-style CSS selector for the dropdown; value is the option's value or " +
+        "visible label. Call read_page first to see what's on the page.",
+      inputSchema: {
+        selector: z.string().min(1).describe("A CSS selector for the <select> element."),
+        value: z.string().describe("The option's value or visible text to select."),
+      },
+    },
+    async ({ selector, value }) => {
+      const quotaRefusal = await refuseIfOverQuota();
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (!context) {
+        return {
+          content: [
+            { type: "text", text: "Nothing is open yet — use navigate first." },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      try {
+        await page.selectOption(selector, { label: value }).catch(() =>
+          page.selectOption(selector, value),
+        );
+      } catch {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Couldn't find "${selector}" or the option "${value}" on the current page.`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: `Done — selected "${value}".` }] };
     },
   );
 

@@ -36,6 +36,7 @@ const config = loadConfig();
 let handle: DbHandle;
 let baseDir: string;
 let cookiePage: { readonly url: string; close(): Promise<void> };
+let formPage: { readonly url: string; close(): Promise<void> };
 
 const owner = toJid("919876500181@s.whatsapp.net");
 const other = toJid("919876500182@s.whatsapp.net");
@@ -88,6 +89,49 @@ function startCookiePage(): Promise<{ readonly url: string; close(): Promise<voi
   });
 }
 
+/** A page with a scrollable tall section, a `<select>`, a search input, and
+ * a link — exercises `scroll`/`select_option`/`press_key`/`wait_for`/
+ * `go_back`/`screenshot` against real, controllable DOM, not a third-party
+ * site whose markup could change out from under this test. */
+function startFormPage(): Promise<{ readonly url: string; close(): Promise<void> }> {
+  const server: HttpServer = createServer((req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    if (req.url === "/page2") {
+      res.end(`<!doctype html><html><body>second page</body></html>`);
+      return;
+    }
+    res.end(
+      `<!doctype html><html><body>
+        <div style="height:2000px">tall content</div>
+        <p id="bottom-marker">bottom marker reached</p>
+        <select id="fruit"><option value="apple">Apple</option><option value="banana">Banana</option></select>
+        <input id="search" />
+        <div id="search-result" style="display:none">search submitted</div>
+        <script>
+          document.getElementById('search').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') document.getElementById('search-result').style.display = 'block';
+          });
+        </script>
+        <a href="/page2">go to page 2</a>
+      </body></html>`,
+    );
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        reject(new Error("failed to bind form test page"));
+        return;
+      }
+      resolve({
+        url: `http://127.0.0.1:${address.port}/`,
+        close: () => new Promise((res2) => server.close(() => res2())),
+      });
+    });
+  });
+}
+
 async function connectClient(url: string): Promise<Client> {
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(url));
@@ -110,10 +154,12 @@ beforeAll(async () => {
     path.join(os.tmpdir(), "anya-browser-server-live-"),
   );
   cookiePage = await startCookiePage();
+  formPage = await startFormPage();
 });
 
 afterAll(async () => {
   await cookiePage.close();
+  await formPage.close();
   await handle.close();
   await fs.rm(baseDir, { recursive: true, force: true });
 });
@@ -146,6 +192,75 @@ describe("startBrowserToolServer (live)", () => {
       await server.close();
     }
   }, 30_000);
+
+  it("exercises scroll, select_option, press_key, wait_for, go_back, and screenshot for real", async () => {
+    const scopeOwner = toJid("919876500187@s.whatsapp.net");
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: scopeOwner,
+      asker: asker(scopeOwner),
+      turn: { kind: "dm", peerJid: scopeOwner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: formPage.url },
+      });
+
+      const scrolled = await client.callTool({
+        name: "scroll",
+        arguments: { direction: "bottom" },
+      });
+      expect(textOf(scrolled)).toContain("bottom marker reached");
+
+      const selected = await client.callTool({
+        name: "select_option",
+        arguments: { selector: "#fruit", value: "banana" },
+      });
+      expect(textOf(selected)).toContain("Done");
+
+      await client.callTool({
+        name: "click",
+        arguments: { selector: "#search" },
+      });
+      await client.callTool({
+        name: "type_text",
+        arguments: { selector: "#search", text: "hello" },
+      });
+      await client.callTool({ name: "press_key", arguments: { key: "Enter" } });
+
+      const waited = await client.callTool({
+        name: "wait_for",
+        arguments: { text: "search submitted" },
+      });
+      expect(textOf(waited)).toContain("search submitted");
+
+      const screenshot = await client.callTool({
+        name: "screenshot",
+        arguments: {},
+      });
+      const imageContent = (
+        screenshot as { content: Array<{ type: string; data?: string; mimeType?: string }> }
+      ).content;
+      expect(imageContent[0]?.type).toBe("image");
+      expect(imageContent[0]?.mimeType).toBe("image/png");
+      expect(imageContent[0]?.data?.length ?? 0).toBeGreaterThan(100);
+
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: `${formPage.url}page2` },
+      });
+      const wentBack = await client.callTool({ name: "go_back", arguments: {} });
+      expect(textOf(wentBack)).toContain("bottom marker reached");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 60_000);
 
   it("persists a real cookie in the on-disk profile across two separate server instances", async () => {
     const scopeOwner = toJid(

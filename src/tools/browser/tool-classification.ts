@@ -7,8 +7,9 @@
  *
  * This is a direct, deliberate translation of your own stated rule: a
  * private-scope profile is "more or less fine" — only a state-changing
- * action (`click`/`type_text`/`clear_browser_session`) needs confirmation,
- * the same read/write split every other primitive here uses. A group-scope
+ * action (`click`/`type_text`/`press_key`/`select_option`/
+ * `clear_browser_session`) needs confirmation, the same read/write split
+ * every other primitive here uses. A group-scope
  * profile gets a strictly higher bar: **every** action is confirmed,
  * including a bare `navigate`/`read_page`, because a shared, credential-
  * bearing browser session is a materially bigger blast radius than a
@@ -33,10 +34,22 @@ export type BrowserToolClassification = "read" | "write";
  * `tools/memory/tool-classification.ts`'s own documented lesson: a
  * write-list with reads as the fallback fails *open*, not closed, since an
  * unclassified name (a future tool nobody has reviewed yet) would silently
- * land in `preApprovedTools`. `navigate`/`read_page` are the only tools with
- * no side effect at all — everything else defaults to the gated path.
+ * land in `preApprovedTools`. `screenshot`/`scroll`/`wait_for`/`go_back`
+ * have no side effect on anything but the local viewport/history, the same
+ * tier as `navigate`/`read_page`. `press_key` and `select_option` stay
+ * gated — a key press routinely submits a form (Enter in a search box) and
+ * a dropdown selection is exactly the kind of state change `click`/
+ * `type_text` are already gated for, so treating them any differently
+ * would just be a naming-based loophole around the same rule.
  */
-const READ_TOOLS = new Set(["navigate", "read_page"]);
+const READ_TOOLS = new Set([
+  "navigate",
+  "read_page",
+  "screenshot",
+  "scroll",
+  "wait_for",
+  "go_back",
+]);
 
 export function classifyBrowserTool(
   toolName: string,

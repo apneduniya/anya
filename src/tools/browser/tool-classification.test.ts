@@ -10,12 +10,18 @@ describe("classifyBrowserTool", () => {
     const scope = { kind: "private" as const, ownerJid: owner };
     expect(classifyBrowserTool("navigate", scope)).toBe("read");
     expect(classifyBrowserTool("read_page", scope)).toBe("read");
+    expect(classifyBrowserTool("screenshot", scope)).toBe("read");
+    expect(classifyBrowserTool("scroll", scope)).toBe("read");
+    expect(classifyBrowserTool("wait_for", scope)).toBe("read");
+    expect(classifyBrowserTool("go_back", scope)).toBe("read");
   });
 
   it("private scope: state-changing tools are write", () => {
     const scope = { kind: "private" as const, ownerJid: owner };
     expect(classifyBrowserTool("click", scope)).toBe("write");
     expect(classifyBrowserTool("type_text", scope)).toBe("write");
+    expect(classifyBrowserTool("press_key", scope)).toBe("write");
+    expect(classifyBrowserTool("select_option", scope)).toBe("write");
     expect(classifyBrowserTool("clear_browser_session", scope)).toBe("write");
   });
 

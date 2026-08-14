@@ -20,9 +20,14 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
 > images + `transport/mock/` (ADR 0012), an extensible trigger-rule pipeline
 > (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
-> ADR 0013), and `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
+> ADR 0013), `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
 > (plan 0004 — standing, chat-created automations: a schedule/event trigger, a narrow-tool-surface
-> agent firing, deterministic post-firing sharing) exist; everything above them does not yet. Paths marked *planned*
+> agent firing, deterministic post-firing sharing), and — **added 2026-08-14, plan 0005 Phases 2
+> and 5** — `src/workspace/` + `tools/workspace/` (a persistent, scope-isolated filesystem
+> workspace, with backup/restore via `scripts/{backup-workspaces,restore-workspace}.ts`) and
+> `src/tools/browser/` (a real, persistent, ambient Chromium profile per scope, via Playwright —
+> off by default, `ANYA_BROWSER_ENABLED=true` plus `npx playwright install chromium` on the host)
+> exist; everything above them does not yet. Paths marked *planned*
 > below describe the agreed target, not the current tree — **verify a path exists before
 > referencing it.**
 
@@ -109,12 +114,42 @@ Application layout — **built** vs *planned*:
   `GrantSubject` (who a share names — person/role/group), and the serialized column form;
   `visible.ts`'s `visibleTo`/`isEntitled`/`roomAllows` is the one predicate every scoped read now
   calls; `grants.ts`'s `insertGrant` is the one function every share now writes through
-  (`scope_grants`, polymorphic over `resourceKind: "memory" | "message"`), enforcing the
-  widen-to-a-group-you're-not-in attenuation rule reused by `tools/connections/` and
+  (`scope_grants`, polymorphic over `resourceKind: "memory" | "message" | "workspace"`), enforcing
+  the widen-to-a-group-you're-not-in attenuation rule reused by `tools/connections/` and
   `tools/automations/` alike; `share.ts`'s `shareMemory` is memory's own entry point into it;
   `audience.ts` describes a resource's current audience back to a person in plain language. A
   barrel (`index.ts`) is the only import surface — nothing outside this module reaches into
   `types.ts`/`derive.ts`/`visible.ts` directly.
+- **`src/workspace/`** (plan 0005 Phase 2) - a persistent filesystem workspace, one per
+  `ResourceScope` (not per person or per turn — `workspaces` table, `getOrCreateWorkspaceId`),
+  sharable via `scope_grants` exactly like a memory. `paths.ts`/`store.ts` do real path-traversal
+  and quota enforcement (real symlink resolution via `fs.realpath`, not just string checks —
+  verified against a real bug class); `access.ts`'s `canAccessWorkspace` reuses
+  `scope/visible.ts`'s `visibleTo` plus a `grantedIntoGroup`-equivalent room-widening check the
+  generic predicate alone doesn't provide; `scope.ts`'s `ambientWorkspaceScope` maps a turn to its
+  own default workspace (a DM's private one, or the current group's shared one); `backup.ts` +
+  `scripts/{backup-workspaces,restore-workspace}.ts` snapshot a scope's files to the same R2 bucket
+  `attachments/` uses, since the workspace directory lives only on the disposable host VM (ADR
+  0004) with nothing else durable behind it. `tools/workspace/server.ts` is the MCP tool-server
+  layer (`list_files`/`read_file` read, `write_file`/`delete_file` write-confirmation-gated),
+  defaulting to a turn's ambient workspace with an optional scope selector
+  (private/group-by-label/organisers) to reach a shared one, and refusing to expose
+  `tools/browser/`'s reserved `.browser-profile` subdirectory through any of its four tools.
+- **`src/tools/browser/`** (plan 0005 Phase 5) - `navigate`/`read_page` (read) and
+  `click`/`type_text`/`clear_browser_session` (write, confirmation-gated), on a real, persistent,
+  ambient Chromium profile per scope via Playwright's `chromium.launchPersistentContext` — never
+  broker-injected credentials; a human logs in themselves, the same way they would in their own
+  browser, and the login state simply carries over between turns. The profile lives at a reserved
+  path (`profile.ts`'s `browserProfileDir`) *inside* that scope's own `src/workspace/` directory,
+  reusing its scope isolation, quota, and `canAccessWorkspace` entitlement check rather than a
+  second access-control system. One real difference from every other tool-classifier in this
+  codebase: `tool-classification.ts`'s `classifyBrowserTool` takes the target scope, not just the
+  tool name — a group-scope profile confirms *every* action, including a bare read, since it's a
+  shared, credential-bearing session; a private-scope profile confirms only the state-changing
+  ones. No cross-scope selector for v1 — a group profile is always human-created, never by Anya,
+  so there's no natural "reach a group's profile from a DM" case yet to support. Off by default
+  (`ANYA_BROWSER_ENABLED`) since it requires a real Chromium binary on the host
+  (`npx playwright install chromium`), not just a missing credential.
 - **`src/embeddings/`** (ADR 0014) - the `Embedder` port, one method (`embed`), 512 dimensions
   (`EMBEDDING_DIMENSIONS`, chosen over the model's 1,536 default to bound Neon's free-tier storage
   cost — changing it invalidates every stored vector). `openai/` is the only real adapter
