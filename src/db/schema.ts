@@ -1161,3 +1161,57 @@ export const automationRuns = pgTable(
   },
   (t) => [index("automation_runs_automation_idx").on(t.automationId)],
 );
+
+// ── Credential broker (plan 0005 Phase 3) ───────────────────────────────────
+
+/**
+ * A named account's secret, scoped and encrypted at rest — `broker/
+ * repository.ts`'s own module, the only code that reads or writes this
+ * table. Decided 2026-08-14: a self-hosted encrypted table (`pgcrypto`),
+ * not AWS Secrets Manager or a dedicated secrets-broker product — see plan
+ * 0005 Phase 3's "Design decisions" section for the full reasoning and the
+ * accepted tradeoff (the app process itself holds the decryption key,
+ * passed in as application config, never stored in this table or anywhere
+ * in the database).
+ *
+ * `encryptedSecret` is `text`, not a bytea column — drizzle-orm/pg-core has
+ * no built-in binary column type, so the value is `pgp_sym_encrypt`'s bytea
+ * output, base64-encoded at the SQL level (`encode(...,'base64')` /
+ * `decode(...,'base64')` bridge it back), never decoded or re-encoded in
+ * application code.
+ *
+ * More than one credential can exist per scope at once — plan 0001 R-A3,
+ * "named accounts, never bare scope" (the chapter's shared Twitter and a
+ * member's own personal Gmail are two different `accountName`s, possibly in
+ * the same scope). Rotation inserts a fresh row and revokes the old one
+ * rather than updating in place — the same tombstone posture `scope_grants`/
+ * `pipedream_connections` already use, so a credential's own history
+ * survives being rotated.
+ */
+export const brokerCredentials = pgTable(
+  "broker_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Serialized `ResourceScope` (`scope/types.ts`'s `serializeScope`) —
+     * the same column shape `workspaces.scope` already uses. */
+    scope: text("scope").notNull(),
+    accountName: text("account_name").notNull(),
+    encryptedSecret: text("encrypted_secret").notNull(),
+    createdByJid: text("created_by_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    createdAt: now(),
+    /** Non-null once revoked or rotated. Revocation stops future retrieval;
+     * it cannot recall a secret already injected into a past command
+     * (the same "cannot un-deliver a copy" posture `scope_grants.revokedAt`
+     * already documents for shares). */
+    revokedAt: ts("revoked_at"),
+  },
+  (t) => [
+    index("broker_credentials_scope_account_idx").on(
+      t.scope,
+      t.accountName,
+      t.revokedAt,
+    ),
+  ],
+);

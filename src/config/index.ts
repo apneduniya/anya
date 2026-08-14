@@ -235,6 +235,20 @@ const schema = z.object({
     enabled: bool.default(false),
   }),
 
+  /**
+   * The credential broker (plan 0005 Phase 3) — a self-hosted, `pgcrypto`-
+   * encrypted table (`broker_credentials`), decided 2026-08-14 over AWS
+   * Secrets Manager or a dedicated secrets-broker product. Absent-means-
+   * disabled, same posture as every other secret in this file: an empty
+   * key means `broker/repository.ts` refuses to store or retrieve anything
+   * (a loud `ConfigError` at the point of use, not a silent no-op), rather
+   * than this failing boot on a deployment that has no shell/exec primitive
+   * yet to need it.
+   */
+  broker: z.object({
+    encryptionKey: z.string().default(""),
+  }),
+
   model: z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
@@ -315,6 +329,9 @@ function read(env: NodeJS.ProcessEnv) {
     },
     browser: {
       enabled: env.ANYA_BROWSER_ENABLED,
+    },
+    broker: {
+      encryptionKey: env.BROKER_ENCRYPTION_KEY,
     },
     model: {
       anthropicApiKey: env.ANTHROPIC_API_KEY,

@@ -336,6 +336,45 @@ shape, following the `manage_roles`/`manage_connections` precedent) — but that
 `identity/capabilities.ts`'s `CAPABILITY_KEYS`, which is a deliberate, reviewed list (ADR 0008), not
 something to add casually.
 
+### ✅ Broker storage layer shipped 2026-08-14 — `src/broker/`
+
+The credential-broker half of this phase (item 1 above) is built: `src/broker/repository.ts`'s
+`storeCredential`/`retrieveCredential`/`listCredentials`/`revokeCredential`, backed by a new
+`broker_credentials` table (`pgcrypto`'s `pgp_sym_encrypt`/`pgp_sym_decrypt`, base64-bridged through a
+plain `text` column since `drizzle-orm/pg-core` has no built-in binary column type). The encryption
+key lives in application config (`config.broker.encryptionKey`/`BROKER_ENCRYPTION_KEY`), never in the
+database — absent-means-disabled, same posture as every other secret in `config/index.ts`, refusing
+loudly (`ConfigError`) at the point of use rather than failing boot on a deployment with no shell/exec
+primitive yet to need it. Rotation (storing a new secret under an already-used name) revokes the old
+row and inserts a fresh one rather than updating in place, matching `scope_grants`'s own tombstone
+posture, so a credential's history survives being rotated. More than one named credential can exist
+per scope at once (plan 0001 R-A3), scoped by the same `ResourceScope`/`serializeScope` vocabulary
+every other primitive here already uses.
+
+**Deliberately not yet built: any chat-facing tool to store/list/revoke a credential.** This is the
+storage layer only, built ahead of its consumer — the same "pure module before its tool-server layer"
+order `workspace/` already established. What a human-facing "connect an account" tool should actually
+look like (how a name is chosen, what gets confirmed) depends on how Phase 4's exec primitive actually
+wants to consume a credential, which isn't built yet either — building that tool surface now would be
+guessing at an interface with no real caller to validate it against.
+
+**Usage/cost tracking (item 2) remains fully unbuilt** — blocked on the still-open cap-shape question
+above, unaffected by today's broker work.
+
+### Exit criteria (broker storage layer only — usage tracking's own criteria are still pending Q2)
+
+✅ **Met, 2026-08-14, real Postgres with the real `pgcrypto` extension enabled, not a mock**:
+`src/broker/repository.live.test.ts` (9 tests) — a real secret round-trips through real encryption and
+decryption; the stored ciphertext is verified to never contain the plaintext, read directly off the
+row; **the wrong encryption key genuinely fails to decrypt** (`pgp_sym_decrypt`'s own integrity check
+throws, confirmed real rather than assumed — this was a real hypothesis tested, not guessed);
+rotation-not-overwrite proved by checking both rows exist afterward with only one active; revocation
+proved both ways (returns `true` when something was revoked, `false` on a second attempt, and a
+revoked credential is genuinely unretrievable afterward); `listCredentials` proved to never expose a
+secret value even in its own JSON-serialized output; two different scopes under the same account name
+proved not to collide; a missing encryption key proved to throw a clear, named `ConfigError` from both
+`storeCredential` and `retrieveCredential`.
+
 ### Edge cases
 
 | # | Scenario | Best → worst | Handling |
@@ -809,7 +848,7 @@ open question (§2) it's waiting on.
 | PR4 | Heartbeat + standing intents (with TTL) | 1 | ⚠️ Blocked on PR3 (transitively, on A vs. B) | Builds on PR2 (shipped)/PR3 (blocked); standing intents' expiry (R6) is a real design point worth its own review pass rather than folding into PR3 |
 | PR5 | Filesystem workspace (scope-owned, path-traversal-checked, quota-enforced), its MCP tool-server layer, and backup/restore | 2 | ✅ **Shipped 2026-08-14, fully** (`src/workspace/`, `src/tools/workspace/`, `scripts/{backup-workspaces,restore-workspace}.ts`) | Landed first as planned. Nothing left owing in this phase |
 | PR6 | Usage/cost tracking (cap-check-before-start, fail-closed-on-metering-outage) | 3 | ⚠️ Blocked on Q2 (cap shape) | Deliberately split from the broker below — usage tracking has value **today**, gating existing Pipedream/automation calls, and doesn't need Q1 (broker implementation) answered first |
-| PR7 | Credential broker (egress injection, named accounts) | 3 | ⚠️ Blocked on Q1 (broker impl.) + ideally Q4 (cloud-first sequencing) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal). Still the highest-stakes single PR in this plan — recommend it lands after Phase 7's infra is real |
+| PR7 | Credential broker storage layer (`pgcrypto`, named accounts) | 3 | ✅ **Shipped 2026-08-14** (`src/broker/`) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal); question 1 resolved to encrypted Postgres, which has zero dependency on Phase 7/cloud, so this didn't need to wait after all. Still owes: the egress-injection consumer itself (Phase 4, once shell/exec exists) and any chat-facing tool surface |
 | PR8 | Shell/exec primitive, reusing Claude Code's own native Bash + settings-file sandbox | 4 | ⚠️ Blocked on a small real vendor patch (`claude-cli/src/options.ts` needs a `--settings` passthrough) + PR7 | **Design corrected 2026-08-14** — not a bespoke MCP exec server; see Phase 4's Goal |
 | PR9+PR10 | Browser primitive, ambient per-scope profile — both the anonymous/research path and the authenticated/action path, plus `clear_browser_session`, widened same-day to 11 tools after a real competitor comparison | 5 | ✅ **Shipped 2026-08-14, fully** (`src/tools/browser/`) | Shipped as one PR rather than split, since the engine-choice decision (question 6) settled before either path was built and a self-authored server doesn't split cleanly along that line the way an off-the-shelf 40-tool server might have. Never depended on PR7 (Phase 5's Goal). Verified via a real `pnpm mock:whatsapp` round trip, not just live tests |
 | PR11 | Skills loader (`SKILL.md`, progressive disclosure) | 6 | ✅ Ready | Independent of PR1; can land before or after it |

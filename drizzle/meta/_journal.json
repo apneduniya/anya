@@ -162,6 +162,13 @@
       "when": 1786680426466,
       "tag": "0022_awesome_beast",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1786690959898,
+      "tag": "0023_brief_stark_industries",
+      "breakpoints": true
     }
   ]
 }
