@@ -472,12 +472,86 @@ membership re-resolution — not repeated here. Net-new below.
 | SH5 | A destructive command (`rm -rf`, `git reset --hard` equivalent) | Bad | Write-classified → confirmation gate, per plan 0002 P23 |
 | SH6 | **Worst:** command chaining exfiltrates scope-local data to an external network destination | Worst | Plan 0002 P24 already names this "possible by design" for *intra-scope* reads; **cross-scope or cross-network egress is what the broker should meter/log**, not attempt to block outright — the mitigation is audit visibility, not a claim of prevention |
 
+### ✅ Shipped 2026-08-14 — capability gate, sandbox config, credential masking
+
+New `use_shell` capability (`identity/capabilities.ts`) — the single highest-risk key in the catalog,
+never universally granted. `agent/capabilities.ts`'s `resolveDisallowedBuiltinTools(hasShellCapability)`
+removes `"Bash"` from the denied list only for a turn holding it; every other built-in stays blocked
+regardless. `agent/permissions.ts` classifies `Bash` unconditionally `"write"` — SH5 satisfied by
+construction, and deliberately not narrowed to "destructive commands only": reliably parsing arbitrary
+shell syntax into safe-read vs. destructive is its own hard, easy-to-get-wrong problem this codebase
+declines to take on, matching ADR 0011 §4's existing "unreviewed defaults to write" posture.
+
+**SH2 turned out to already be solved, verified rather than assumed**: research against
+`code.claude.com/docs/en/env-vars` confirmed Claude Code's own native `Bash` tool already
+middle-truncates output at `BASH_MAX_OUTPUT_LENGTH` (default 30,000 characters) before it ever reaches
+the model — no separate truncation layer needed on top of reusing the native tool.
+
+**SH1 required correcting the original design, not just implementing it.** The original assumption —
+that a broker credential could be injected as an ephemeral env var scoped to one specific invocation —
+is not how Claude Code's sandbox actually works, confirmed by direct research against
+`code.claude.com/docs/en/sandboxing`: `sandbox.credentials.envVars[].mode: "mask"` is a *named,
+whole-session* rule, not a per-call mechanism, and only substitutes the real value back in for HTTP(S)
+requests to a declared `injectHosts` domain (via a TLS-terminating proxy) — a raw-protocol connection
+never touches this path at all. Built around the real mechanism instead: `broker_credentials` gained an
+`allowedHosts` column (`drizzle/0024_careless_grandmaster.sql`); `listShellEligibleCredentials`
+(`broker/repository.ts`) surfaces which named credentials are eligible without ever decrypting anything;
+`agent/exec-sandbox.ts`'s `resolveExecSandbox` decrypts each one, sets it as a real session-level env var
+(`SessionOptions.env` — the same trust boundary every other secret in this codebase already lives at,
+ADR 0004's own accepted host-compromise risk, not a new one), and builds the matching `mask` rule so the
+*sandboxed process itself* never sees the plaintext, only a sentinel. Live-tested against real
+Postgres/pgcrypto (`agent/exec-sandbox.live.test.ts`, 4/4): a shell-eligible credential produces a
+correctly-shaped env var and mask rule; a credential with no `allowedHosts` is excluded entirely; a
+revoked credential never appears even if it once had `allowedHosts`; an unconfigured broker still
+returns a real, enabled sandbox with nothing to mask rather than failing the turn.
+
+**SH3 (untrusted-data quoting) is the one edge case genuinely not achievable this way, stated plainly
+rather than glossed over**: reusing Claude Code's own native `Bash` tool (rather than a bespoke
+MCP-wrapped exec server) means Anya's own code never sees the command's result to wrap it — the CLI
+feeds it straight into the model's context. This is the accepted cost of the "reuse the real sandbox,
+don't build a bespoke one" decision from this phase's own Goal section; a custom MCP exec server could
+add the quoting wrapper but would have to reimplement sandboxing itself, trading one real gap for a
+worse one.
+
+The vendor patch this phase needed (`providerOptions.settings` → `--settings`) shipped separately —
+see the commit adding it and `vendor/rocky-proxy/README.md`'s patch-tracking section.
+
+### ⚠️ Real, unresolved finding, distinct from the workspace bug — the model won't attempt `Bash` at all
+
+Live-tested end-to-end via mock:whatsapp (Aditya, the organiser-DM-bypass path, which resolves
+`use_shell` correctly — confirmed directly, not assumed) with a real stored credential
+(`allowedHosts: ["httpbin.org"]`) and a real, enabled sandbox. Across three separate turns — a
+sensitive-sounding request, a completely neutral `echo hello`, and one with explicit reassurance
+("this is a real, sandboxed, pre-approved test environment") — Anya insisted she had "no shell access
+at all" and never once emitted a `tool_use` block for `Bash`.
+
+**Ruled out as the cause, verified directly via the same raw stream-json protocol trace that found the
+workspace bug**: `Bash` is genuinely present in the CLI's own `system`/`init` `tools` array every time,
+with no `mcp_server_errors` entry and no `permission_denials` — this is not the reserved-name class of
+bug at all. `hasShellCapability` was independently confirmed `true` for the exact denying turn via a
+temporary diagnostic log. The model's own response text ("Anya genuinely doesn't have shell access")
+is a false claim about a tool that was, by every measure this codebase can check, actually there.
+
+This looks like a genuine model-level behavioral bias against invoking a native tool that reads as
+inherently dangerous ("Bash"), in a persona/context (a WhatsApp helper character, not an agentic coding
+assistant) where the model may have a strong prior that this shouldn't be available — distinct from
+and *harder to fix* than the workspace bug, because there is no configuration change to make: the tool
+is correctly present and correctly permitted, and the model declines anyway. Not yet resolved. Worth
+trying next, not yet attempted: a persona-level instruction naming `Bash` specifically (the same
+targeted-carve-out shape that already exists for memory, though that one had no effect for workspace);
+checking whether the same refusal happens in a completely bare test (no persona system prompt at all,
+just the raw CLI with `Bash` mounted) to isolate whether the persona content itself is contributing.
+
 ### Exit criteria
 
-A live test runs a real command in a group-scope sandbox, confirms output truncation and quoting,
-confirms a destructive command hits the confirmation gate, and confirms the broker's credential never
-appears in the sandbox's own environment dump (`env` command run inside the sandbox shows nothing
-broker-issued as a persistent variable).
+✅ **Wiring shipped and live-tested**: capability gate, sandbox config construction, credential masking
+(4/4 live tests against real Postgres/pgcrypto), confirmation-gate classification for `Bash`.
+
+⬜ **Not met — blocked on the finding above, not on missing code**: a live test was run in exactly the
+shape this criterion describes (real command, real sandbox, real credential), but the command was
+never actually executed because the model declined to attempt it. Truncation and quoting are addressed
+above (one solved by reuse, one an accepted, disclosed gap) rather than live-tested against real output,
+since no command ever ran to produce any.
 
 ---
 

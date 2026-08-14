@@ -13,9 +13,10 @@ import {
   qualifyMcpTool,
   ARCHIVE_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
-  DENIED_BUILTIN_TOOLS,
+  resolveDisallowedBuiltinTools,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
+import { resolveExecSandbox } from "./exec-sandbox.js";
 import {
   loadGroupMemberships,
   loadHeldRoleTierIds,
@@ -175,6 +176,12 @@ export interface RunTurnDeps {
    * that config field's own doc comment for the full incident this fixes,
    * and for why this stays opt-in rather than defaulted. */
   readonly claudeConfigDir: string | null;
+  /** `config.broker.encryptionKey` — plan 0005 Phase 4. Empty string means
+   * the broker is unconfigured; `exec-sandbox.ts` treats that the same as
+   * "no shell-eligible credentials exist" rather than throwing, since a
+   * `use_shell` turn with no broker configured at all should still get a
+   * real, enabled sandbox with nothing to mask, not a hard failure. */
+  readonly brokerEncryptionKey: string;
 }
 
 /**
@@ -617,6 +624,19 @@ export async function runTurn(
   // risk the two drifting (e.g. one reading `turnScope` before a later
   // reassignment this file doesn't have yet, but might).
   const browserAmbientScope = browserServer ? ambientWorkspaceScope(turnScope) : null;
+  // Plan 0005 Phase 4 — `Bash` is re-enabled (removed from `disallowedTools`)
+  // only for a turn holding `use_shell`, and only ever with a real,
+  // enabled sandbox attached; see `exec-sandbox.ts`'s own header for why
+  // this can't be scoped any narrower than the whole session the way an
+  // MCP-backed primitive's per-call classifier can.
+  const hasShellCapability = input.capabilities.has("use_shell");
+  const execSandbox = hasShellCapability
+    ? await resolveExecSandbox(
+        deps.db,
+        deps.brokerEncryptionKey,
+        ambientWorkspaceScope(turnScope),
+      )
+    : null;
   // Two lists, and the difference between them is load-bearing (see
   // `SessionToolConfig.preApprovedTools`). `permitted` is what layer 2 permits
   // at all and what `permissions.ts` re-checks; `preApproved` is what the SDK is
@@ -678,10 +698,19 @@ export async function runTurn(
     ...workspaceTools,
     ...browserTools,
   ];
+  // Not one of `selfHostedTools` above — `Bash` is Claude Code's own native
+  // tool (no `qualifyMcpTool` prefix, no server URL), so it's added to
+  // `fullPermittedTools` directly rather than through that MCP-server list.
+  // Never pre-approved: `permissions.ts` classifies it unconditionally
+  // `"write"`, and a write must never appear in `preApprovedTools` or the
+  // confirmation gate is silently skipped (same rule every other write
+  // tool here already follows).
+  const bashTools = hasShellCapability ? (["Bash"] as const) : [];
 
   const fullPermittedTools = [
     ...permittedTools,
     ...selfHostedTools.map((t) => t.qualified),
+    ...bashTools,
   ];
   const fullPreApprovedTools = [
     ...preApprovedTools,
@@ -742,6 +771,14 @@ export async function runTurn(
     browserAmbientScope,
   });
 
+  // Merged rather than two separate `env` writers: `SessionOptions.env` is
+  // one object, and `exactOptionalPropertyTypes` means it must be omitted
+  // entirely (not `undefined`) when there's nothing to set at all.
+  const sessionEnv = {
+    ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+    ...(execSandbox?.env ?? {}),
+  };
+
   const session = await deps.sessionFactory.createSession(
     deps.provider,
     {
@@ -750,16 +787,19 @@ export async function runTurn(
       allowedTools: [...fullPreApprovedTools],
       // Removes the CLI's built-ins from her context outright — see
       // `DENIED_BUILTIN_TOOLS`. Defence in depth behind `permissions.ts`, not a
-      // replacement for it.
-      disallowedTools: [...DENIED_BUILTIN_TOOLS],
+      // replacement for it. `Bash` is the one entry ever removed from this
+      // list, and only for a turn holding `use_shell` — see
+      // `resolveDisallowedBuiltinTools`'s own doc comment.
+      disallowedTools: [...resolveDisallowedBuiltinTools(hasShellCapability)],
       mcpServers: fullMcpServers,
       permissionMode: "default",
-      // Wins over the launching process's own `CLAUDE_CONFIG_DIR` when set —
-      // see `claudeConfigDir`'s doc comment on `RunTurnDeps`. Omitted
-      // entirely (not just `undefined`, `exactOptionalPropertyTypes`) when
-      // unset, preserving today's inherit-from-parent behavior.
-      ...(deps.claudeConfigDir
-        ? { env: { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } }
+      ...(Object.keys(sessionEnv).length > 0 ? { env: sessionEnv } : {}),
+      // The real, settings-file-configured sandbox (plan 0005 Phase 4) —
+      // only ever attached for a turn holding `use_shell`. See
+      // `exec-sandbox.ts` and the vendor patch that wires this through
+      // (`vendor/rocky-proxy/README.md`'s patch-tracking section).
+      ...(execSandbox
+        ? { providerOptions: { settings: execSandbox.settings } }
         : {}),
     },
     { onPermission },

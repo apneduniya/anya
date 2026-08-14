@@ -244,6 +244,7 @@ async function main(): Promise<void> {
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
+    brokerEncryptionKey: config.broker.encryptionKey,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);

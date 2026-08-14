@@ -108,6 +108,8 @@ function baseDeps(
     browserEnabled: false,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
+    // Not under test here — no fixture scenario grants `use_shell`.
+    brokerEncryptionKey: "",
     ...overrides,
   };
 }

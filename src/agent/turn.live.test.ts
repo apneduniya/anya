@@ -67,6 +67,10 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     browserEnabled: false,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
+    // Not under test here — this file's own live test suite is
+    // `agent/exec-sandbox.live.test.ts`. No fixture scenario grants
+    // `use_shell`, so this never gets read.
+    brokerEncryptionKey: "",
   };
 }
 

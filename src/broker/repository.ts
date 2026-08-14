@@ -45,6 +45,10 @@ export interface StoreCredentialInput {
   readonly accountName: string;
   readonly secretValue: string;
   readonly createdByJid: Jid;
+  /** Plan 0005 Phase 4 — which hostnames this credential's sandboxed-shell
+   * masking may inject the real value into. `undefined`/empty means never
+   * shell-eligible — see the column's own doc comment in `db/schema.ts`. */
+  readonly allowedHosts?: readonly string[];
 }
 
 /**
@@ -83,6 +87,7 @@ export async function storeCredential(
         accountName: input.accountName,
         encryptedSecret: sql`encode(pgp_sym_encrypt(${input.secretValue}, ${key}), 'base64')`,
         createdByJid: input.createdByJid,
+        allowedHosts: input.allowedHosts ?? null,
       })
       .returning({ id: brokerCredentials.id });
     if (!row) throw new Error("storeCredential: insert returned no row");
@@ -151,6 +156,46 @@ export async function listCredentials(
       ),
     );
   return rows.map((r) => ({ ...r, createdByJid: r.createdByJid as Jid }));
+}
+
+export interface ShellEligibleCredential {
+  readonly accountName: string;
+  readonly allowedHosts: readonly string[];
+}
+
+/**
+ * Every active credential for a scope that carries a non-empty
+ * `allowedHosts` — plan 0005 Phase 4's own input for building a session's
+ * sandbox mask config (`agent/exec-sandbox.ts`). Deliberately still never
+ * touches the encryption key or decrypts anything: this only tells the
+ * caller *which named credentials exist to mask*, not their values — the
+ * same "list metadata only" posture `listCredentials` already has, just
+ * filtered to the subset actually eligible for shell injection.
+ */
+export async function listShellEligibleCredentials(
+  db: Db,
+  scope: ResourceScope,
+): Promise<readonly ShellEligibleCredential[]> {
+  const scopeKey = serializeScope(scope);
+  const rows = await db
+    .select({
+      accountName: brokerCredentials.accountName,
+      allowedHosts: brokerCredentials.allowedHosts,
+    })
+    .from(brokerCredentials)
+    .where(
+      and(
+        eq(brokerCredentials.scope, scopeKey),
+        isNull(brokerCredentials.revokedAt),
+      ),
+    );
+  const eligible: ShellEligibleCredential[] = [];
+  for (const r of rows) {
+    if (r.allowedHosts && r.allowedHosts.length > 0) {
+      eligible.push({ accountName: r.accountName, allowedHosts: r.allowedHosts });
+    }
+  }
+  return eligible;
 }
 
 /** `true` if an active credential existed and was just revoked; `false` if

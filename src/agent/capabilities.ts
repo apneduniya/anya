@@ -166,6 +166,27 @@ export const DENIED_BUILTIN_TOOLS = [
   "TaskUpdate",
 ] as const;
 
+/**
+ * `DENIED_BUILTIN_TOOLS` minus `"Bash"` when the resolved turn holds
+ * `use_shell` (plan 0005 Phase 4) — the one built-in this codebase ever
+ * re-enables, and only per-turn, never globally. Every other entry in the
+ * list stays blocked regardless: `use_shell` is deliberately narrow (real
+ * shell access, sandboxed and confirmation-gated), not a general
+ * "trust this session with every native tool" switch.
+ *
+ * `automation-turn.ts` never calls this — an unattended firing has no human
+ * present to confirm a shell command, so it keeps the full, unmodified
+ * `DENIED_BUILTIN_TOOLS` list regardless of what capability its owner holds
+ * in a real chat turn (same "narrow, fixed tool surface" design every other
+ * automation-firing capability already follows).
+ */
+export function resolveDisallowedBuiltinTools(
+  hasShellCapability: boolean,
+): readonly string[] {
+  if (!hasShellCapability) return DENIED_BUILTIN_TOOLS;
+  return DENIED_BUILTIN_TOOLS.filter((name) => name !== "Bash");
+}
+
 /** The Agent SDK / Claude CLI convention for an MCP-server tool name in
  * `allowedTools`/`disallowedTools` — verified against Claude Code's own
  * docs, not assumed: `mcp__<server-name>__<tool-name>`. Distinct from the

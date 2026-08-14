@@ -1206,6 +1206,21 @@ export const brokerCredentials = pgTable(
      * (the same "cannot un-deliver a copy" posture `scope_grants.revokedAt`
      * already documents for shares). */
     revokedAt: ts("revoked_at"),
+    /**
+     * Plan 0005 Phase 4 — which hostnames this credential's sandboxed-shell
+     * masking may inject the real value into (Claude Code's own
+     * `sandbox.credentials.envVars[].injectHosts`, verified 2026-08-14
+     * against `code.claude.com/docs/en/sandboxing`). `null`/empty means this
+     * credential is never eligible for shell injection at all — a
+     * credential stored only for, say, a future non-shell consumer isn't
+     * silently made shell-reachable by existing. Deliberately a fixed list
+     * set at store time, not inferred from a command string per call: the
+     * mask config is built once, at session start, for every credential the
+     * asker might reach this turn (`Bash` is a native tool with no per-call
+     * hook of its own, unlike every MCP-backed primitive here — see
+     * `agent/exec-sandbox.ts`'s header note).
+     */
+    allowedHosts: jsonb("allowed_hosts").$type<readonly string[]>(),
   },
   (t) => [
     index("broker_credentials_scope_account_idx").on(

@@ -169,6 +169,13 @@
       "when": 1786690959898,
       "tag": "0023_brief_stark_industries",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1786714955062,
+      "tag": "0024_careless_grandmaster",
+      "breakpoints": true
     }
   ]
 }

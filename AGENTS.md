@@ -211,7 +211,18 @@ Application layout — **built** vs *planned*:
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
   ADR 0010 addendum); `capabilities.ts` maps the resolved `CapabilityKey` set onto
   `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
-  ADR 0011 §3); `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
+  ADR 0011 §3), and its `resolveDisallowedBuiltinTools` (plan 0005 Phase 4) is the one place a native
+  CLI tool is ever selectively re-enabled — `"Bash"`, only for a turn holding the new `use_shell`
+  capability, never globally; `exec-sandbox.ts` builds that turn's real, settings-file-delivered
+  Claude Code sandbox (`code.claude.com/docs/en/sandboxing`, verified 2026-08-14) plus the session env
+  it masks against — `broker_credentials.allowedHosts` (a small schema addition) names which
+  hostnames a stored credential's real value may be proxy-injected into for an HTTP(S) call the
+  sandbox's own TLS-terminating proxy sees; the plaintext otherwise lives only in Anya's own process
+  env, same trust boundary as every other secret here, never in the sandboxed process itself. Shipped
+  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14, but with one
+  open, unresolved finding recorded in plan 0005 Phase 4: end-to-end mock:whatsapp testing shows the
+  model declining to ever attempt `Bash` even though it is verifiably present and permitted — a
+  model-behavior question, not a wiring bug; `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through; `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the

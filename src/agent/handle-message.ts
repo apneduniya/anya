@@ -108,6 +108,7 @@ export interface MessageHandlerDeps {
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
+  readonly brokerEncryptionKey: RunTurnDeps["brokerEncryptionKey"];
 }
 
 /**
@@ -413,6 +414,7 @@ export function handleIncomingMessage(
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
         claudeConfigDir: deps.claudeConfigDir,
+        brokerEncryptionKey: deps.brokerEncryptionKey,
       },
       {
         senderJid: message.senderJid,

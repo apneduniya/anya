@@ -211,9 +211,19 @@ async function decide(
     // safe default for an *unreviewed* name), silently gating a harmless
     // read like `whatdoyouknow` or `search_chat_history` behind a
     // confirmation prompt it never needed.
+    //
+    // `Bash` is checked first and separately: it's Claude Code's own native
+    // tool, not one of this codebase's qualified `mcp__server__tool` names,
+    // so `mcpServerNameOf("Bash")` would otherwise fall through every
+    // known-server branch below all the way to the Pipedream default.
+    // Always `"write"`, unconditionally — see `identity/capabilities.ts`'s
+    // `use_shell` doc comment on why this codebase doesn't attempt to parse
+    // a command string into safe-read vs. destructive.
     const serverName = mcpServerNameOf(request.toolName);
     const classification =
-      serverName === MEMORY_MCP_SERVER_NAME
+      request.toolName === "Bash"
+        ? ("write" as const)
+        : serverName === MEMORY_MCP_SERVER_NAME
         ? classifyMemoryTool(bareToolName)
         : serverName === ARCHIVE_MCP_SERVER_NAME
           ? classifyArchiveTool(bareToolName)
