@@ -250,7 +250,16 @@ Application layout — **built** vs *planned*:
   open, unresolved finding recorded in plan 0005 Phase 4: end-to-end mock:whatsapp testing shows the
   model declining to ever attempt `Bash` even though it is verifiably present and permitted — a
   model-behavior question, not a wiring bug; `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
-  a write-classified tool call is ever allowed through; `confirmation.ts` is the
+  a write-classified tool call is ever allowed through — an approved confirmation only unlocks the
+  exact call it was raised for, verified by comparing the confirmed call's arguments against
+  `pending_confirmations.input_snapshot` (`inputsMatch`, plan 0006), never "any call to that tool
+  name"; a mismatch is treated as a fresh, unapproved attempt rather than silently allowed, closing
+  a real gap found live 2026-08-14 (a model reconstructing a confirmed write's arguments from chat
+  history, since each turn is a fresh session with no persisted state, produced a wrong id that
+  nothing caught before this existed). Free-text explanatory fields (`reason`, present on
+  `forget`/`share`/`grant_role`) are excluded from that comparison on purpose — the model composes
+  them fresh each call, so requiring an exact match would reject a correctly-targeted retry over
+  nothing but rewording; `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the
   `(contactJid, chatId)` it was raised in, so an approval can only be given in the conversation
@@ -324,15 +333,23 @@ Application layout — **built** vs *planned*:
   mounts **one server per connection**, never per app — two connections of the same app (a
   member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
   name, or whichever loaded last would silently win.
-- **`src/tools/memory/`** (plan 0001) - `whatdoyouknow`/`forget`/`share`/`who_can_see`/
-  `undo_last_change`, all natural-language-invocable (the model calls these as tools; there is no
-  slash command to type). `share` is `scope/grants.ts`'s `insertGrant` gated by `memory_promote`;
-  `who_can_see` is its read-side counterpart (audit a memory's current audience); `undo_last_change`
-  reverses the most recent grant/scope change. Started fresh per turn, closed over the real asker's
-  identity — `whatdoyouknow`/`forget` can only ever reach the caller's own rows by construction, not
-  by permission check. Mounted for everyone, no capability gate: self-inspection is a right, not a
-  privilege (`agents/architecture/memory.md` — "if a person cannot inspect their own record, the
-  record should not exist").
+- **`src/tools/memory/`** (plan 0001, extended plan 0006) - `whatdoyouknow`/`forget`/`share`/
+  `who_can_see`/`undo_last_change`, all natural-language-invocable (the model calls these as tools;
+  there is no slash command to type). `share` takes `targets` — an array of one or more
+  group/person/role targets in a single call (plan 0006 D10), each independently resolved and
+  gated (never pre-resolved-and-trusted the way `automations.shareTargets` is), with per-target
+  outcomes reported individually rather than collapsed into one pass/fail; it is
+  `scope/grants.ts`'s `insertGrant` gated by `memory_promote`; `who_can_see` is its read-side
+  counterpart (audit a memory's current audience); `undo_last_change` reverses the most recent
+  grant/scope change. Every row `whatdoyouknow` renders carries a reference id needed for later
+  `forget`/`share`/`who_can_see` calls, but the tool description and the rendered text both
+  instruct the model never to read that id aloud or repeat it in a reply — refer to a fact by its
+  content instead (plan 0006, closing a real observed failure: a shortened, wrong copy of an id
+  quoted into chat propagated into an actual mismatched tool call on a later turn). Started fresh
+  per turn, closed over the real asker's identity — `whatdoyouknow`/`forget` can only ever reach
+  the caller's own rows by construction, not by permission check. Mounted for everyone, no
+  capability gate: self-inspection is a right, not a privilege (`agents/architecture/memory.md` —
+  "if a person cannot inspect their own record, the record should not exist").
 - **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
   `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
   only to its own participant or an asker holding `event_admin`, enforced regardless of the

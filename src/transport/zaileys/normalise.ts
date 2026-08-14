@@ -7,13 +7,15 @@ import { toJid } from "../jid.js";
 import type {
   AttachmentKind,
   InboundAttachment,
+  InboundDelete,
   InboundImage,
   InboundMessage,
   InboundVoiceNote,
   MessageKind,
   SupportedImageMimeType,
 } from "../types.js";
-import type { ParsedMessageContext } from "./schema.js";
+import type { ParsedDeletePayload, ParsedMessageContext } from "./schema.js";
+import { computeZaileysUniqueId } from "./unique-id.js";
 
 /**
  * Maps zaileys' `ChatType` onto Anya's own canonical `MessageKind`. Anything not
@@ -162,8 +164,19 @@ export function toInboundVoiceNote(
   if (chatType !== "audio") return null;
   const media = extractVoiceNoteMedia(raw);
   if (!media) return null;
+  // `??`, not a plain truthiness check — but an *empty string* vendor
+  // mimetype would still slip past `??` (it's not nullish) and reach
+  // `voice/openai/index.ts` as `Content-Type: ""`, found in review
+  // 2026-08-14. Degrades safely today regardless (a non-OK response is
+  // caught there and reported as a failed transcription, never a crash or
+  // a silent success) — this closes the gap at the source rather than
+  // relying on that downstream safety net.
+  const mimeType =
+    media.mimetype !== null && media.mimetype.length > 0
+      ? media.mimetype
+      : WHATSAPP_VOICE_NOTE_FALLBACK_MIME_TYPE;
   return {
-    mimeType: media.mimetype ?? WHATSAPP_VOICE_NOTE_FALLBACK_MIME_TYPE,
+    mimeType,
     sizeBytes: media.fileSize,
     download: media.buffer,
   };
@@ -260,6 +273,45 @@ export function toInboundAttachment(raw: unknown): InboundAttachment | null {
  * The caller wraps this in a try/catch and converts any throw to a logged
  * `VendorError` (`schema_mismatch`) rather than crashing the event handler.
  */
+/**
+ * Plan 0006 D8. Returns `null` when the payload carries no resolvable
+ * `key.remoteJid`/`key.id` — a delete this adapter cannot correlate to
+ * anything, same "decline rather than fabricate" posture as
+ * `toInboundMessage`'s `roomId === null` case. Also returns `null` for a
+ * `deletedFor: "me"` payload as a defense-in-depth second check — the
+ * caller (`zaileys/index.ts`) already filters this before calling in, the
+ * same "belt and suspenders" pattern that file's `isFromMe` check already
+ * uses for `message`.
+ *
+ * Throws if `remoteJid`/`sender.jid` are JID-shaped strings `toJid` rejects
+ * — deliberately, matching `toInboundMessage`'s own convention; the caller
+ * wraps this in a try/catch.
+ *
+ * `providerMessageId` is computed, not read off the payload — see
+ * `unique-id.ts`'s own doc comment for why this has to reproduce zaileys'
+ * internal hash rather than reading a field it exposes directly.
+ */
+export function toInboundDelete(
+  payload: ParsedDeletePayload,
+): InboundDelete | null {
+  if (payload.deletedFor !== "everyone") return null;
+  const remoteJid = payload.key.remoteJid;
+  const messageId = payload.key.id;
+  if (remoteJid === null || remoteJid === undefined) return null;
+  if (messageId === null || messageId === undefined) return null;
+
+  return {
+    chatId: toJid(remoteJid),
+    providerMessageId: computeZaileysUniqueId({
+      remoteJid,
+      id: messageId,
+      fromMe: payload.key.fromMe === true,
+    }),
+    deletedByJid: toJid(payload.sender.jid),
+    deletedAt: new Date(payload.timestamp),
+  };
+}
+
 export function toInboundMessage(
   ctx: ParsedMessageContext,
   raw: unknown,

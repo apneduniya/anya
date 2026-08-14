@@ -51,6 +51,39 @@ describe("createFakeTransport (fake-specific driver surface)", () => {
     expect(transport.sentMessages).toHaveLength(0);
   });
 
+  it("delivers emitDelete to every current onDelete subscriber", () => {
+    const transport = createFakeTransport();
+    const received: string[] = [];
+    transport.onDelete((event) => received.push(event.providerMessageId));
+
+    transport.emitDelete({
+      chatId: toJid("120363000000000000@g.us"),
+      providerMessageId: "abc123",
+      deletedByJid: toJid("919876543210@s.whatsapp.net"),
+      deletedAt: new Date(),
+    });
+
+    expect(received).toEqual(["abc123"]);
+  });
+
+  it("stops delivering to an unsubscribed onDelete handler", () => {
+    const transport = createFakeTransport();
+    let calls = 0;
+    const unsubscribe = transport.onDelete(() => {
+      calls++;
+    });
+    unsubscribe();
+
+    transport.emitDelete({
+      chatId: toJid("120363000000000000@g.us"),
+      providerMessageId: "abc123",
+      deletedByJid: toJid("919876543210@s.whatsapp.net"),
+      deletedAt: new Date(),
+    });
+
+    expect(calls).toBe(0);
+  });
+
   it("emitStateChange forces a transition without start()/stop()", () => {
     const transport = createFakeTransport();
     const statuses: string[] = [];

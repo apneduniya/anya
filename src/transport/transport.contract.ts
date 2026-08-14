@@ -156,5 +156,18 @@ export function runWhatsAppTransportContract(
       expect(calls).toBe(0);
       await transport.stop();
     });
+
+    // The one genuinely adapter-agnostic thing to assert about `onDelete`
+    // (plan 0006 D8): there is no shared way to *fire* a delete event across
+    // adapters — `fake` has `emitDelete`, `zaileys` needs a real deletion —
+    // so the actual "event round-trips with correct data" behaviour is
+    // asserted per-adapter (`fake/fake.test.ts`, a live zaileys test), never
+    // here. This just confirms the port shape itself.
+    it("onDelete returns a callable unsubscribe function", () => {
+      const transport = makeAdapter();
+      const unsubscribe = transport.onDelete(() => {});
+      expect(typeof unsubscribe).toBe("function");
+      expect(() => unsubscribe()).not.toThrow();
+    });
   });
 }

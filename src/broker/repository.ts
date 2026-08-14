@@ -40,6 +40,73 @@ function requireKey(encryptionKey: string): string {
   return encryptionKey;
 }
 
+/**
+ * Two callers racing to store the *first* credential for a given
+ * `(scope, accountName)` — no existing active row for either to revoke, so
+ * `storeCredential`'s own revoke-then-insert has nothing to serialize the
+ * pair on — could previously both insert, leaving two simultaneously-active
+ * rows (found in review 2026-08-15). `broker_credentials_active_unique_idx`
+ * (`db/schema.ts`, migration `drizzle/0026_great_warbound.sql`) now makes
+ * the loser's insert fail at the database instead; this is what
+ * `storeCredential` throws when that happens, rather than letting a raw
+ * `PostgresError` leak through — same "domain error colocated with its own
+ * module, extends `Error` directly" convention `workspace/store.ts`'s
+ * `WorkspacePathViolationError` already uses, not `lib/errors.ts`'s
+ * cross-cutting `VendorError`/`ConfigError` taxonomy (this isn't an
+ * external vendor failure or a config problem).
+ */
+export class BrokerCredentialConflictError extends Error {
+  constructor(
+    readonly scope: string,
+    readonly accountName: string,
+  ) {
+    super(
+      `a credential named "${accountName}" for scope "${scope}" was stored concurrently by another caller`,
+    );
+    this.name = "BrokerCredentialConflictError";
+  }
+}
+
+const ACTIVE_UNIQUE_CONSTRAINT_NAME = "broker_credentials_active_unique_idx";
+const POSTGRES_UNIQUE_VIOLATION_CODE = "23505";
+
+/** `true` only for the exact constraint this module's own race-guard adds —
+ * checked by constraint name, not the error code alone (verified
+ * empirically against the real `postgres` driver: `code` is a bare numeric
+ * SQLSTATE shared by *every* unique violation in this database, so code
+ * alone would misattribute an unrelated conflict on the same statement to
+ * this specific race). */
+/** Checked against a plain `{code, constraint_name}`-shaped object — see
+ * `isActiveCredentialConflict`'s own comment on why the *actual* error
+ * `storeCredential` sees is one level removed from this shape. */
+function hasConflictShape(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as { code?: unknown; constraint_name?: unknown };
+  return (
+    String(candidate.code) === POSTGRES_UNIQUE_VIOLATION_CODE &&
+    candidate.constraint_name === ACTIVE_UNIQUE_CONSTRAINT_NAME
+  );
+}
+
+/**
+ * `err.code`/`err.constraint_name` live on the raw `postgres` driver's own
+ * `PostgresError` — verified empirically against a real constraint
+ * violation. But `storeCredential` goes through Drizzle
+ * (`drizzle-orm/postgres-js`), which wraps that raw error one level deeper:
+ * live-tested and confirmed the object `db.transaction` actually rejects
+ * with carries `code`/`constraint_name` on **`err.cause`**, not on `err`
+ * itself (`err`'s own keys are `query`/`params`/`cause`) — a real, distinct
+ * finding from the bare-driver check, not an assumption carried over from
+ * it. Checked at both levels rather than only the wrapped one, so this
+ * keeps working if a caller ever reaches this DB directly through the raw
+ * driver instead of through Drizzle.
+ */
+function isActiveCredentialConflict(err: unknown): boolean {
+  if (hasConflictShape(err)) return true;
+  if (typeof err !== "object" || err === null) return false;
+  return hasConflictShape((err as { cause?: unknown }).cause);
+}
+
 export interface StoreCredentialInput {
   readonly scope: ResourceScope;
   readonly accountName: string;
@@ -68,31 +135,38 @@ export async function storeCredential(
   const key = requireKey(encryptionKey);
   const scopeKey = serializeScope(input.scope);
 
-  return await db.transaction(async (tx) => {
-    await tx
-      .update(brokerCredentials)
-      .set({ revokedAt: clock() })
-      .where(
-        and(
-          eq(brokerCredentials.scope, scopeKey),
-          eq(brokerCredentials.accountName, input.accountName),
-          isNull(brokerCredentials.revokedAt),
-        ),
-      );
+  try {
+    return await db.transaction(async (tx) => {
+      await tx
+        .update(brokerCredentials)
+        .set({ revokedAt: clock() })
+        .where(
+          and(
+            eq(brokerCredentials.scope, scopeKey),
+            eq(brokerCredentials.accountName, input.accountName),
+            isNull(brokerCredentials.revokedAt),
+          ),
+        );
 
-    const [row] = await tx
-      .insert(brokerCredentials)
-      .values({
-        scope: scopeKey,
-        accountName: input.accountName,
-        encryptedSecret: sql`encode(pgp_sym_encrypt(${input.secretValue}, ${key}), 'base64')`,
-        createdByJid: input.createdByJid,
-        allowedHosts: input.allowedHosts ?? null,
-      })
-      .returning({ id: brokerCredentials.id });
-    if (!row) throw new Error("storeCredential: insert returned no row");
-    return { id: row.id };
-  });
+      const [row] = await tx
+        .insert(brokerCredentials)
+        .values({
+          scope: scopeKey,
+          accountName: input.accountName,
+          encryptedSecret: sql`encode(pgp_sym_encrypt(${input.secretValue}, ${key}), 'base64')`,
+          createdByJid: input.createdByJid,
+          allowedHosts: input.allowedHosts ?? null,
+        })
+        .returning({ id: brokerCredentials.id });
+      if (!row) throw new Error("storeCredential: insert returned no row");
+      return { id: row.id };
+    });
+  } catch (err: unknown) {
+    if (isActiveCredentialConflict(err)) {
+      throw new BrokerCredentialConflictError(scopeKey, input.accountName);
+    }
+    throw err;
+  }
 }
 
 /**

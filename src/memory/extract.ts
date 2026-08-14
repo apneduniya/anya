@@ -6,18 +6,28 @@
  * before the tool exists — there is no tool for this at all; it's a
  * deterministic call `turn.ts` makes, not something the model can invoke).
  *
- * **Scope of this pass, stated plainly rather than left implicit**:
- * `subjectJid` is *always* the sender. This module only ever extracts
- * self-reported statements — "I'll handle the venue," "I prefer written
- * updates" — never a third-party claim like "Priya owns the venue" said by
- * someone else. Correctly attributing a third-party statement requires
- * resolving a name in free text to a real contact, which risks misattributing
- * a fact to the wrong person if it gets it wrong — exactly the failure mode
- * `memory.md`'s `authored_by_jid`-vs-`subject_jid` split exists to prevent.
- * Self-reported-only sidesteps that risk entirely rather than attempting
- * name resolution without a safe way to verify it. Third-party attribution
- * (via an explicit @-mention, once verified against the roster) is a real,
- * named follow-up, not a silent gap.
+ * **Scope of this pass** (plan 0006 D4 — third-party extraction, gated):
+ * `subjectJid` is the sender for a self-reported statement ("I'll handle the
+ * venue"), or a named third party for a claim about someone else ("Priya
+ * owns the venue now") — but ONLY when that name resolves to exactly one
+ * real contact via `resolvePersonTargetByName`'s case-insensitive
+ * exact-match-or-refuse rule, the same discipline `identity/roles-
+ * repository.ts` and `scope/share.ts` already apply for the identical
+ * reason (a loose match here misattributes a fact to the wrong real
+ * person). The classifier only ever proposes a **name**; it never supplies
+ * a JID or an id — identity resolution is deterministic code, never the
+ * model's job, matching `scope/share.ts`'s own rule for share targets.
+ * Ambiguous or unresolvable names are silently discarded, never guessed.
+ * A third-party candidate's confidence is capped well below a self-report's
+ * (see `THIRD_PARTY_CONFIDENCE_CEILING`) and it is never eligible to
+ * supersede anything in this same pass — the "currently believed" set shown
+ * to the classifier is about the sender, not about a third party, so there
+ * is nothing valid for a third-party claim to correct. If the actual
+ * subject later self-reports something that contradicts it, their own
+ * self-report supersedes it exactly as any other correction would —
+ * `getOwnRecord`'s candidate query is keyed on `subjectJid` alone, not
+ * `authoredByJid`, so this already falls out of the existing mechanism with
+ * no special case needed.
  *
  * Mirrors `agent/confirmation.ts`'s classifier pattern exactly: same SDK
  * call shape, same fail-safe-on-any-doubt posture (an extraction failure
@@ -34,6 +44,7 @@ import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
 import { loadGrantsFor } from "../scope/index.js";
 import type { TurnScope } from "../scope/index.js";
+import { resolvePersonTargetByName } from "../identity/roles-repository.js";
 import { getOwnRecord, insertMemory, idsOf } from "./repository.js";
 import type { MemoryKind, MemoryScope } from "./types.js";
 
@@ -75,35 +86,73 @@ const MAX_CANDIDATES_PER_MESSAGE = 3;
  */
 const SUPERSEDE_CANDIDATE_LIMIT = 20;
 
+/**
+ * Plan 0006 D4/D2: no third-party-attributed claim may exceed this
+ * confidence, even given an unambiguous roster match — composed as the
+ * minimum of this ceiling and the classifier's own per-candidate score,
+ * never an optimistic blend. Leaves clear headroom below the 1.0 a
+ * self-report may reach, since a third-party claim carries uncertainty a
+ * self-report doesn't: whether the sender understood correctly, and whether
+ * the resolved name is really who they meant. A starting parameter, not a
+ * value derived from measurement — worth revisiting once real third-party
+ * rows exist to look at.
+ */
+const THIRD_PARTY_CONFIDENCE_CEILING = 0.7;
+
 const candidateSchema = z.object({
   candidates: z
     .array(
       z.object({
         kind: z.enum(MEMORY_KINDS),
-        /** One atomic, third-person statement about the sender — "Prefers
-         * async written updates over calls," not a copy of their message. */
+        /** One atomic, third-person statement about the subject — "Prefers
+         * async written updates over calls," not a copy of the message. */
         content: z.string().min(1).max(400),
+        /**
+         * `null` for a self-reported statement (the default, and the only
+         * mode this ever had before plan 0006 D4). Non-null names who a
+         * THIRD-PARTY claim is about, exactly as said — never a JID, never
+         * an id, never invented. The caller independently resolves this
+         * name against the roster and discards the candidate entirely on
+         * anything but exactly one match; the model's job stops at
+         * proposing the name.
+         */
+        subjectName: z.string().nullable(),
         /** An id from the "currently believed" list this call was shown,
          * or `null`. Anything else is discarded by the caller — see
-         * `repository.ts`'s `insertMemory` doc comment. */
+         * `repository.ts`'s `insertMemory` doc comment. Must be `null` for
+         * a third-party candidate (`subjectName !== null`): the
+         * "currently believed" list shown is about the SENDER, never about
+         * a third party, so there is nothing valid to supersede. */
         supersedesId: z.string().nullable(),
+        /** How sure the classifier is that this is a genuine, correctly-
+         * understood statement — see `SYSTEM_PROMPT`'s scoring guidance.
+         * 1.0 for an explicit, unambiguous self-statement; lower for
+         * anything hedged or inferred. Not a truth signal about the world,
+         * only about how confidently this call read the message. */
+        confidence: z.number().min(0).max(1),
       }),
     )
     .max(MAX_CANDIDATES_PER_MESSAGE),
 });
 
-const SYSTEM_PROMPT = `You read one WhatsApp message and decide whether it states a durable, \
-self-reported fact worth remembering about the person who SENT it — and only about that person, \
-never about anyone else the message mentions.
+const SYSTEM_PROMPT = `You read one WhatsApp message and decide whether it states a durable fact \
+worth remembering — either a SELF-report about the person who SENT it, or a claim about a named \
+THIRD PARTY the message explicitly identifies.
 
-Extract a candidate ONLY when the sender is describing something about THEMSELVES: a preference \
-("I prefer written updates"), a skill, a commitment they are making ("I'll handle the venue"), a \
-plain fact about themselves, or a correction to something believed about themselves.
+Extract a self-reported candidate (subjectName: null) when the sender is describing something about \
+THEMSELVES: a preference ("I prefer written updates"), a skill, a commitment they are making ("I'll \
+handle the venue"), a plain fact about themselves, or a correction to something believed about \
+themselves.
 
-Do NOT extract anything the message states about a third party, even if it sounds useful — e.g. if \
-the message is "Priya owns the venue now", extract nothing, because the message is about Priya, not \
-about whoever sent it. This system has no reliable way yet to confirm which real contact "Priya" \
-refers to, and a wrongly-attributed fact is worse than a missed one.
+Extract a third-party candidate (subjectName: the exact name as said) when the sender states \
+something about someone else BY NAME — e.g. "Priya owns the venue now" → subjectName: "Priya", \
+content: "Owns the venue now". You are not responsible for confirming which real contact that name \
+refers to — a separate, deterministic step verifies the name resolves to exactly one real contact \
+before anything is stored, and silently discards the candidate otherwise. Extract it in good faith \
+even if you are not certain the name will resolve. Only ever name ONE person per candidate, using \
+the name exactly as the message said it, and only when the message is unambiguous about who it is \
+about. supersedesId must be null for every third-party candidate — you are only shown what is \
+currently believed about the SENDER, never about anyone else, so there is nothing valid to supersede.
 
 Do NOT extract routine chat, greetings, questions, or anything not meant to be a durable statement.
 
@@ -122,6 +171,13 @@ from the instruction.
 You are also given the list of things currently believed about this same sender (id, kind, content). \
 If the new message updates or contradicts one of them, set supersedesId to that exact id. If it's a \
 new, unrelated fact, set supersedesId to null. Never invent an id that wasn't shown to you.
+
+For every candidate, also set confidence (0 to 1): how sure YOU are that this is a genuine, correctly- \
+understood statement, not whether it's true. Use 1.0 for something explicit and unambiguous ("I prefer \
+written updates"). Use something lower for anything hedged, sarcastic, joking, or where the wording \
+leaves room for a different reading ("I guess I'll handle the venue this time" is a weaker commitment \
+than "I'll handle the venue"). This is a read on your own certainty, not a survey of how important or \
+interesting the fact is.
 
 When genuinely unsure whether something is self-reported, durable, or worth remembering, extract \
 nothing for it — under-extracting loses a fact that can be stated again; over-extracting or \
@@ -177,6 +233,14 @@ export interface ExtractTurnInput {
    * correction still works in a DM.
    */
   readonly turn: TurnScope;
+  /**
+   * Plan 0006 D4 — `null` in a deployment with no organization row, which
+   * makes third-party name resolution impossible rather than unrestricted
+   * (the same posture `tools/memory/server.ts`'s `share` tool already takes
+   * for `organizationId === null`): every third-party candidate is
+   * discarded, self-reported extraction is unaffected.
+   */
+  readonly organizationId: string | null;
 }
 
 /**
@@ -266,8 +330,44 @@ export async function extractMemoriesFromTurn(
   const kept: KeptContradiction[] = [];
 
   for (const candidate of message.parsed_output.candidates) {
+    // Plan 0006 D4 — resolve a third-party candidate's named subject to
+    // exactly one real contact, or discard it silently. Never a guess: an
+    // ambiguous or unresolvable name is a lost fact, not a wrongly-attributed
+    // one. `organizationId === null` makes this resolution impossible rather
+    // than unrestricted, so every third-party candidate is discarded in that
+    // deployment state, matching `tools/memory/server.ts`'s `share` tool's
+    // own posture for the same condition.
+    let subjectJid = input.senderJid;
+    let isThirdParty = false;
+    if (candidate.subjectName !== null) {
+      if (input.organizationId === null) continue;
+      const resolved = await resolvePersonTargetByName(
+        db,
+        input.organizationId,
+        candidate.subjectName,
+      );
+      if (!resolved.ok) continue; // not_found or ambiguous — discard, never guess
+      if (resolved.contactJid !== input.senderJid) {
+        subjectJid = resolved.contactJid;
+        isThirdParty = true;
+      }
+      // else: the sender named themselves in the third person — treated as
+      // an ordinary self-report below, confidence uncapped, supersede-
+      // eligible via `existingIds` exactly like any other self-report.
+    }
+
+    // A third-party candidate is never supersede-eligible in this pass — the
+    // "currently believed" set shown to the classifier is about the SENDER,
+    // never about a third party, so `existingIds` has nothing valid for it
+    // to correct. If the actual subject later self-reports something that
+    // contradicts this row, THEIR OWN self-report supersedes it through this
+    // same mechanism (`getOwnRecord`'s candidate query keys on `subjectJid`
+    // alone, not `authoredByJid` — verified, not assumed) — that is the
+    // "denial supersedes it" behaviour, and it needs no special case here.
     const targetId =
-      candidate.supersedesId !== null && existingIds.has(candidate.supersedesId)
+      !isThirdParty &&
+      candidate.supersedesId !== null &&
+      existingIds.has(candidate.supersedesId)
         ? candidate.supersedesId
         : null;
 
@@ -286,9 +386,11 @@ export async function extractMemoriesFromTurn(
     // contradiction sitting in the record, because a contradiction is visible
     // and recoverable while a silent un-share is neither.
     //
-    // Deliberately NOT keyed on `confidence`: the extractor never sets it, so
-    // every row carries the schema default of 1 and a threshold on it would be
-    // a no-op dressed up as a safeguard.
+    // Deliberately still NOT keyed on `confidence` for the supersede decision
+    // itself: the classifier now scores confidence (see `SYSTEM_PROMPT`), but
+    // a low-confidence read of a contradiction is not evidence the old row is
+    // still correct — it's just a less certain reading of the new one. The
+    // shared-row exception above is the only thing gating supersession here.
     let supersede:
       | { id: string; allowedSupersedeIds: ReadonlySet<string> }
       | undefined;
@@ -319,11 +421,19 @@ export async function extractMemoriesFromTurn(
       ? await deps.embedder.embed(candidate.content)
       : null;
 
+    // Plan 0006 D2: composite confidence is the MINIMUM of its inputs, never
+    // an optimistic blend — a third-party attribution is never more certain
+    // than `THIRD_PARTY_CONFIDENCE_CEILING`, however confidently the
+    // classifier read the underlying statement.
+    const confidence = isThirdParty
+      ? Math.min(candidate.confidence, THIRD_PARTY_CONFIDENCE_CEILING)
+      : candidate.confidence;
+
     try {
       await insertMemory(
         db,
         {
-          subjectJid: input.senderJid,
+          subjectJid,
           scope,
           scopeGroupJid,
           embedding,
@@ -331,6 +441,7 @@ export async function extractMemoriesFromTurn(
           content: candidate.content,
           sourceMessageId: input.sourceMessageId,
           authoredByJid: input.senderJid,
+          confidence,
           observedAt: input.observedAt,
         },
         supersede,

@@ -13,5 +13,6 @@ export {
   loadLastOutboundRun,
   markRetracted,
   updateMessageBody,
+  findMessageByProviderId,
 } from "./repository.js";
 export { createZaileysTransport } from "./zaileys/index.js";

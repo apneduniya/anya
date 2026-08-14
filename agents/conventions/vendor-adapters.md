@@ -38,6 +38,21 @@ its entire purpose. Adding an `AgentRuntime` port over it produces an abstractio
 abstraction, which is how a codebase turns into lasagna. Depend on rocky-proxy's contracts
 directly.
 
+### Do NOT wrap `@modelcontextprotocol/sdk` either
+
+Same reasoning as rocky-proxy, for the same structural reason: it's the serving framework every
+self-authored MCP tool server in this codebase (`tools/memory/server.ts`, `tools/archive/server.ts`,
+`tools/roles/server.ts`, `tools/connections/server.ts`, `tools/automations/output-server.ts`,
+`tools/browser/server.ts`, `tools/workspace/server.ts`) is built directly on top of, not a
+swappable vendor this codebase talks *to* — it's absent from the swap-likelihood table above on
+purpose. `.oxlintrc.json` briefly carried a `no-restricted-imports` entry for it (found in review
+2026-08-15: the entry only matched the bare specifier `@modelcontextprotocol/sdk`, never any real
+import, which is always a subpath like `@modelcontextprotocol/sdk/server/mcp.js` — so the rule had
+never actually fired against any of the 21 real files that import it, and only 2 of them were even
+listed as allowed exceptions). Removed rather than mechanically fixed (oxlint's glob `patterns`
+option could have matched the subpaths) — the restriction was the wrong shape for this dependency
+in the first place, the same call already made for `@rocky-proxy/sdk` above.
+
 Avoiding lock-in does not mean abstracting everything. It means abstracting **exactly the things
 whose replacement is plausible**, and the table above is that list.
 

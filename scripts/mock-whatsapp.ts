@@ -44,6 +44,7 @@ import {
   handleIncomingMessage,
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
+import { handleDeletedMessage } from "../src/agent/handle-delete.js";
 import {
   createRockyProxy,
   resolveDefaultProvider,
@@ -98,9 +99,11 @@ function printCast(
     `  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`,
   );
   process.stdout.write(
-    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :help  :quit\n" +
+    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :delete <N>  :help  :quit\n" +
       "  :tick runs one scheduler pass now (plan 0004 — due/pending automations fire immediately,\n" +
       "  instead of waiting for the real interval).\n" +
+      "  :delete <N> simulates the sender of [msg #N] deleting that message for everyone\n" +
+      "  (plan 0006 D8) — N is the index printed after each message you sent.\n" +
       "Anything else is sent as a message from whoever you're acting as.\n" +
       'Include "@anya" in your message to address her (isMentioned) — a\n' +
       "message that doesn't address her is correctly ignored, same as real chat.\n\n",
@@ -270,6 +273,11 @@ async function main(): Promise<void> {
     handleIncomingMessage(messageHandlerDeps, message);
   });
 
+  const deleteHandlerDeps = { db, clock: systemClock, log };
+  transport.onDelete((event) => {
+    void handleDeletedMessage(deleteHandlerDeps, event);
+  });
+
   process.stdout.write(
     `\nNOTE: main model provider resolved to "${provider}" — see the log line just above ` +
       "for why (rocky/index.ts's resolveDefaultProvider: claude CLI if usable, else " +
@@ -418,6 +426,22 @@ async function main(): Promise<void> {
             break;
           }
           process.stdout.write(`Now sending into: ${activeChatLabel}\n`);
+          break;
+        }
+        case "delete": {
+          const index = Number.parseInt(arg, 10);
+          if (Number.isNaN(index)) {
+            process.stdout.write(
+              "Usage: :delete <N>   (N is the [msg #N] shown after a message you sent)\n",
+            );
+            break;
+          }
+          const deleted = transport.receiveDelete(index);
+          process.stdout.write(
+            deleted
+              ? `Deleted [msg #${index}] for everyone, as its original sender.\n`
+              : `No such message: [msg #${index}]. It has to be a number you actually saw printed.\n`,
+          );
           break;
         }
         default:

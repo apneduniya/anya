@@ -6,6 +6,7 @@
  * directory plus one line here.
  */
 import { handleIncomingMessage } from "./agent/handle-message.js";
+import { handleDeletedMessage } from "./agent/handle-delete.js";
 import { runSchedulerTick } from "./scheduler/tick.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
@@ -356,6 +357,11 @@ async function start({
 
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);
+  });
+
+  const deleteHandlerDeps = { db, clock: systemClock, log };
+  transport.onDelete((event) => {
+    void handleDeletedMessage(deleteHandlerDeps, event);
   });
 
   await transport.start(); // after the listener is attached — no message dropped between construction and first `connected`

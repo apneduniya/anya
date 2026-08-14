@@ -16,6 +16,7 @@ import type {
   AuthStoreConfig,
   ConnectionState,
   GroupParticipant,
+  InboundDelete,
   InboundMessage,
   SendAttachmentOptions,
   SendOptions,
@@ -28,8 +29,8 @@ import {
   createBadSessionCounter,
   toVendorError,
 } from "./errors.js";
-import { toInboundMessage } from "./normalise.js";
-import { messageContextSchema } from "./schema.js";
+import { toInboundDelete, toInboundMessage } from "./normalise.js";
+import { deletePayloadSchema, messageContextSchema } from "./schema.js";
 
 export interface ZaileysTransportConfig {
   readonly authMethod: "pairing" | "qr";
@@ -61,6 +62,7 @@ export function createZaileysTransport(
   });
 
   const messageHandlers = new Set<(message: InboundMessage) => void>();
+  const deleteHandlers = new Set<(event: InboundDelete) => void>();
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const badSessionCounter = createBadSessionCounter({
     threshold: BAD_SESSION_THRESHOLD,
@@ -210,6 +212,44 @@ export function createZaileysTransport(
     for (const handler of messageHandlers) handler(message);
   });
 
+  client.on("delete", (payload) => {
+    const parsed = deletePayloadSchema.safeParse(payload);
+    if (!parsed.success) {
+      const vendorError = toVendorError(parsed.error, { event: "delete" });
+      log.error(
+        { err: vendorError },
+        "transport: dropping a delete event that failed schema validation",
+      );
+      return;
+    }
+
+    // `'me'`-only deletes never reach a handler at all — see `InboundDelete`'s
+    // own doc comment. `toInboundDelete` also checks this (defense in depth,
+    // same posture as `isFromMe` above), so this is the first of two guards.
+    if (parsed.data.deletedFor !== "everyone") return;
+
+    let event: InboundDelete | null;
+    try {
+      event = toInboundDelete(parsed.data);
+    } catch (cause) {
+      const vendorError = toVendorError(cause, { event: "delete" });
+      log.error(
+        { err: vendorError },
+        "transport: dropping a delete event that failed normalisation",
+      );
+      return;
+    }
+
+    if (event === null) {
+      log.warn(
+        "transport: dropping a delete event with no resolvable key",
+      );
+      return;
+    }
+
+    for (const handler of deleteHandlers) handler(event);
+  });
+
   return {
     capabilities: {
       pollDecoding: true,
@@ -251,6 +291,11 @@ export function createZaileysTransport(
     onStateChange(handler) {
       stateHandlers.add(handler);
       return () => stateHandlers.delete(handler);
+    },
+
+    onDelete(handler) {
+      deleteHandlers.add(handler);
+      return () => deleteHandlers.delete(handler);
     },
 
     async send(chatId, text, options?: SendOptions): Promise<SendResult> {

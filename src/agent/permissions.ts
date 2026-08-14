@@ -115,7 +115,86 @@ function describeAction(request: PermissionRequest): string {
   return args === null ? base : `${base} — with ${args}`;
 }
 
+/**
+ * Structural equality, independent of key order — two tool calls built from
+ * the same logical arguments can still emit JSON keys in a different order
+ * (a model generates each call independently), so a plain `JSON.stringify`
+ * comparison would reject a genuinely matching call as often as it catches a
+ * real mismatch. No new dependency added for this: sorting keys recursively
+ * before comparing is a few lines, and this codebase records why before
+ * adding one at all (AGENTS.md).
+ */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(sortKeysDeep(value));
+}
+
+function sortKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeysDeep);
+  if (value !== null && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = sortKeysDeep((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/**
+ * Free-text explanatory fields every write tool in this codebase accepts
+ * (`forget`/`share`/`grant_role` all take a `reason`; `revoke_connection`
+ * takes an optional one) — never something that decides WHAT an action
+ * targets. The model composes this text fresh on each call rather than
+ * quoting it back verbatim, so requiring it to match exactly would reject
+ * the same, correctly-targeted retry just because its explanation was
+ * reworded — a false mismatch, not a caught one. Observed live, 2026-08-14:
+ * without this exclusion, a real confirmed `share` retry (same memory, same
+ * target, differently-worded `reason`) was rejected twice in a row.
+ * Deliberately a small, explicit set rather than "ignore anything that
+ * looks descriptive" — silently over-excluding would just reopen the exact
+ * hole this check exists to close.
+ */
+const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason"]);
+
+function withoutDescriptiveFields(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return input;
+  }
+  const rest = { ...(input as Record<string, unknown>) };
+  for (const field of DESCRIPTIVE_ONLY_FIELDS) delete rest[field];
+  return rest;
+}
+
+function inputsMatch(a: unknown, b: unknown): boolean {
+  return (
+    canonicalJson(withoutDescriptiveFields(a)) ===
+    canonicalJson(withoutDescriptiveFields(b))
+  );
+}
+
 const MAX_ARG_CHARS = 120;
+
+/**
+ * A field name shaped like `memoryId`, `roleTierId`, `connectionId` — an
+ * internal reference, never something meant for a human to read. Skipped
+ * from the rendered summary for the same reason nested objects are: this
+ * text exists to become part of what the model SAYS to a person, and a raw
+ * id has no business there.
+ *
+ * Added after a real observed failure (2026-08-14 live rehearsal, plan 0006):
+ * this description is the model's own source for composing its confirmation
+ * message, and it was seen quoting a shortened, wrong copy of a `memoryId`
+ * from here straight into its reply — which then propagated into a real
+ * mismatched tool call on the following turn, since there is nothing else
+ * tying the executed call back to what was reviewed (see this file's own
+ * `approved` branch below, which allows a confirmed call through by tool
+ * name alone). The full value is still preserved verbatim in
+ * `inputSnapshot` for anything that genuinely needs it; this function only
+ * feeds the *readable* half.
+ */
+function isInternalIdField(key: string): boolean {
+  return key === "id" || key.endsWith("Id");
+}
 
 function summariseInput(input: unknown): string | null {
   if (typeof input !== "object" || input === null) return null;
@@ -127,6 +206,7 @@ function summariseInput(input: unknown): string | null {
     // this field exists to be *readable*, not to be complete.
     if (typeof value === "object" && value !== null) continue;
     if (value === undefined) continue;
+    if (isInternalIdField(key)) continue;
     const rendered = String(value);
     parts.push(
       `${key}=${
@@ -285,20 +365,44 @@ async function decide(
       request.toolName,
     );
     if (approved) {
-      // Only allow if *this* call is the one that consumed the approval.
-      // The load and the consume are two statements with an await between
-      // them, and one sender can have two turns in flight at once
-      // (`handle-message.ts` dispatches each message detached), so without
-      // the guarded update both could read the same approved row and both
-      // proceed — one human "yes", two real writes. `resolveConfirmation`
-      // returns false for the loser, which falls through to asking again.
-      const consumed = await resolveConfirmation(
-        deps.db,
-        deps.clock,
-        approved.id,
-        "consumed",
-      );
-      if (consumed) return { behavior: "allow" };
+      // An approval only ever covers the exact action it was raised for —
+      // never "any call to this tool name." Each turn is a fresh session
+      // with no persisted state (ADR 0011 §1), so the model reconstructs a
+      // confirmed write's arguments from chat history rather than replaying
+      // anything stored; a real live rehearsal (2026-08-14, plan 0006)
+      // showed it reconstruct a wrong id that way and nothing here caught
+      // it before this check existed. Comparing against `inputSnapshot` is
+      // what actually ties the executed call back to the one a human
+      // reviewed, rather than trusting the model reconstructed it faithfully.
+      if (!inputsMatch(request.input, approved.inputSnapshot)) {
+        deps.log.warn(
+          { toolName: bareToolName, senderJid: deps.senderJid },
+          "agent: a confirmed write's arguments didn't match what was reviewed — asking again rather than allowing it through",
+        );
+        // "consumed" — not "expired" — because `resolveConfirmation`'s own
+        // guard only allows an `"approved"` row to transition to
+        // `"consumed"` (the state machine has no `approved → expired` path;
+        // `"expired"` only ever fires from a still-open, unresolved row).
+        // The semantics still hold: this approval already served its one
+        // purpose (being checked against a real attempt) and must not
+        // remain sitting there usable by some later, still-different call.
+        await resolveConfirmation(deps.db, deps.clock, approved.id, "consumed");
+      } else {
+        // Only allow if *this* call is the one that consumed the approval.
+        // The load and the consume are two statements with an await between
+        // them, and one sender can have two turns in flight at once
+        // (`handle-message.ts` dispatches each message detached), so without
+        // the guarded update both could read the same approved row and both
+        // proceed — one human "yes", two real writes. `resolveConfirmation`
+        // returns false for the loser, which falls through to asking again.
+        const consumed = await resolveConfirmation(
+          deps.db,
+          deps.clock,
+          approved.id,
+          "consumed",
+        );
+        if (consumed) return { behavior: "allow" };
+      }
     }
 
     const description = describeAction(request);

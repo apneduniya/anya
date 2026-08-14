@@ -22,6 +22,7 @@ import type {
   AttachmentKind,
   ConnectionState,
   GroupParticipant,
+  InboundDelete,
   InboundMessage,
   Jid,
   SendAttachmentOptions,
@@ -62,10 +63,30 @@ export interface ReceiveMessageInput {
   readonly isCommand?: boolean;
 }
 
+/** One prior `receiveMessage` call, kept only so `:delete <N>` (the REPL's
+ * own reference scheme, since a human operator can't reasonably type a raw
+ * generated UUID) can name it by a short recent index instead of an id. */
+export interface ReceivedMessageRecord {
+  readonly id: string;
+  readonly chatId: Jid;
+  readonly senderJid: Jid;
+}
+
 export interface MockTransport extends WhatsAppTransport {
   /** Simulates an inbound message from a mock contact — the REPL's hook
    * into the real pipeline. */
   receiveMessage(input: ReceiveMessageInput): void;
+  /**
+   * Simulates the sender of the message at `receivedMessages[index]`
+   * deleting it for everyone (plan 0006 D8). Returns `false` (and does
+   * nothing) for an out-of-range index rather than throwing — a REPL typo
+   * is an ordinary mistake, not a crash.
+   */
+  receiveDelete(index: number): boolean;
+  /** Every message `receiveMessage` has produced this session, oldest first
+   * — the REPL prints `[msg #N]` after each one so an operator has
+   * something to reference. */
+  readonly receivedMessages: readonly ReceivedMessageRecord[];
   readonly contacts: readonly MockContact[];
   readonly groups: readonly MockGroup[];
   readonly sentMessages: readonly { chatId: Jid; text: string }[];
@@ -101,7 +122,9 @@ function chatNameFor(seed: MockTransportSeed, chatId: Jid): string {
 
 export function createMockTransport(seed: MockTransportSeed): MockTransport {
   const messageHandlers = new Set<(message: InboundMessage) => void>();
+  const deleteHandlers = new Set<(event: InboundDelete) => void>();
   const stateHandlers = new Set<(state: ConnectionState) => void>();
+  const receivedMessages: ReceivedMessageRecord[] = [];
   const sent: { chatId: Jid; text: string }[] = [];
   const sentStickers: { chatId: Jid; source: Buffer }[] = [];
   const deletedMessages: { chatId: Jid; providerMessageId: string }[] = [];
@@ -140,6 +163,11 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
     onStateChange(handler) {
       stateHandlers.add(handler);
       return () => stateHandlers.delete(handler);
+    },
+
+    onDelete(handler) {
+      deleteHandlers.add(handler);
+      return () => deleteHandlers.delete(handler);
     },
 
     async send(
@@ -218,8 +246,9 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
     },
 
     receiveMessage(input: ReceiveMessageInput) {
+      const messageId = randomUUID();
       const message: InboundMessage = {
-        id: randomUUID(),
+        id: messageId,
         chatId: input.chatId,
         senderJid: input.senderJid,
         senderName: displayNameFor(seed, input.senderJid),
@@ -238,7 +267,26 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         sentAt: new Date(),
         raw: { mock: true },
       };
+      receivedMessages.push({
+        id: messageId,
+        chatId: message.chatId,
+        senderJid: message.senderJid,
+      });
+      process.stdout.write(`[msg #${receivedMessages.length - 1}]\n`);
       for (const handler of messageHandlers) handler(message);
+    },
+
+    receiveDelete(index: number): boolean {
+      const record = receivedMessages[index];
+      if (record === undefined) return false;
+      const event: InboundDelete = {
+        chatId: record.chatId,
+        providerMessageId: record.id,
+        deletedByJid: record.senderJid,
+        deletedAt: new Date(),
+      };
+      for (const handler of deleteHandlers) handler(event);
+      return true;
     },
 
     async getGroupParticipants(groupJid: Jid): Promise<
@@ -257,6 +305,10 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
 
     get sentAttachments() {
       return sentAttachments;
+    },
+
+    get receivedMessages() {
+      return receivedMessages;
     },
   };
 }

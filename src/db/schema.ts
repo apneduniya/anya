@@ -1228,6 +1228,20 @@ export const brokerCredentials = pgTable(
       t.accountName,
       t.revokedAt,
     ),
+    /** At most one *active* row per `(scope, accountName)` — found missing
+     * in review 2026-08-15: `storeCredential`'s own revoke-then-insert
+     * transaction only serializes concurrent callers when an active row
+     * already exists (the revoke's `UPDATE` takes a row lock the second
+     * caller blocks on); two callers racing to store the *first* credential
+     * for a name (no existing active row for either to revoke) could both
+     * insert, leaving two simultaneously-active rows with no DB-level
+     * invariant to prevent it. Same partial-unique-index pattern already
+     * used above for `pipedream_connection_scopes` — `drizzle-kit generate`
+     * produces the correct `CREATE UNIQUE INDEX ... WHERE` SQL for this
+     * shape without hand-written migration SQL. */
+    uniqueIndex("broker_credentials_active_unique_idx")
+      .on(t.scope, t.accountName)
+      .where(sql`${t.revokedAt} IS NULL`),
   ],
 );
 

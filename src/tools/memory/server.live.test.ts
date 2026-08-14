@@ -15,7 +15,14 @@ import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
-import { contacts, memories, messages } from "../../db/schema.js";
+import {
+  contacts,
+  directoryProfiles,
+  memories,
+  messages,
+  organizations,
+  scopeGrants,
+} from "../../db/schema.js";
 import { getOwnRecord, insertMemory } from "../../memory/repository.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
@@ -29,15 +36,57 @@ let handle: DbHandle;
 
 const priya = toJid("919876500094@s.whatsapp.net");
 const rahul = toJid("919876500095@s.whatsapp.net");
+// Shares "Rahul Iyer" as a display name with `rahul` — the real, seeded
+// ambiguity plan 0006 D10's multi-target test needs (never a stubbed count).
+const rahulNamesake = toJid("919876500096@s.whatsapp.net");
+// A uniquely-named third contact — the real success case among D10's three
+// target outcomes (one success, one ambiguous, one not-found).
+const ananya = toJid("919876500097@s.whatsapp.net");
 const chatId = "120363000000000094@g.us";
 let sourceMessageId: string;
+let organizationId: string;
+const ORG_SLUG = "memory-server-live-fixture";
 
 beforeAll(async () => {
   handle = connect(config.databaseUrl);
   await handle.db
     .insert(contacts)
-    .values([{ jid: priya }, { jid: rahul }])
+    .values([
+      { jid: priya },
+      { jid: rahul },
+      { jid: rahulNamesake },
+      { jid: ananya },
+    ])
     .onConflictDoNothing({ target: contacts.jid });
+
+  const [org] = await handle.db
+    .insert(organizations)
+    .values({ slug: ORG_SLUG, name: "Memory Server Live Fixture" })
+    .returning({ id: organizations.id });
+  if (!org) throw new Error("fixture organization insert returned no row");
+  organizationId = org.id;
+
+  await handle.db.insert(directoryProfiles).values([
+    {
+      organizationId,
+      contactJid: rahul,
+      displayName: "Rahul Iyer",
+      sourceSystem: "test",
+    },
+    {
+      organizationId,
+      contactJid: rahulNamesake,
+      displayName: "Rahul Iyer",
+      sourceSystem: "test",
+    },
+    {
+      organizationId,
+      contactJid: ananya,
+      displayName: "Ananya Rao",
+      sourceSystem: "test",
+    },
+  ]);
+
   const [row] = await handle.db
     .insert(messages)
     .values({
@@ -55,12 +104,27 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await handle.db.delete(scopeGrants).where(
+    inArray(
+      scopeGrants.resourceId,
+      await handle.db
+        .select({ id: memories.id })
+        .from(memories)
+        .where(inArray(memories.subjectJid, [priya, rahul, rahulNamesake]))
+        .then((rows) => rows.map((r) => r.id)),
+    ),
+  );
   await handle.db
     .delete(memories)
-    .where(inArray(memories.subjectJid, [priya, rahul]));
+    .where(inArray(memories.subjectJid, [priya, rahul, rahulNamesake]));
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
-  await handle.db.delete(contacts).where(eq(contacts.jid, priya));
-  await handle.db.delete(contacts).where(eq(contacts.jid, rahul));
+  // `directory_profiles` cascades from `organizations`.
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
+  await handle.db
+    .delete(contacts)
+    .where(inArray(contacts.jid, [priya, rahul, rahulNamesake, ananya]));
   await handle.close();
 });
 
@@ -310,5 +374,60 @@ describe("whatdoyouknow in a group is room-filtered, not withheld (P0)", () => {
     });
     expect(record.rows).toHaveLength(0);
     expect(record.hiddenHereCount).toBe(0);
+  });
+});
+
+describe("share (multi-target, plan 0006 D10)", () => {
+  it("resolves each target independently — one success, one ambiguous, one not-found in a single call", async () => {
+    const row = await insertMemory(handle.db, {
+      subjectJid: priya,
+      scope: "private",
+      scopeGroupJid: null,
+      kind: "fact",
+      content: `multi-share fixture ${randomUUID()}`,
+      sourceMessageId,
+      authoredByJid: priya,
+      observedAt: new Date(),
+    });
+
+    const server = await startMemoryToolServer({
+      db: handle.db,
+      callerJid: priya,
+      asker: askerFor(priya),
+      organizationId,
+      turn: { kind: "dm", peerJid: priya },
+      hasShareCapability: true,
+    });
+    const client = await connectClient(server.url);
+
+    const result = await client.callTool({
+      name: "share",
+      arguments: {
+        memoryId: row.id,
+        targets: [
+          { kind: "person", name: "Ananya Rao" }, // unique — succeeds
+          { kind: "person", name: "Rahul Iyer" }, // two contacts share this name — ambiguous
+          { kind: "person", name: "Nobody Here" }, // matches nothing
+        ],
+        reason: "test: multi-target share",
+      },
+    });
+    const text = (result.content as Array<{ type: string; text?: string }>)
+      .map((c) => c.text ?? "")
+      .join("\n");
+
+    expect(text).toContain("Done — that person can see that one now.");
+    expect(text).toContain("More than one match");
+    expect(text).toContain("couldn't find anyone or anything by that name");
+
+    const grants = await handle.db
+      .select({ subjectJid: scopeGrants.subjectPersonJid })
+      .from(scopeGrants)
+      .where(eq(scopeGrants.resourceId, row.id));
+    expect(grants).toHaveLength(1);
+    expect(grants[0]?.subjectJid).toBe(ananya);
+
+    await client.close();
+    await server.close();
   });
 });

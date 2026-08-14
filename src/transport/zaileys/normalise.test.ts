@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   toInboundAttachment,
+  toInboundDelete,
   toInboundImage,
   toInboundMessage,
   toInboundVoiceNote,
   toMessageKind,
 } from "./normalise.js";
-import type { ParsedMessageContext } from "./schema.js";
+import type { ParsedDeletePayload, ParsedMessageContext } from "./schema.js";
+import { computeZaileysUniqueId } from "./unique-id.js";
 
 function fixture(
   overrides: Partial<ParsedMessageContext> = {},
@@ -137,6 +139,86 @@ describe("toInboundMessage", () => {
   });
 });
 
+function deleteFixture(
+  overrides: Partial<ParsedDeletePayload> = {},
+): ParsedDeletePayload {
+  return {
+    key: {
+      remoteJid: "120363012345678901@g.us",
+      id: "3EB0ABC123",
+      fromMe: false,
+    },
+    deletedFor: "everyone",
+    sender: { jid: "919876543210@s.whatsapp.net" },
+    timestamp: 1_755_000_000_000,
+    ...overrides,
+  };
+}
+
+describe("toInboundDelete", () => {
+  it("computes providerMessageId the same way toInboundMessage's uniqueId would have been computed for the original message", () => {
+    const event = toInboundDelete(deleteFixture());
+    expect(event?.providerMessageId).toBe(
+      computeZaileysUniqueId({
+        remoteJid: "120363012345678901@g.us",
+        id: "3EB0ABC123",
+        fromMe: false,
+      }),
+    );
+  });
+
+  it("maps key.remoteJid to chatId", () => {
+    const event = toInboundDelete(deleteFixture());
+    expect(event?.chatId).toBe("120363012345678901@g.us");
+  });
+
+  it("maps sender.jid to deletedByJid — not necessarily the original message's own sender", () => {
+    const event = toInboundDelete(
+      deleteFixture({ sender: { jid: "911111111111@s.whatsapp.net" } }),
+    );
+    expect(event?.deletedByJid).toBe("911111111111@s.whatsapp.net");
+  });
+
+  it("returns null for a 'me'-only delete — never reaches a caller as a real retraction", () => {
+    expect(toInboundDelete(deleteFixture({ deletedFor: "me" }))).toBeNull();
+  });
+
+  it("returns null when key.remoteJid is unresolvable, rather than fabricating a chat id", () => {
+    expect(
+      toInboundDelete(
+        deleteFixture({
+          key: { remoteJid: null, id: "3EB0ABC123", fromMe: false },
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null when key.id is unresolvable", () => {
+    expect(
+      toInboundDelete(
+        deleteFixture({
+          key: {
+            remoteJid: "120363012345678901@g.us",
+            id: null,
+            fromMe: false,
+          },
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("throws on a structurally invalid sender jid rather than silently passing it through", () => {
+    expect(() =>
+      toInboundDelete(deleteFixture({ sender: { jid: "not-a-jid" } })),
+    ).toThrow(/not a recognised WhatsApp JID/);
+  });
+
+  it("converts the epoch-ms timestamp to a Date", () => {
+    const event = toInboundDelete(deleteFixture({ timestamp: 1_755_000_000_000 }));
+    expect(event?.deletedAt).toEqual(new Date(1_755_000_000_000));
+  });
+});
+
 describe("toInboundImage", () => {
   const download = async () => Buffer.from("fake-bytes");
 
@@ -256,6 +338,13 @@ describe("toInboundVoiceNote", () => {
   it("falls back to WhatsApp's own known ptt mimetype when the vendor reports null", () => {
     const voiceNote = toInboundVoiceNote("audio", {
       media: { type: "audio", mimetype: null, ptt: true, buffer: download },
+    });
+    expect(voiceNote?.mimeType).toBe("audio/ogg; codecs=opus");
+  });
+
+  it("also falls back for an empty-string vendor mimetype, not just null", () => {
+    const voiceNote = toInboundVoiceNote("audio", {
+      media: { type: "audio", mimetype: "", ptt: true, buffer: download },
     });
     expect(voiceNote?.mimeType).toBe("audio/ogg; codecs=opus");
   });

@@ -183,6 +183,13 @@
       "when": 1786716712226,
       "tag": "0025_brainy_lethal_legion",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1786733280523,
+      "tag": "0026_great_warbound",
+      "breakpoints": true
     }
   ]
 }

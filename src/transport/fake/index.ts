@@ -10,6 +10,7 @@ import type {
   AttachmentKind,
   ConnectionState,
   GroupParticipant,
+  InboundDelete,
   InboundMessage,
   Jid,
   SendAttachmentOptions,
@@ -42,6 +43,11 @@ export interface SentAttachment {
 export interface FakeTransport extends WhatsAppTransport {
   /** Delivers a message to every current `onMessage` subscriber. */
   emitMessage(message: InboundMessage): void;
+  /** Delivers a delete event to every current `onDelete` subscriber (plan
+   * 0006 D8). Mirrors `emitMessage` exactly — this is the test-only
+   * injection point `runWhatsAppTransportContract` and unit tests use, since
+   * there is no real vendor payload to construct one from here. */
+  emitDelete(event: InboundDelete): void;
   /** Forces a connection-state transition without going through start()/stop(). */
   emitStateChange(state: ConnectionState): void;
   /** Sets what getGroupParticipants(groupJid) resolves to for a given group. */
@@ -91,6 +97,7 @@ export function createFakeTransport(
     ...capabilitiesOverride,
   };
   const messageHandlers = new Set<(message: InboundMessage) => void>();
+  const deleteHandlers = new Set<(event: InboundDelete) => void>();
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const sent: SentMessage[] = [];
   const sentStickers: SentSticker[] = [];
@@ -125,6 +132,11 @@ export function createFakeTransport(
     onStateChange(handler) {
       stateHandlers.add(handler);
       return () => stateHandlers.delete(handler);
+    },
+
+    onDelete(handler) {
+      deleteHandlers.add(handler);
+      return () => deleteHandlers.delete(handler);
     },
 
     async send(
@@ -191,6 +203,10 @@ export function createFakeTransport(
 
     emitMessage(message) {
       for (const handler of messageHandlers) handler(message);
+    },
+
+    emitDelete(event) {
+      for (const handler of deleteHandlers) handler(event);
     },
 
     emitStateChange(next) {
