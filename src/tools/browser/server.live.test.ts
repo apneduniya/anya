@@ -367,6 +367,85 @@ describe("startBrowserToolServer (live)", () => {
     }
   }, 60_000);
 
+  it("upload_file refuses a workspacePath reaching into the reserved browser-profile directory", async () => {
+    const scopeOwner = toJid("919876500199@s.whatsapp.net");
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: scopeOwner,
+      asker: asker(scopeOwner),
+      turn: { kind: "dm", peerJid: scopeOwner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+    });
+    if (!server) throw new Error("expected a server");
+
+    // Planted directly through the store — standing in for a real Chromium
+    // cookie/session file, without needing this scope's actual profile to
+    // have logged into anything. Found in review (Greptile, 2026-08-14):
+    // `upload_file` used to read straight through `store.get` with no
+    // reserved-path check of its own (that guard previously existed only in
+    // `tools/workspace/server.ts`), so a path like this would have
+    // succeeded and uploaded the bytes to the open page.
+    const store = openWorkspaceStore(baseDir, 50 * 1024 * 1024, {
+      kind: "private",
+      ownerJid: scopeOwner,
+    });
+    await store.put(
+      ".browser-profile/Default/Cookies",
+      Buffer.from("pretend-real-session-cookie-bytes"),
+    );
+
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: formPage.url },
+      });
+
+      const uploaded = await client.callTool({
+        name: "upload_file",
+        arguments: {
+          selector: "#upload",
+          workspacePath: ".browser-profile/Default/Cookies",
+        },
+      });
+      expect(textOf(uploaded)).toContain("isn't part of this workspace's files");
+
+      // The page's own file input must never have received anything —
+      // confirms the refusal happened *before* `page.setInputFiles`, not
+      // just in the tool's reply text.
+      const afterAttempt = await client.callTool({
+        name: "read_page",
+        arguments: {},
+      });
+      expect(textOf(afterAttempt)).not.toContain("uploaded:");
+
+      // The same bypass attempts found in the workspace-server review —
+      // a leading "./" and a redundant "x/../" — must be refused too, not
+      // just the bare reserved directory name.
+      const bypassAttempt1 = await client.callTool({
+        name: "upload_file",
+        arguments: {
+          selector: "#upload",
+          workspacePath: "./.browser-profile/Default/Cookies",
+        },
+      });
+      expect(textOf(bypassAttempt1)).toContain("isn't part of this workspace's files");
+
+      const bypassAttempt2 = await client.callTool({
+        name: "upload_file",
+        arguments: {
+          selector: "#upload",
+          workspacePath: "x/../.browser-profile/Default/Cookies",
+        },
+      });
+      expect(textOf(bypassAttempt2)).toContain("isn't part of this workspace's files");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 30_000);
+
   it("persists a real cookie in the on-disk profile across two separate server instances", async () => {
     const scopeOwner = toJid(
       `919876500${190 + Math.floor(Math.random() * 9)}@s.whatsapp.net`,

@@ -23,7 +23,6 @@
  */
 import { randomUUID } from "node:crypto";
 import { createServer, type Server as HttpServer } from "node:http";
-import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -38,35 +37,10 @@ import {
   WorkspaceQuotaExceededError,
 } from "../../workspace/store.js";
 import type { Jid } from "../../transport/types.js";
-import { RESERVED_DIR_NAME } from "../browser/profile.js";
-
-/**
- * `.browser-profile` (plan 0005 Phase 5) lives inside every scope's
- * workspace directory but must never be reachable through *these* generic
- * file tools — it holds raw Chromium profile state (cookies, local storage,
- * a real login session), and a `write_file`/`read_file` call reaching it
- * would let the filesystem primitive read or tamper with the browser
- * primitive's own data through a tool surface that was never reviewed for
- * that. Checked on the *first path segment* so a nested attempt
- * (`.browser-profile/Default/Cookies`) is refused exactly like the bare
- * directory name itself.
- */
-function touchesReservedPath(relativePath: string): boolean {
-  // `path.normalize` first — checking only the raw first segment let
-  // `./.browser-profile/Cookies` (first segment `"."`) and
-  // `x/../.browser-profile/Cookies` (first segment `"x"`) both sail past
-  // this check while still resolving inside `.browser-profile` once
-  // `resolveWithinWorkspace` processed them — a real, confirmed bypass
-  // found in review 2026-08-14. Normalizing collapses both down to
-  // `.browser-profile/...` before the segment check ever runs. Assumes a
-  // case-sensitive filesystem, matching this codebase's real deployment
-  // target (Linux, ADR 0003/0004) — not exhaustive against a
-  // case-insensitive one (e.g. local macOS dev), which is a narrower,
-  // disclosed gap rather than an attempt to solve every filesystem's rules.
-  const normalized = path.normalize(relativePath).replace(/\\/g, "/");
-  const first = normalized.split("/").filter((segment) => segment.length > 0)[0];
-  return first === RESERVED_DIR_NAME;
-}
+import {
+  RESERVED_DIR_NAME,
+  touchesReservedProfilePath,
+} from "../browser/profile.js";
 
 /**
  * **Not `"workspace"`, deliberately — that name is silently reserved by the
@@ -268,7 +242,7 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativeDir, scope }) => {
-      if (relativeDir !== undefined && touchesReservedPath(relativeDir)) {
+      if (relativeDir !== undefined && touchesReservedProfilePath(relativeDir)) {
         return {
           content: [
             { type: "text", text: "That path isn't part of this workspace's files." },
@@ -321,7 +295,7 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativePath, scope }) => {
-      if (touchesReservedPath(relativePath)) {
+      if (touchesReservedProfilePath(relativePath)) {
         return {
           content: [
             { type: "text", text: "That path isn't part of this workspace's files." },
@@ -379,7 +353,7 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativePath, content, scope }) => {
-      if (touchesReservedPath(relativePath)) {
+      if (touchesReservedProfilePath(relativePath)) {
         return {
           content: [
             { type: "text", text: "That path isn't part of this workspace's files." },
@@ -429,7 +403,7 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativePath, scope }) => {
-      if (touchesReservedPath(relativePath)) {
+      if (touchesReservedProfilePath(relativePath)) {
         return {
           content: [
             { type: "text", text: "That path isn't part of this workspace's files." },

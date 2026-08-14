@@ -84,7 +84,7 @@ import { canAccessWorkspace } from "../../workspace/access.js";
 import { ambientWorkspaceScope } from "../../workspace/scope.js";
 import { openWorkspaceStore } from "../../workspace/store.js";
 import type { Jid } from "../../transport/types.js";
-import { browserProfileDir } from "./profile.js";
+import { browserProfileDir, touchesReservedProfilePath } from "./profile.js";
 
 export const BROWSER_MCP_SERVER_NAME = "browser";
 
@@ -792,6 +792,22 @@ export async function startBrowserToolServer(
       },
     },
     async ({ selector, workspacePath }) => {
+      // Found in review (Greptile, 2026-08-14): this tool reads through the
+      // raw `WorkspaceStore.get`, which has no concept of the reserved
+      // browser-profile subdirectory (that guard previously existed only in
+      // `tools/workspace/server.ts`, a different file) — a path like
+      // `.browser-profile/Default/Cookies` sailed straight through and
+      // would have uploaded the live session's real cookies/auth state to
+      // whatever page is open. Checked first, before the quota/context
+      // checks below, so a reserved-path attempt never even reaches
+      // `store.get`.
+      if (touchesReservedProfilePath(workspacePath)) {
+        return {
+          content: [
+            { type: "text", text: "That path isn't part of this workspace's files." },
+          ],
+        };
+      }
       const quotaRefusal = await refuseIfOverQuota();
       if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
