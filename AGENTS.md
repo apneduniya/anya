@@ -230,7 +230,17 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum). ~~`rocky/index.ts`'s `resolveFallbackProvider`~~ (plan 0005 Phase 8, shipped
+  ADR 0010 addendum). `isClaudeCliUsable`'s `auth.status()` check (found in code review,
+  2026-08-15, alongside the incident below) additionally needs a *real* subscription, not just any
+  key: the vendored controller reports `authenticated: true` from `ANTHROPIC_API_KEY`'s mere
+  presence *before ever checking the binary's real login state*, so a device with a key but no
+  actual `claude auth login` would previously have resolved to `claude-cli`, then had that key
+  stripped by the fix below, leaving the session with nothing to authenticate with at all instead
+  of correctly falling through to the direct `claude` provider. Closed without a further vendor
+  patch: the probe temporarily clears `process.env.ANTHROPIC_API_KEY` before constructing a fresh
+  `ClaudeCliProvider` (whose auth controller captures that env var once, at construction), forcing
+  a genuine, key-independent check of the real subscription state, restoring the env var
+  immediately after (`finally`, before any `await`). ~~`rocky/index.ts`'s `resolveFallbackProvider`~~ (plan 0005 Phase 8, shipped
   2026-08-14, **removed 2026-08-15**) used to retry a turn once against `"claude"` (the direct
   API-key provider) whenever `claude-cli` produced zero reply text. Removed the same day it was
   traced as one of two stacked causes of a real incident — `claude-cli` sessions billing against
