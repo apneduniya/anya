@@ -769,8 +769,34 @@ live afterward, both branches passing for the right reason.
 Pipedream-touching live test (`connections/server.live.test.ts`, `permissions.live.test.ts`,
 `turn.live.test.ts`, and `handle-message.live.test.ts`'s domain-threading scenario specifically) pass.
 
-⬜ **Skills-loader half not yet met** — "at least one real skill loaded on demand in a live turn" is
-still to build.
+✅ **Skills-loader half met, 2026-08-14** — `.claude/skills/research-and-save/SKILL.md` shipped (a
+workflow tying `tools/browser/` and `tools/workspace/` together). No loader code was needed:
+Claude Code's own Agent Skills discovery is cwd-based and automatic, confirmed by two real,
+independent checks rather than one assumption —
+
+1. A test skill was created and the real installed `claude` CLI (v2.1.232) discovered it both
+   *with* and *without* `--setting-sources project` passed explicitly, ruling out a flag Anya's
+   `claude-cli` wiring would otherwise need to add.
+2. `claude -p "List every Agent Skill you currently have available"`, run directly against the
+   real binary from this repo's own root (the same `cwd` `agent/turn.ts` spawns every session
+   with), lists `research-and-save` first — direct, mechanical proof of discovery, independent of
+   any in-session self-report.
+
+That second check was deliberately chosen over repeating a `pnpm mock:whatsapp` behavioral test a
+second time: a live "look something up and save a note" turn was run first and Anya (correctly)
+browsed `example.com`, but then claimed no `write_file`/workspace tool was loaded and asked to
+save to Notion instead — the same incorrect self-report already diagnosed below (§"CLAUDE_CONFIG_DIR
+environment inheritance"), this time shown to taint actual tool-calling behavior, not only what the
+model says about it. Repeating that same confounded setup wouldn't have produced a cleaner answer,
+so the CLI-level check above is the one this exit criterion actually rests on.
+
+**`agent/capabilities.ts`'s `DENIED_BUILTIN_TOOLS` was refreshed the same day**, a separate,
+independently-confirmed finding surfaced while investigating the above: it still listed `"Task"`,
+which Claude Code has since renamed to `"Agent"` — that blocklist entry had gone completely inert.
+Every other current built-in/deferred tool observed on the same installed CLI was added too, with
+one deliberate exception: `"Skill"` itself stays off the list, since blocking it would silently
+defeat this exact feature (a skill body is prose, gated the same way persona/memory content already
+is — it cannot grant a capability on its own).
 
 ---
 

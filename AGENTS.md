@@ -27,7 +27,11 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > workspace, with backup/restore via `scripts/{backup-workspaces,restore-workspace}.ts`) and
 > `src/tools/browser/` (a real, persistent, ambient Chromium profile per scope, via Playwright —
 > off by default, `ANYA_BROWSER_ENABLED=true` plus `npx playwright install chromium` on the host)
-> exist; everything above them does not yet. Paths marked *planned*
+> and — **added 2026-08-14, plan 0005 Phase 6** — `src/tools/accounts/` (the `McpAccountSource`
+> port, with `tools/pipedream/account-source.ts` as its one real adapter, replacing
+> `agent/capabilities.ts`'s previously Pipedream-specific `resolvePipedreamSessionTools`) and
+> `.claude/skills/` (Claude Code's own Agent Skills discovery, no in-repo loader needed) exist;
+> everything above them does not yet. Paths marked *planned*
 > below describe the agreed target, not the current tree — **verify a path exists before
 > referencing it.**
 
@@ -58,6 +62,24 @@ Repo root:
 - `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
   (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
   independently-buildable copy rather than depending on the sibling `rocky` repo existing.
+- `.claude/skills/` (plan 0005 Phase 6) - `SKILL.md` files (Claude Code's own Agent Skills
+  format — `name`/`description` frontmatter, progressive disclosure), auto-discovered by the
+  `claude` CLI from this directory with **no code in this repo doing any loading** — confirmed
+  by direct testing against the installed CLI, both with and without `--setting-sources`
+  explicitly passed. `agent/turn.ts` needs no changes for a skill to become available; it only
+  needs the file to exist under this path when the `claude-cli` provider spawns with this repo
+  as `cwd`. One real skill exists today, `research-and-save/SKILL.md` — a workflow tying
+  `tools/browser/` and `tools/workspace/` together (navigate-then-read redundancy, summarize
+  rather than dump, recognisable filenames, the existing group-scope confirmation rule still
+  applies, don't paste research about a real person into the group verbatim). `vendor/rocky-
+  proxy/core/src/options.ts` already declares `SessionOptions.skills?: string[] | 'all'` but
+  `claude-cli/src/options.ts`'s `buildClaudeArgs` never wires it into a CLI flag — harmless here
+  since default discovery doesn't need it, but worth knowing if per-turn skill *scoping* is ever
+  wanted (restricting which skills are visible to a given capability set, the way MCP servers
+  already are). Claude Code's own `"Skill"` built-in tool — the mechanism a session actually
+  calls to invoke one — is deliberately absent from `agent/capabilities.ts`'s
+  `DENIED_BUILTIN_TOOLS`, unlike every other built-in tool blocked there; see that constant's own
+  doc comment for why leaving it callable is safe.
 
 Application layout — **built** vs *planned*:
 
@@ -202,6 +224,18 @@ Application layout — **built** vs *planned*:
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
+- **`src/tools/accounts/`** (plan 0005 Phase 6, closes a rule-11 gap plan 0003 §5 edge case 13
+  had already named and left open) - `types.ts`'s `McpAccountSource` port, one method
+  (`resolveSessionTools(db, organizationId, asker, turn): Promise<SessionToolConfig>`), read-side
+  only — deliberately does not cover `tools/connections/`'s own connect/list/revoke/set-scope
+  flow, which stays directly Pipedream-aware since it *is* Pipedream's own connect-flow UI and a
+  second vendor would need its own equivalent regardless. `agent/turn.ts` calls this one method
+  instead of importing `tools/pipedream/` directly, so a second MCP-account vendor would be a new
+  adapter plus one line at the composition root (`src/index.ts`), never a second import site.
+  `tools/pipedream/account-source.ts` is the one real adapter today
+  (`createPipedreamAccountSource`, wrapping the relocated `resolvePipedreamSessionTools` — same
+  classify → resolve-scope → visibility-check → qualify logic that used to live in
+  `agent/capabilities.ts`), degrading to an empty tool set on any failure.
 - **`src/tools/pipedream/`** (plan 0003, replaces the per-app `tools/notion/` server) - one hosted
   MCP endpoint for every third-party app, never a server per vendor: `index.ts` builds the
   `McpServerConfig` (streamable HTTP, `x-pd-app-slug`/`x-pd-external-user-id`/`x-pd-project-id`/
