@@ -12,7 +12,14 @@ intentions.**
 | Port | Current adapters | Swap likelihood |
 |---|---|---|
 | `WhatsAppTransport` | `zaileys` | medium — ADR 0002 names its revisit triggers |
-| `MemoryStore` | Postgres | very low |
+| `Embedder` (ADR 0014) | OpenAI `text-embedding-3-small`, `fake` for tests | medium — a local model is the named revisit path in ADR 0014 |
+| `AttachmentStore` | Cloudflare R2 (`attachments/r2.ts`, S3-compatible) | low |
+
+`src/memory/repository.ts` talks to Postgres directly with no port abstraction — there is no
+`MemoryStore` interface anywhere in the code; an earlier version of this table named one that was
+never actually built. Postgres itself is the one dependency in this codebase not behind a port at
+all (ADR 0004's own posture: swap likelihood "very low" for the database itself), which is why nothing
+needed one.
 
 No dedicated `TaskStore` port was ever built — Notion access goes through the same generic
 Pipedream connection every other third-party app does (`tools/pipedream/`), not a named

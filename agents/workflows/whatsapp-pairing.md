@@ -52,6 +52,13 @@ each restart that requests a fresh pairing code spends one of those three attemp
 
 ## Discovery mode: finding `WHATSAPP_GROUP_JID`
 
+**Note (ADR 0013):** `WHATSAPP_GROUP_JID` below is the bootstrap path for a brand-new deployment
+with no organization seeded yet — it is additive with, not a replacement for, `chapter_groups`
+(one row per WhatsApp group, each optionally domain-scoped, seeded via an org profile's `groups`
+list and `pnpm seed:org`), which is the primary, ongoing, multi-group mechanism once an
+organization exists. This section is still the right way to find a group's JID the first time,
+before any profile has been seeded.
+
 You don't know the group's JID until the bot is already receiving messages from it — so
 `WHATSAPP_GROUP_JID` is deliberately **not** required at config-load time (see `src/index.ts`).
 With it unset, every inbound group message logs:

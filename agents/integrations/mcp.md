@@ -21,17 +21,16 @@ The distinction itself still matters if a batch-sync need ever comes back: routi
 multi-table reconciliation job through a live tool-call protocol, or giving the model direct write
 access to an external data source without a review step, are both the wrong tool for the job.
 
-## Notion: use the official MCP server, when `agent/` exists
+## Notion: superseded by Pipedream, 2026-08-13
 
-**Verified**: Notion ships an official, actively maintained remote MCP server —
-`https://mcp.notion.com/mcp` (also `/sse`), OAuth-based, GA (not preview). Tools include
-`notion-search`, `notion-fetch`, `notion-create-pages`, `notion-update-page`, and more.
-
-This matches the original design (`docs/architecture.md`: "`tools/` - MCP registration...",
-"agent/ + Notion MCP" in the build order) and needs no reconsidering — when `agent/` lands, Notion
-access should go through `rocky-proxy`'s `mcpServers` `SessionOptions` field pointed at this
-server, not a hand-rolled Notion REST client. `config.notion.token`/`tasksDbId`/`eventOpsDbId`
-already exist for exactly this.
+This section originally recommended pointing `rocky-proxy`'s `mcpServers` directly at Notion's own
+official remote MCP server (`https://mcp.notion.com/mcp`) once `agent/` landed, with
+`config.notion.token`/`tasksDbId`/`eventOpsDbId` backing it. That's what got built first (ADR
+0011) — and then replaced (plan 0003): Notion now goes through the same generic Pipedream
+connection (`tools/pipedream/`) every other third-party app does, not a hand-registered
+Notion-specific MCP server. `config.notion.*` no longer exists (removed 2026-08-14, alongside the
+rest of the dead config left over from that migration). The reasoning below about live vs. batch
+access is unaffected by which vendor serves the live half.
 
 ## Google Sheets: not yet, and here's why
 
@@ -50,9 +49,11 @@ None of that fits "Anya calls this tool mid-conversation" any better than it fit
 — if anything it's a worse fit, since a live tool call from an unattended agent session has the
 same headless-auth problem the sync script already solved with a service account. **Revisit once
 it reaches GA** and confirm whether service-account auth is supported by then. Until it is, if
-live (not pre-synced) Sheets access is ever genuinely needed, wrap the same service-account client
-`src/directory/google-sheets/` already has as a local MCP server, or a well-regarded community one
-(e.g. `mcp-google-sheets`) — do not block on Google's preview server.
+live (not pre-synced) Sheets access is ever genuinely needed: `src/directory/google-sheets/` (the
+service-account client this paragraph originally pointed at) no longer exists — `directory/` was
+removed entirely in plan 0003. Reaching for Google Sheets live today most likely means a Pipedream
+connection to it (`tools/pipedream/`, plan 0003's generic broker, verify it actually supports
+service-account auth for this app before assuming so) rather than a bespoke local MCP server.
 
 ## What this means for `directory_profiles`
 
