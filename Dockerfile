@@ -1,0 +1,65 @@
+# Local-dev / self-hosted container image for Anya.
+#
+# NOT the production deployment path — the VM runbook
+# (agents/workflows/vm-deployment.md) provisions bare metal via systemd,
+# deliberately kept as-is (ADR 0004, agents/workflows/vm-deployment.md). This
+# image exists so the same app can be run and smoke-tested locally in Docker
+# (agents/workflows/local-docker.md) without a Node/pnpm toolchain on the
+# host. See that doc for the full runbook, volumes, and known edge cases.
+#
+# node:*-slim (Debian/glibc), not alpine (musl) — zaileys' dependency chain
+# pulls in sharp and the ffmpeg/ffprobe binary installers, which ship
+# prebuilt glibc binaries; alpine would need extra libc6-compat shims and
+# is not what this project has ever been run against.
+
+FROM node:24-slim AS builder
+WORKDIR /app
+
+# Toolchain for any native addon that falls back to a source build (most of
+# this dependency graph ships prebuilt binaries, but node-gyp needs these
+# present or the fallback fails obscurely instead of just working).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 make g++ ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN corepack enable
+
+# vendor/ is copied before `pnpm install`: @rocky-proxy/sdk is a `file:`
+# dependency (ADR 0010) and pnpm resolves/symlinks it at install time, not
+# at build time — installing without it present fails immediately.
+COPY package.json pnpm-lock.yaml ./
+COPY vendor ./vendor
+RUN pnpm install --frozen-lockfile
+
+COPY tsconfig.json tsup.config.ts drizzle.config.ts ./
+COPY src ./src
+COPY drizzle ./drizzle
+COPY scripts ./scripts
+RUN pnpm build
+
+FROM node:24-slim AS runtime
+WORKDIR /app
+RUN corepack enable
+ENV NODE_ENV=production
+
+# Full node_modules (including devDependencies) is copied deliberately, not
+# `pnpm prune --prod` — `docker compose exec anya pnpm <script>` (db:migrate,
+# seed:org, health-check, backup:workspaces, ...) all shell out through tsx
+# and drizzle-kit, both devDependencies. This is a local/ops-convenience
+# image, not a minimal production artifact; see local-docker.md for the
+# size/correctness trade-off.
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/vendor ./vendor
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/drizzle ./drizzle
+COPY --from=builder /app/drizzle.config.ts ./
+COPY --from=builder /app/tsconfig.json ./
+COPY --from=builder /app/scripts ./scripts
+COPY package.json ./
+
+# No .env is ever baked into the image (see .dockerignore) — it is
+# bind-mounted at run time (docker-compose.yml), the same file used for
+# `pnpm dev` and the same `node --env-file=.env` invocation
+# deploy/anya.service uses in production, so behaviour doesn't diverge
+# between "runs on my machine" and "runs under Docker."
+CMD ["node", "--env-file=.env", "dist/index.js"]
