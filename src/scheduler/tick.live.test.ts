@@ -124,6 +124,10 @@ function tickDeps(
     organizationId,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
+    // Not under test here — `monthlyCapUsd` unset means uncapped.
+    chapterTimezone: "Asia/Kolkata",
+    usageMonthlyCapUsd: undefined,
+    usageWarnThresholdFraction: 0.8,
   };
 }
 

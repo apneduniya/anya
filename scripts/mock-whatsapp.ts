@@ -53,6 +53,7 @@ import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
+import { createChatMessageQueue } from "../src/agent/message-queue.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
   createR2AttachmentStore,
@@ -233,6 +234,7 @@ async function main(): Promise<void> {
     },
     groupTriggerRules,
     volumeTracker,
+    messageQueue: createChatMessageQueue(),
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.
@@ -245,6 +247,9 @@ async function main(): Promise<void> {
     browserEnabled: config.browser.enabled,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
     brokerEncryptionKey: config.broker.encryptionKey,
+    chapterTimezone: config.chapterTimezone,
+    usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+    usageWarnThresholdFraction: config.usage.warnThresholdFraction,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);
@@ -371,6 +376,9 @@ async function main(): Promise<void> {
             whatsapp: transport,
             organizationId: organization.id,
             claudeConfigDir: config.model.claudeConfigDir ?? null,
+            chapterTimezone: config.chapterTimezone,
+            usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+            usageWarnThresholdFraction: config.usage.warnThresholdFraction,
           }).catch((err: unknown) => {
             process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
           });

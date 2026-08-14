@@ -23,6 +23,9 @@ function baseDeps(now: Date): SchedulerTickDeps {
     whatsapp: null,
     organizationId: "test-org",
     claudeConfigDir: null,
+    chapterTimezone: "Asia/Kolkata",
+    usageMonthlyCapUsd: undefined,
+    usageWarnThresholdFraction: 0.8,
   };
 }
 

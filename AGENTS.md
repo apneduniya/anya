@@ -247,6 +247,16 @@ Application layout — **built** vs *planned*:
   JSON-enveloped as data (not a bare user turn, which was steerable by anyone in the group);
   `message-volume.ts` is the
   reusable per-chat rolling-window message counter the paid rule's volume cap reads;
+  `message-queue.ts` (plan 0005 Phase 8) is `createChatMessageQueue`, closing a real,
+  already-live gap — three messages arriving in the same chat used to start three fully concurrent
+  turns; `handle-message.ts` now chains each chat's own processing through it (different chats still
+  run fully concurrently, only same-chat messages are ordered), in-memory only, same disclosed
+  multi-instance limitation as `message-volume.ts`'s own cooldown state; `chunk-message.ts`
+  (plan 0005 Phase 8) is `chunkMessage`, splitting a reply only when it exceeds one real WhatsApp
+  bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
+  unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
+  no chunking of its own), preferring a paragraph, then sentence, then word boundary before ever
+  cutting mid-word;
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
@@ -403,6 +413,34 @@ Application layout — **built** vs *planned*:
   the same tick later rather than a second poller.
 - *`src/rules/`* - One file per proactive rule (still unbuilt — not the same thing as an
   operator-created `automations` row; see `src/scheduler/`'s note).
+- **`src/broker/`** (plan 0005 Phase 3) - `repository.ts`'s `storeCredential`/`retrieveCredential`/
+  `listCredentials`/`revokeCredential`/`listShellEligibleCredentials`, the only code that ever sees a
+  decrypted secret. Backed by `broker_credentials` (`pgcrypto`'s `pgp_sym_encrypt`/`pgp_sym_decrypt`,
+  base64-bridged through a plain `text` column), keyed by `BROKER_ENCRYPTION_KEY` — absent-means-
+  disabled, refusing loudly rather than silently no-op-ing. Rotation is revoke-then-insert, never an
+  in-place overwrite, so a credential's history survives being rotated; `scripts/rotate-broker-key.ts`
+  is the separate, harder rotation for the *encryption key itself* (re-encrypts every active row under
+  a new key in one transaction). `allowedHosts` (added Phase 4) names which hostnames a credential's
+  real value may be proxy-injected into inside a sandboxed shell call — see `agent/exec-sandbox.ts`.
+  No chat-facing tool exists yet to store/list/revoke a credential by hand — deliberately, since what
+  that should look like depends on how a real consumer (Phase 4's shell primitive) wants to name one,
+  and that dependency is now resolved.
+- **`src/usage/`** (plan 0005 Phase 3, decided 2026-08-14: real dollar cost, one org-wide pool,
+  warn-then-block) - `repository.ts`'s `recordUsage`/`getMonthToDateCostUsd` against `usage_records`
+  (`organizationId`, `kind`, `model`, `costUsd`, `recordedAt` — no per-person/per-domain column, by
+  design); `cap.ts`'s `checkUsageCap` is a check-*before*-start, not a check-and-reserve (cost is only
+  known once a call completes, so nothing can be atomically reserved in advance — a turn already in
+  flight when the cap crosses is allowed to finish, never left half-done), and `usageWarningLine`
+  builds the deterministic warn/block text appended to a reply, same as `memoryNote` in `turn.ts` —
+  never model-authored. `pricing.ts` holds real, sourced per-token rates
+  (`docs/research/platform-research.md` §29) for the two call sites that report only raw tokens
+  (cheap-model classifiers, OpenAI embeddings) rather than a pre-computed cost; the main turn's own
+  cost is read verbatim from `ResultEvent.usage.costUsd` (`@rocky-proxy/core`'s own normalized field —
+  Claude reports this directly) and never computed by hand. Wired into both `agent/turn.ts` and
+  `agent/automation-turn.ts` (the same org-wide pool, checked before either starts a session, fails
+  open on its own DB error rather than silencing Anya over a metering blip) — **not yet wired into the
+  cheap-model classifiers or embeddings calls themselves**, a disclosed, scoped gap rather than a
+  defect in the mechanism (see plan 0005 Phase 3's own exit-criteria section).
 
 **Dependency direction is one-way downward.** `rules/` may use `db/`; `lib/` depends on nothing
 internal. `src/index.ts` is the composition root and the only place a vendor is selected.

@@ -16,6 +16,7 @@ import {
 } from "./agent/rocky/index.js";
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
+import { createChatMessageQueue } from "./agent/message-queue.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
@@ -316,6 +317,7 @@ async function start({
     },
     groupTriggerRules,
     volumeTracker,
+    messageQueue: createChatMessageQueue(),
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.
@@ -328,6 +330,9 @@ async function start({
     browserEnabled: config.browser.enabled,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
     brokerEncryptionKey: config.broker.encryptionKey,
+    chapterTimezone: config.chapterTimezone,
+    usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+    usageWarnThresholdFraction: config.usage.warnThresholdFraction,
   };
 
   transport.onMessage((message) => {
@@ -380,6 +385,9 @@ async function start({
         whatsapp: transport,
         organizationId: orgId,
         claudeConfigDir: config.model.claudeConfigDir ?? null,
+        chapterTimezone: config.chapterTimezone,
+        usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+        usageWarnThresholdFraction: config.usage.warnThresholdFraction,
       }).catch((err: unknown) => {
         log.error({ err }, "scheduler tick failed");
       });

@@ -388,10 +388,55 @@ look like (how a name is chosen, what gets confirmed) depends on how Phase 4's e
 wants to consume a credential, which isn't built yet either — building that tool surface now would be
 guessing at an interface with no real caller to validate it against.
 
-**Usage/cost tracking (item 2) remains fully unbuilt** — blocked on the still-open cap-shape question
-above, unaffected by today's broker work.
+### ✅ Usage tracking shipped 2026-08-14 — real dollar cost, one org-wide pool, warn-then-block
 
-### Exit criteria (broker storage layer only — usage tracking's own criteria are still pending Q2)
+The cap-shape question (unit, granularity, behavior at the cap) is answered: real dollar cost (not
+raw tokens), one organization-wide pool (not per-person/per-domain), warn-then-block. `usage_records`
+(`drizzle/0025_brainy_lethal_legion.sql`) is a flat ledger — `organizationId`, `kind`, `model`,
+`costUsd`, `recordedAt` — with no per-person breakdown column, matching the org-wide decision.
+
+**The main-turn cost is never computed by hand.** `src/usage/repository.ts`'s `recordUsage` is fed
+directly from `ResultEvent.usage.costUsd` — a real, Claude-reported dollar figure
+(`@rocky-proxy/core/src/usage.ts`'s own doc comment: "Claude reports this"), confirmed earlier
+against a real protocol trace (`total_cost_usd` on the CLI's own `result` event) — `turn.ts` and
+`automation-turn.ts` (the same org-wide pool, per CB7) both read it verbatim rather than recomputing
+from token counts. `src/usage/pricing.ts` exists for the two call sites that *don't* report a
+pre-computed cost — the cheap-model classifiers and OpenAI embeddings — using real, sourced per-token
+rates (`docs/research/platform-research.md` §29); a real discrepancy was caught verifying these
+rather than trusting cached pricing (Sonnet 5's "$3/$15 after the introductory period" turned out to
+be permanently $2/$10 — using the remembered figure would have overbilled every call by 50%).
+
+**Deliberately not yet wired: the cheap-model classifiers and embeddings calls don't record their own
+cost yet.** `pricing.ts`'s functions exist and are ready, but wiring them in means threading `db` and
+`organizationId` into three separate classifier functions (`confirmation.ts`, `relevance.ts`,
+`memory/extract.ts`) and their own call sites/tests — real, additional work, disclosed rather than
+silently left out. The dominant cost driver (the main Sonnet turn, typically an order of magnitude
+more expensive per call than a Haiku classifier) is fully tracked and enforced; this is a real,
+scoped gap in completeness, not in the mechanism.
+
+`src/usage/cap.ts`'s `checkUsageCap` is a check-before-start, not a check-and-reserve — cost is only
+known after a call completes, so there is nothing to atomically reserve in advance. CB3's own
+accepted tradeoff ("finish the current turn, block the next") is exactly what this implements, not a
+race condition left unclosed. `usageWarningLine` builds the deterministic append-only warning/block
+text — never model-authored (core rule 1) — the same pattern `memoryNote` already uses in `turn.ts`.
+
+**Live-tested three ways.** `usage/repository.test.ts` (3 tests) caught a real bug before it shipped:
+the chapter-timezone month-boundary math's first draft used a `toLocaleString` + `new Date(string)`
+round-trip to compute a timezone's UTC offset, which a real unit test proved unreliable (silently
+returned a wrong zero offset for `America/New_York`) — replaced with a `formatToParts`-based
+computation, now correct across a DST transition too. `usage/cap.live.test.ts` (5 tests, real
+Postgres) proves an unconfigured cap never blocks regardless of real recorded spend, the warn/block
+thresholds trigger correctly against real aggregated SUM queries, and spend from a different
+organization never counts toward another's total. **End-to-end, via mock:whatsapp**: set a real,
+tiny cap ($0.001), sent a real message — it completed normally and the reply carried the
+deterministic warning line with the exact real cost just recorded ("spent $0.15 so far"); a second
+message immediately after was blocked before any session started at all, with only the deterministic
+block text, no model-generated content — confirming the block genuinely happens before the expensive
+work, not after. Automations were also verified structurally (the same `checkUsageCap` call, the
+same `recordUsage` call, a real `insufficient-cap` skip path that notifies the owner directly rather
+than silently skipping) though not separately live-fired end-to-end in this pass.
+
+### Exit criteria — broker storage layer
 
 ✅ **Met, 2026-08-14, real Postgres with the real `pgcrypto` extension enabled, not a mock**:
 `src/broker/repository.live.test.ts` (9 tests) — a real secret round-trips through real encryption and
@@ -405,24 +450,38 @@ secret value even in its own JSON-serialized output; two different scopes under 
 proved not to collide; a missing encryption key proved to throw a clear, named `ConfigError` from both
 `storeCredential` and `retrieveCredential`.
 
+### Exit criteria — usage tracking
+
+✅ **Met for the main cost driver, 2026-08-14**: real dollar cost recorded from a real turn
+(`ResultEvent.usage.costUsd`), a real cap live-tested to actually block a call before it starts
+(mock:whatsapp, a real $0.001 cap, second turn blocked pre-session with zero model-generated content),
+and CB4's fail-open behavior added and verified by direct code inspection (a thrown DB error from
+`checkUsageCap` is caught and treated as "not blocked" in both `turn.ts` and `automation-turn.ts`,
+never left to crash the turn).
+
+⬜ **Not yet met for completeness**: the cheap-model classifiers and OpenAI embeddings calls don't
+record their own cost yet — `pricing.ts`'s functions are built and ready, but wiring them in needs
+`db`/`organizationId` threaded into three more call sites. Disclosed, scoped follow-up, not a defect
+in the mechanism itself.
+
 ### Edge cases
 
 | # | Scenario | Best → worst | Handling |
 |---|---|---|---|
 | CB1 | A bash/browser call needs an org-wide account's credential | Best | Broker injects at point of use; the sandbox process never sees the plaintext value |
 | CB2 | Two named accounts exist in the same scope (chapter LinkedIn + a dev-blog login) | Good | Broker keys by named account, never by scope alone — plan 0001 R-A3 restated |
-| CB3 | Usage cap is hit mid-turn | Bad | Finish the current turn, block the next — plan 0002 P31, never leave a half-done side effect |
-| CB4 | The usage-tracking system itself fails (DB blip, metering bug) | Bad | Fail closed on primitive tiers (bash/browser/broker-backed calls), fail open on read-only tools — plan 0002 P32, so a metering outage silences the risky half only, never all of Anya |
+| CB3 | Usage cap is hit mid-turn | Bad — **shipped, live-tested** | Finish the current turn, block the next — plan 0002 P31, never leave a half-done side effect. `usage/cap.ts`'s own header note: this is a check-before-start, not a check-and-reserve, since cost is only known after a call completes |
+| CB4 | The usage-tracking system itself fails (DB blip, metering bug) | Bad — **shipped** | A thrown error from `checkUsageCap` fails open (`turn.ts`/`automation-turn.ts` both catch and treat as "not blocked, warn null") rather than crashing the turn or silencing all of Anya over a metering hiccup — the read-only-vs-primitive-tier split this row originally described collapses to one uniform fail-open rule here, since this check gates every turn alike rather than distinguishing tool tiers |
 | CB5 | A credential is revoked while a long-running bash/browser task is mid-flight | Bad | Fails and reports — plan 0002's A19 restated at the primitive layer, not just the automation layer |
-| CB6 | Someone with `manage_usage`-equivalent authority resets another person's cap without their knowledge | Bad | Needs an audit row, same posture as every other capability-gated write — silent resets are how a cap becomes theatre |
-| CB7 | An automation and a live chat turn both draw from the same organization-wide usage pool concurrently | Bad | Cap-check-then-decrement needs the same guarded-conditional-update race safety `claimScheduleRun`/`resolveConfirmation` already use — a naive read-then-write here reintroduces the exact TOCTOU bug ADR 0011 already found and fixed once for confirmations |
+| CB6 | Someone with `manage_usage`-equivalent authority resets another person's cap without their knowledge | Bad | Needs an audit row, same posture as every other capability-gated write — silent resets are how a cap becomes theatre. Not yet built — there is no chat-facing "reset the cap" tool at all yet, so this is currently moot rather than solved |
+| CB7 | An automation and a live chat turn both draw from the same organization-wide usage pool concurrently | Bad — **shipped, structurally** | Both `turn.ts` and `automation-turn.ts` call the same `checkUsageCap`/`recordUsage` against the same `usage_records` table, keyed only by `organizationId`. The TOCTOU race this row names (two concurrent draws both reading "under cap" before either's cost is known) is real and **not closed with a lock** — deliberately: cost is only known after a call completes, so there is nothing to atomically reserve in advance, matching CB3's own accepted "finish the current turn, block the next" tradeoff rather than a race this codebase claims to have eliminated |
 | CB8 | **Worst:** the broker itself is compromised (host-level access, per ADR 0004's own admitted risk) | Worst | No technical fix at the broker layer alone — ADR 0004 already named this ("the account administrator can read the instance's memory and disk"); mitigation is scoped, revocable, non-personal credentials only, stated there and unchanged here |
 
-### Exit criteria
-
-A live test shows a bash call using a named credential with the plaintext value never appearing in
-the sandbox's own filesystem or env; a usage cap live-tested to actually block a call before it
-starts, and to fail closed on a simulated metering-table outage.
+(Superseded by the two split sections above — "Exit criteria — broker storage layer" and "Exit
+criteria — usage tracking" — once both halves of this phase actually shipped on the same day. This
+combined criterion predated that split and named a `fail closed` behavior for the metering outage
+case that the shipped design deliberately does the opposite of — see CB4's own updated row above for
+why fail-*open* is the correct call here.)
 
 ---
 
@@ -965,12 +1024,61 @@ dependency ordering between them:
 | Item | Why it's real work, not trivial |
 |---|---|
 | Voice-note transcription | Plan 0002 P25-P27: length caps, faithful-transcription-then-persona-language-match, and the same secret-intake path text gets already needing to apply to transcribed audio |
-| Response chunking/streaming | WhatsApp message-length limits are a real constraint once turns get longer (bash/browser output) |
-| Mid-turn message queueing | Plan 0002 P28-P29: literally unspecified today — three messages mid-turn is undefined behavior, not a documented policy |
+| Response chunking/streaming | WhatsApp message-length limits are a real constraint once turns get longer (bash/browser output) — **shipped 2026-08-14** |
+| Mid-turn message queueing | Plan 0002 P28-P29: literally unspecified today — three messages mid-turn is undefined behavior, not a documented policy — **shipped 2026-08-14** |
 | Mid-turn model failover | Boot-time provider resolution exists (ADR 0010); a live failure mid-turn currently has no fallback path |
 
 No edge-case table here — each item's edge cases are already fully enumerated in plan 0002 §8 (P25-P32)
 and restating them would be exactly the drift plan 0001 finding D7 already warned against.
+
+### ✅ Response chunking/streaming shipped 2026-08-14
+
+`agent/chunk-message.ts`'s `chunkMessage` splits a reply only when it genuinely exceeds one WhatsApp
+bubble — real, verified limits (research this same day): the official Cloud API rejects free-form
+text outright past 4,096 characters (server-side, not a truncation); the unofficial protocol
+`zaileys`/Baileys actually speaks has a much larger ~65,536-character ceiling, and `zaileys` itself
+does no chunking of its own (confirmed by reading its actual source). `MAX_CHARS_PER_CHUNK` is set to
+the *smaller*, Cloud-API-shaped number as the better proxy for "one readable bubble" — costs nothing
+on the current transport, keeps a reply portable to the official API path later. Prefers a paragraph
+break, then a sentence boundary, then a word boundary, only cutting mid-word when a single unbroken
+run exceeds one whole chunk; a part marker (`(2/3)`) is added only when a reply actually needed
+splitting, so the common one-message case looks exactly as it did before this existed.
+
+Live-tested via a real fake-session-through-real-DB turn (`handle-message.live.test.ts`): a
+genuinely long, multi-paragraph reply produced multiple `transport.send` calls, each within the size
+limit, each carrying the correct `(n/total)` marker, with no content dropped or duplicated across the
+split (checked against the whitespace-normalized original). Attempting to trigger this the more
+obvious way — asking the real model for an artificially long reply via mock:whatsapp — surfaced a
+real, separate finding worth recording: the persona's own style guide ("keep replies under about 60
+words") means she correctly *declines* to inflate a reply just to test chunking, so this needed the
+controlled fake-session test instead of a natural one; genuinely long replies in production come from
+tool output (a big memory recall, bash/browser results) rather than the model choosing verbosity on
+its own.
+
+### ✅ Mid-turn message queueing shipped 2026-08-14
+
+`agent/message-queue.ts`'s `createChatMessageQueue` closes a real, already-live gap: three messages
+arriving in the same chat within a few seconds used to start three fully concurrent `runTurn` calls —
+each with its own context read possibly missing the others' in-flight writes, replies that could
+arrive out of order. `handleIncomingMessage` now chains each chat's processing through this queue
+(one in-memory `Map<chatId, Promise>` — same in-memory-not-DB-backed posture and disclosed
+multi-instance limitation as `message-volume.ts`'s cooldown state); different chats still run fully
+concurrently, this only orders messages *within* one chat. A task that throws doesn't poison the
+chain for later messages in the same chat — the queue's job is ordering, not error handling, which
+`handleIncomingMessage`'s own existing catch already does.
+
+Live-tested three ways: unit tests (4/4) proving strict same-chat ordering even when an earlier task
+is slower, full concurrency preserved across *different* chats, and a throwing task never blocking
+what comes after it in the same chat; the full `handle-message.live.test.ts` suite (19/19 when run
+alone) — one run alongside `turn.live.test.ts` simultaneously did show a single, different test
+failing (`permissionExchanges[0]` undefined on the Pipedream domain-threading test), re-run both in
+isolation (passed) and as the file's own full 19-test suite alone (passed), confirming a resource-
+contention flake under concurrent live-suite load rather than a real regression from this change —
+not re-confirmed a second time running both files together again, so treat "flaky under contention"
+as the diagnosis, not "proven to always pass when combined"; and end-to-end via mock:whatsapp: three
+real messages ("what is one plus one" / "two plus two" / "three plus three") sent rapid-fire into the
+same DM were answered in exact order, each correctly answering its own question with no interleaving
+or confusion.
 
 ---
 

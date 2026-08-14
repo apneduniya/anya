@@ -1,0 +1,84 @@
+/**
+ * Splits a reply into WhatsApp-sane message-length chunks (plan 0005 Phase
+ * 8) — long tool output, a big memory recall, or several stacked
+ * confirmation/note lines can genuinely exceed one readable bubble.
+ *
+ * **Real, verified limits, not guessed** (2026-08-14): the official
+ * WhatsApp Business/Cloud API rejects a free-form text message outright
+ * past 4,096 characters (a server-side validation, not a truncation); the
+ * unofficial WhatsApp Web / multi-device protocol this codebase actually
+ * speaks (via `zaileys`, built on Baileys) has a much larger protocol-level
+ * ceiling (~65,536 characters), and `zaileys` itself does no message-length
+ * chunking of its own — confirmed by reading its actual source, not
+ * assumed. `MAX_CHARS_PER_CHUNK` below is deliberately set to the
+ * *Cloud API's* number rather than the larger protocol ceiling: it is the
+ * better proxy for "one readable WhatsApp bubble," and staying under it
+ * costs nothing on this transport while keeping a reply portable to the
+ * official API path this codebase might use for a different transport
+ * later.
+ */
+
+/** Comfortably under the 4,096-character Cloud API ceiling — leaves room
+ * for a chunk-position marker without ever risking crossing the real limit
+ * on the last, marker-bearing chunk. */
+export const MAX_CHARS_PER_CHUNK = 4000;
+
+/**
+ * Splits `text` into chunks, each at most `maxChars`, preferring to break at
+ * a paragraph boundary, then a sentence boundary, then a plain word
+ * boundary — only cutting mid-word if a single "word" (e.g. a long URL or
+ * an unbroken code blob) is itself longer than `maxChars`. A single chunk
+ * is returned unchanged (no markers added) when the whole text already
+ * fits — the common case should look exactly as it did before this existed.
+ */
+export function chunkMessage(
+  text: string,
+  maxChars: number = MAX_CHARS_PER_CHUNK,
+): string[] {
+  if (text.length <= maxChars) return [text];
+
+  const chunks: string[] = [];
+  let remaining = text;
+  while (remaining.length > maxChars) {
+    const cut = findBreakPoint(remaining, maxChars);
+    chunks.push(remaining.slice(0, cut).trimEnd());
+    remaining = remaining.slice(cut).trimStart();
+  }
+  if (remaining.length > 0) chunks.push(remaining);
+
+  // A part marker only when there's more than one real chunk — added after
+  // the fact rather than reserved for up front, since reserving space for a
+  // marker on every chunk (including ones that turn out not to need one)
+  // would waste room on the common one-chunk case.
+  if (chunks.length <= 1) return chunks;
+  return chunks.map((chunk, i) => `(${i + 1}/${chunks.length}) ${chunk}`);
+}
+
+/** Finds the best index at or before `maxChars` to break at, preferring
+ * (in order) a paragraph break, a sentence-ending punctuation followed by
+ * whitespace, then a plain whitespace run — falling back to a hard cut at
+ * `maxChars` only when none of those exist in range at all (an unbroken
+ * blob longer than one whole chunk). */
+function findBreakPoint(text: string, maxChars: number): number {
+  const window = text.slice(0, maxChars);
+
+  const paragraphBreak = window.lastIndexOf("\n\n");
+  if (paragraphBreak > 0) return paragraphBreak + 2;
+
+  const sentenceBreak = lastSentenceEnd(window);
+  if (sentenceBreak > 0) return sentenceBreak;
+
+  const wordBreak = window.lastIndexOf(" ");
+  if (wordBreak > 0) return wordBreak + 1;
+
+  return maxChars;
+}
+
+function lastSentenceEnd(window: string): number {
+  let best = -1;
+  for (const punctuation of [". ", "! ", "? ", ".\n", "!\n", "?\n"]) {
+    const idx = window.lastIndexOf(punctuation);
+    if (idx > best) best = idx + punctuation.length;
+  }
+  return best;
+}

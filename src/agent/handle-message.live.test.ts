@@ -29,6 +29,7 @@ import {
   type MessageHandlerDeps,
 } from "./handle-message.js";
 import { createMessageVolumeTracker } from "./message-volume.js";
+import { createChatMessageQueue } from "./message-queue.js";
 import { mentionOrCommandRule } from "./triggers.js";
 import { pipedreamServerName } from "../tools/pipedream/index.js";
 import { createPipedreamAccountSource } from "../tools/pipedream/account-source.js";
@@ -94,6 +95,7 @@ function baseDeps(
     // nothing here asserts on volume across multiple `baseDeps()` calls.
     groupTriggerRules: [mentionOrCommandRule],
     volumeTracker: createMessageVolumeTracker(60 * 60_000),
+    messageQueue: createChatMessageQueue(),
     dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
     maxDmTurnsPerWindow: 60,
     dryRun: false,
@@ -110,6 +112,10 @@ function baseDeps(
     claudeConfigDir: null,
     // Not under test here — no fixture scenario grants `use_shell`.
     brokerEncryptionKey: "",
+    // Not under test here — `monthlyCapUsd` unset means uncapped.
+    chapterTimezone: config.chapterTimezone,
+    usageMonthlyCapUsd: undefined,
+    usageWarnThresholdFraction: 0.8,
     ...overrides,
   };
 }
@@ -286,6 +292,50 @@ describe("handleIncomingMessage", () => {
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya says hi.");
     expect(transport.sentMessages[0]?.chatId).toBe(groupJid);
+  });
+
+  it("plan 0005 Phase 8 — a reply longer than one WhatsApp bubble is sent as multiple, in-order chunks", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    // Genuinely long — several real paragraphs, not a repeated single
+    // character, so this also exercises the paragraph-boundary preference
+    // in `chunk-message.ts` rather than just the hard-cut fallback.
+    const longReply = Array.from(
+      { length: 30 },
+      (_, i) =>
+        `Paragraph ${i + 1}: this is a real sentence with real words, describing something a person might actually ask Anya about, long enough across thirty of these to genuinely exceed one WhatsApp message.`,
+    ).join("\n\n");
+    const events: RockyEvent[] = [
+      { type: "text_delta", text: longReply },
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    handleIncomingMessage(baseDeps(transport, factory), groupMessage());
+    await flushUntil(
+      () => transport.sentMessages.length >= 2,
+      "transport.sentMessages to reach at least 2 (the reply got chunked)",
+    );
+
+    expect(transport.sentMessages.length).toBeGreaterThan(1);
+    for (const [i, sent] of transport.sentMessages.entries()) {
+      expect(sent.chatId).toBe(groupJid);
+      expect(sent.text.length).toBeLessThanOrEqual(4020); // MAX_CHARS_PER_CHUNK + marker room
+      expect(sent.text).toMatch(
+        new RegExp(`^\\(${i + 1}/${transport.sentMessages.length}\\) `),
+      );
+    }
+    // No content dropped or duplicated across the split, even at whatever
+    // paragraph boundary each cut landed on — checked on the whitespace-
+    // normalized text rather than byte-for-byte, since a cut deliberately
+    // trims the whitespace immediately at the split point.
+    const reassembled = transport.sentMessages
+      .map((s) => s.text.replace(/^\(\d+\/\d+\) /, ""))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const original = longReply.replace(/\s+/g, " ").trim();
+    expect(reassembled).toBe(original);
   });
 
   it("dry run logs the would-be reply but never calls transport.send", async () => {

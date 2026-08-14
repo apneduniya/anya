@@ -1230,3 +1230,37 @@ export const brokerCredentials = pgTable(
     ),
   ],
 );
+
+/**
+ * A record of one model call's real dollar cost (plan 0005 Phase 3, usage
+ * tracking half) — one org-wide pool, decided 2026-08-14, so this table
+ * carries no per-person or per-domain breakdown column; every row's own
+ * `kind` and `model` are enough to audit *where* the spend went without
+ * needing a second axis this org chose not to track.
+ *
+ * `costUsd` is real, not estimated: the main-turn kind reads
+ * `ResultEvent.usage.costUsd` verbatim from `@rocky-proxy/core`'s own
+ * normalized field (Claude reports this directly; see that type's own doc
+ * comment) — this codebase never computes a Sonnet/Haiku dollar figure by
+ * hand from a pricing table for that path. The `classifier`/`embedding`
+ * kinds *do* compute it, from real, sourced per-token rates
+ * (`docs/research/platform-research.md`), since the cheap-model classifiers
+ * and OpenAI embeddings calls report only raw token counts, not a
+ * pre-computed cost.
+ */
+export const usageRecords = pgTable(
+  "usage_records",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    model: text("model").notNull(),
+    costUsd: real("cost_usd").notNull(),
+    recordedAt: ts("recorded_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("usage_records_org_recorded_idx").on(t.organizationId, t.recordedAt),
+  ],
+);

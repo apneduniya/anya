@@ -71,6 +71,12 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     // `agent/exec-sandbox.live.test.ts`. No fixture scenario grants
     // `use_shell`, so this never gets read.
     brokerEncryptionKey: "",
+    // Not under test here — this file's own live test suite is
+    // `usage/cap.live.test.ts`. `monthlyCapUsd` unset means uncapped, so no
+    // fixture scenario is ever blocked or warned by this.
+    chapterTimezone: config.chapterTimezone,
+    usageMonthlyCapUsd: undefined,
+    usageWarnThresholdFraction: 0.8,
   };
 }
 

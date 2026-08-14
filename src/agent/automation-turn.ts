@@ -37,6 +37,8 @@ import {
 } from "../tools/automations/output-server.js";
 import type { Automation } from "../tools/automations/repository.js";
 import type { WhatsAppTransport } from "../transport/types.js";
+import { checkUsageCap } from "../usage/cap.js";
+import { recordUsage } from "../usage/repository.js";
 
 export interface AutomationTurnDeps {
   readonly db: Db;
@@ -52,6 +54,14 @@ export interface AutomationTurnDeps {
    * `turn.ts` for why this is set explicitly rather than inherited, and why
    * `null` (no override) is the safe default. */
   readonly claudeConfigDir: string | null;
+  /** Plan 0005 Phase 3 — the same org-wide usage pool a live chat turn
+   * draws from (CB7: "an automation and a live chat turn both draw from
+   * the same organization-wide usage pool concurrently"). Checked before a
+   * firing starts a session at all; if already over cap, the firing is
+   * skipped entirely rather than started and left to run up further cost. */
+  readonly chapterTimezone: string;
+  readonly usageMonthlyCapUsd: number | undefined;
+  readonly usageWarnThresholdFraction: number;
 }
 
 export interface AutomationFiringContext {
@@ -112,6 +122,57 @@ export async function runAutomationTurn(
   automation: Automation,
   firing: AutomationFiringContext,
 ): Promise<AutomationTurnResult> {
+  // Plan 0005 Phase 3 — checked first, before even recording the trigger:
+  // an already-over-cap organization should not spend anything more on an
+  // unattended firing nobody is present to confirm. Skipped, not retried —
+  // the next scheduled/event tick will pick this up again once spend resets
+  // or the cap is raised, matching `scheduler/tick.ts`'s own level-triggered
+  // design (core rule 10) rather than treating this as a queue to drain.
+  // Fails open on a DB blip here too — same reasoning as `turn.ts`'s own
+  // cap check (CB4): a metering outage should not silence every automation.
+  const usageCap = await checkUsageCap(
+    deps.db,
+    automation.organizationId,
+    deps.clock(),
+    deps.chapterTimezone,
+    deps.usageMonthlyCapUsd,
+    deps.usageWarnThresholdFraction,
+  ).catch((err: unknown) => {
+    deps.log.error(
+      { err, automationId: automation.id },
+      "automation: usage cap check failed — failing open rather than skipping this firing",
+    );
+    return null;
+  });
+  if (usageCap?.blocked) {
+    deps.log.warn(
+      { automationId: automation.id, spentUsd: usageCap.spentUsd, capUsd: usageCap.capUsd },
+      "automation: skipped this firing — organization is over its monthly usage cap",
+    );
+    // Told directly, the same as any other reason a firing didn't complete
+    // cleanly — a silently-skipped automation is indistinguishable from a
+    // broken one from the owner's side, and this is not a rare failure
+    // worth staying quiet about the way a one-off transient error might be.
+    await deps.whatsapp
+      ?.send(
+        automation.ownerJid,
+        `Your automation "${automation.label}" didn't run this time — this month's usage cap ($${usageCap.capUsd?.toFixed(2)}) has been reached. It'll try again next scheduled run.`,
+      )
+      .catch((err: unknown) => {
+        deps.log.error(
+          { err, automationId: automation.id },
+          "automation: failed to send the cap-skipped notice",
+        );
+      });
+    return {
+      createdMemoryIds: [],
+      sharedWith: 0,
+      replyText: null,
+      isError: false,
+      errorDetail: null,
+    };
+  }
+
   const sourceMessageId = await recordTrigger(
     deps.db,
     deps.clock,
@@ -130,7 +191,12 @@ export async function runAutomationTurn(
     whatsapp: deps.whatsapp,
   });
 
-  const state = { text: "", isError: false, errorDetail: null as string | null };
+  const state: {
+    text: string;
+    isError: boolean;
+    errorDetail: string | null;
+    costUsd?: number;
+  } = { text: "", isError: false, errorDetail: null };
   try {
     const persona = await loadPersona();
     const systemPrompt = [
@@ -223,6 +289,23 @@ export async function runAutomationTurn(
       deps.log.error(
         { err, automationId: automation.id },
         "automation: failed to close the per-firing output tool server",
+      );
+    });
+  }
+
+  // Plan 0005 Phase 3 — same real-cost-from-the-backend reasoning as
+  // `turn.ts`'s own recording, drawing from the same organization-wide pool
+  // a live chat turn does.
+  if (state.costUsd !== undefined) {
+    await recordUsage(deps.db, {
+      organizationId: automation.organizationId,
+      kind: "main_turn",
+      model: deps.mainModel,
+      costUsd: state.costUsd,
+    }).catch((err: unknown) => {
+      deps.log.error(
+        { err, automationId: automation.id },
+        "automation: failed to record this firing's usage cost",
       );
     });
   }

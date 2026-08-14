@@ -249,6 +249,22 @@ const schema = z.object({
     encryptionKey: z.string().default(""),
   }),
 
+  /**
+   * Real-dollar usage tracking (plan 0005 Phase 3, decided 2026-08-14: real
+   * cost — not raw tokens — one org-wide pool, not per-person/per-domain,
+   * warn-then-block behavior at the cap). Absent-means-disabled, same
+   * posture as every other optional feature here: a blank `monthlyCapUsd`
+   * means uncapped, not zero-budget — this is a real opt-in gate an
+   * operator turns on deliberately, not a default that silently starts
+   * blocking turns the moment this codebase upgrades.
+   */
+  usage: z.object({
+    monthlyCapUsd: blankAsUnset(z.coerce.number().positive().optional()),
+    /** Fraction of the cap (0-1) at which a warning is appended to the
+     * reply, before the cap itself blocks anything. */
+    warnThresholdFraction: positiveInt(80).transform((n) => n / 100),
+  }),
+
   model: z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
@@ -367,6 +383,10 @@ function read(env: NodeJS.ProcessEnv) {
     },
     broker: {
       encryptionKey: env.BROKER_ENCRYPTION_KEY,
+    },
+    usage: {
+      monthlyCapUsd: env.ANYA_USAGE_MONTHLY_CAP_USD,
+      warnThresholdFraction: env.ANYA_USAGE_WARN_THRESHOLD_PERCENT,
     },
     model: {
       anthropicApiKey: env.ANTHROPIC_API_KEY,

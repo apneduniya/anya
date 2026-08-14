@@ -17,6 +17,8 @@ import {
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
 import { resolveExecSandbox } from "./exec-sandbox.js";
+import { checkUsageCap, usageWarningLine } from "../usage/cap.js";
+import { recordUsage } from "../usage/repository.js";
 import {
   loadGroupMemberships,
   loadHeldRoleTierIds,
@@ -182,6 +184,16 @@ export interface RunTurnDeps {
    * `use_shell` turn with no broker configured at all should still get a
    * real, enabled sandbox with nothing to mask, not a hard failure. */
   readonly brokerEncryptionKey: string;
+  /** `config.chapterTimezone` — plan 0005 Phase 3's usage cap resets on a
+   * calendar-month boundary in *this* zone, not UTC (reconciliation.md case
+   * 14's same rule: human-facing date arithmetic belongs to the chapter's
+   * own zone). */
+  readonly chapterTimezone: string;
+  /** `config.usage.{monthlyCapUsd,warnThresholdFraction}` — plan 0005 Phase
+   * 3. `monthlyCapUsd: undefined` means uncapped, the default; nothing
+   * about a turn changes when this is unset. */
+  readonly usageMonthlyCapUsd: number | undefined;
+  readonly usageWarnThresholdFraction: number;
 }
 
 /**
@@ -198,10 +210,22 @@ export interface RunTurnDeps {
  * gap that made a failed turn undiagnosable (caught 2026-08-11, a `claude`-
  * CLI-backed turn failed in `pnpm mock:whatsapp` with nothing to debug from).
  * `??=` keeps the *first* error if more than one arrives before "done".
+ *
+ * `costUsd` (plan 0005 Phase 3) reads `ResultEvent.usage.costUsd` verbatim —
+ * a real, Claude-reported dollar figure (`@rocky-proxy/core`'s own `Usage`
+ * type doc comment: "Claude reports this"), never computed by hand from a
+ * token count. `undefined` when the backend didn't report one (Codex
+ * doesn't, and a `fake/` test session has no real cost at all) — `turn.ts`
+ * treats that as "nothing to record," not zero.
  */
 export function consumeEvent(
   event: RockyEvent,
-  state: { text: string; isError: boolean; errorDetail: string | null },
+  state: {
+    text: string;
+    isError: boolean;
+    errorDetail: string | null;
+    costUsd?: number;
+  },
 ): "continue" | "done" {
   switch (event.type) {
     case "text_delta":
@@ -211,6 +235,9 @@ export function consumeEvent(
       if (event.isError) {
         state.isError = true;
         state.errorDetail ??= `result ended with subtype=${event.subtype}`;
+      }
+      if (event.usage?.costUsd !== undefined) {
+        state.costUsd = event.usage.costUsd;
       }
       return "done";
     case "error":
@@ -300,6 +327,45 @@ export async function runTurn(
           deps.organizationId,
           input.senderJid,
         );
+
+  // Plan 0005 Phase 3 — checked before any of the expensive work below
+  // (persona load, MCP server construction, the main model call itself)
+  // ever starts. `null` organizationId (no `pnpm seed:org` run yet) skips
+  // this entirely — there is no org-wide pool to check against yet. A
+  // blocked turn still gets a real, deterministic reply (never silence),
+  // and never starts a session at all, so it costs nothing beyond this
+  // one cheap read.
+  //
+  // Fails open, deliberately (CB4): a DB blip in *this* read must not
+  // silence all of Anya over a metering hiccup — the read-only-vs-primitive
+  // asymmetry CB4 describes collapses to "fail open" here specifically,
+  // since this check itself is the only thing that could fail, and it gates
+  // every turn uniformly rather than distinguishing tool tiers the way a
+  // mid-turn tool-level cap would.
+  if (deps.organizationId !== null) {
+    const usageCap = await checkUsageCap(
+      deps.db,
+      deps.organizationId,
+      deps.clock(),
+      deps.chapterTimezone,
+      deps.usageMonthlyCapUsd,
+      deps.usageWarnThresholdFraction,
+    ).catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: usage cap check failed — failing open rather than blocking on a metering outage",
+      );
+      return null;
+    });
+    if (usageCap?.blocked) {
+      return {
+        replyText: usageWarningLine(usageCap),
+        sticker: null,
+        retract: false,
+        isError: false,
+      };
+    }
+  }
 
   // Resolved fresh per turn, same reasoning as `groupJids`/`roleTierIds`
   // above: a revoked connection or a newly widened scope must take effect on
@@ -805,10 +871,15 @@ export async function runTurn(
     { onPermission },
   );
 
-  const state = {
+  const state: {
+    text: string;
+    isError: boolean;
+    errorDetail: string | null;
+    costUsd?: number;
+  } = {
     text: "",
     isError: false,
-    errorDetail: null as string | null,
+    errorDetail: null,
   };
   try {
     session.send(sendInput);
@@ -879,6 +950,35 @@ export async function runTurn(
     });
   }
 
+  // Plan 0005 Phase 3 — recorded after the session is fully closed, using
+  // the real cost `consumeEvent` captured from the backend's own
+  // `ResultEvent.usage.costUsd`. Best-effort: a failure to record must never
+  // fail a turn that otherwise succeeded (the reply is already assembled),
+  // logged rather than swallowed so a real ledger gap is at least visible.
+  let usageWarning: string | null = null;
+  if (deps.organizationId !== null && state.costUsd !== undefined) {
+    await recordUsage(deps.db, {
+      organizationId: deps.organizationId,
+      kind: "main_turn",
+      model: deps.mainModel,
+      costUsd: state.costUsd,
+    }).catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to record this turn's usage cost — the reply is unaffected",
+      );
+    });
+    const capAfterThisTurn = await checkUsageCap(
+      deps.db,
+      deps.organizationId,
+      deps.clock(),
+      deps.chapterTimezone,
+      deps.usageMonthlyCapUsd,
+      deps.usageWarnThresholdFraction,
+    ).catch(() => null);
+    usageWarning = capAfterThisTurn ? usageWarningLine(capAfterThisTurn) : null;
+  }
+
   // Both markers stripped from the same raw text. Order does not matter — each
   // matches its own pattern — but they must both run, or an unstripped marker
   // reaches the chat as literal `[[...]]` noise.
@@ -917,6 +1017,10 @@ export async function runTurn(
     memoryNote = describeExtraction(outcome);
   }
 
+  // Same deterministic-append reasoning as `memoryNote` — the model never
+  // sees or writes this line (`usage/cap.ts`'s `usageWarningLine`).
+  const usageNote = usageWarning ? `\n\n${usageWarning}` : "";
+
   return {
     // Appended deterministically rather than described by the model, which
     // never sees the extraction result: this is *data* about the person's own
@@ -924,7 +1028,10 @@ export async function runTurn(
     // the only reason a wrong supersession is catchable — the person is the one
     // who can say "no, I never said that", and they can only say it if they are
     // told.
-    replyText: text.length > 0 ? text + memoryNote : memoryNote || null,
+    replyText:
+      text.length > 0
+        ? text + memoryNote + usageNote
+        : memoryNote || usageWarning || null,
     sticker,
     retract,
     isError: state.isError,

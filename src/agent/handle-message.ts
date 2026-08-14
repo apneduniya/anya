@@ -35,10 +35,12 @@ import {
   type WhatsAppTransport,
 } from "../transport/index.js";
 import type { MessageVolumeTracker } from "./message-volume.js";
+import type { ChatMessageQueue } from "./message-queue.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
 import { loadOpenConfirmation } from "./confirmation.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
+import { chunkMessage } from "./chunk-message.js";
 import type { Embedder } from "../embeddings/index.js";
 import type { PipedreamConfig } from "../tools/pipedream/index.js";
 
@@ -88,6 +90,11 @@ export interface MessageHandlerDeps {
    */
   readonly groupTriggerRules: readonly TriggerRule[];
   readonly volumeTracker: MessageVolumeTracker;
+  /** Plan 0005 Phase 8 — serializes processing per chat so concurrent
+   * messages in one chat don't start overlapping turns. Constructed once at
+   * the composition root (`createChatMessageQueue()`), same lifetime as
+   * `volumeTracker`. */
+  readonly messageQueue: ChatMessageQueue;
   /**
    * Separate from `volumeTracker`, and separate on purpose. That one counts a
    * *group's* traffic to decide whether the paid relevance classifier is worth
@@ -109,6 +116,9 @@ export interface MessageHandlerDeps {
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
   readonly brokerEncryptionKey: RunTurnDeps["brokerEncryptionKey"];
+  readonly chapterTimezone: RunTurnDeps["chapterTimezone"];
+  readonly usageMonthlyCapUsd: RunTurnDeps["usageMonthlyCapUsd"];
+  readonly usageWarnThresholdFraction: RunTurnDeps["usageWarnThresholdFraction"];
 }
 
 /**
@@ -175,7 +185,13 @@ export function handleIncomingMessage(
   deps: MessageHandlerDeps,
   message: InboundMessage,
 ): void {
-  void (async () => {
+  // Plan 0005 Phase 8 — serialized per chat (`message-queue.ts`), not fired
+  // concurrently: three messages arriving in the same chat within a few
+  // seconds used to start three simultaneous turns, each with its own
+  // context read possibly missing the others' in-flight writes, and
+  // replies that could arrive out of order. Different chats still run
+  // fully concurrently — this only orders messages *within* one chat.
+  void deps.messageQueue.enqueue(message.chatId, async () => {
     const sourceMessageId = await recordInboundMessage(
       deps.db,
       deps.clock,
@@ -415,6 +431,9 @@ export function handleIncomingMessage(
         browserEnabled: deps.browserEnabled,
         claudeConfigDir: deps.claudeConfigDir,
         brokerEncryptionKey: deps.brokerEncryptionKey,
+        chapterTimezone: deps.chapterTimezone,
+        usageMonthlyCapUsd: deps.usageMonthlyCapUsd,
+        usageWarnThresholdFraction: deps.usageWarnThresholdFraction,
       },
       {
         senderJid: message.senderJid,
@@ -483,31 +502,41 @@ export function handleIncomingMessage(
           ? retractionNote.trim()
           : null;
     if (outgoingText !== null) {
-      try {
-        const replyText = outgoingText;
-        const sent = await deps.transport.send(message.chatId, replyText);
-        // Recorded only after a successful send, and only what was actually
-        // delivered — a message that failed to send is not part of the
-        // conversation and must not appear in the next turn's history as
-        // though Anya had said it.
-        await recordOutboundMessage(deps.db, deps.clock, {
-          chatId: message.chatId,
-          isGroup: message.isGroup,
-          body: replyText,
-          kind: "text",
-          providerMessageId: sent.providerMessageId,
-          sourceVendor: deps.sourceVendor,
-        }).catch((err: unknown) => {
+      // Plan 0005 Phase 8 — split only when the reply genuinely doesn't fit
+      // one WhatsApp bubble (`chunk-message.ts`'s own header on the real,
+      // verified length limits this splits against). Sent strictly in
+      // order, one at a time: WhatsApp has no built-in ordering guarantee
+      // across concurrent sends, and a person reading "(2/3)" before "(1/3)"
+      // arrives would be worse than the wall of text this exists to avoid.
+      // A failed chunk stops the rest from sending — a gap in the middle of
+      // a multi-part reply reads as broken, not as "still coming".
+      for (const chunk of chunkMessage(outgoingText)) {
+        try {
+          const sent = await deps.transport.send(message.chatId, chunk);
+          // Recorded only after a successful send, and only what was actually
+          // delivered — a message that failed to send is not part of the
+          // conversation and must not appear in the next turn's history as
+          // though Anya had said it.
+          await recordOutboundMessage(deps.db, deps.clock, {
+            chatId: message.chatId,
+            isGroup: message.isGroup,
+            body: chunk,
+            kind: "text",
+            providerMessageId: sent.providerMessageId,
+            sourceVendor: deps.sourceVendor,
+          }).catch((err: unknown) => {
+            deps.log.error(
+              { err, chatId: message.chatId },
+              "failed to record an outbound reply chunk — it was sent, but won't appear in this chat's history",
+            );
+          });
+        } catch (err: unknown) {
           deps.log.error(
             { err, chatId: message.chatId },
-            "failed to record the outbound reply — it was sent, but won't appear in this chat's history",
+            "agent: failed to send a reply chunk — any remaining chunks are skipped, not sent out of order",
           );
-        });
-      } catch (err: unknown) {
-        deps.log.error(
-          { err, chatId: message.chatId },
-          "agent: failed to send the reply",
-        );
+          break;
+        }
       }
     }
 
@@ -564,7 +593,7 @@ export function handleIncomingMessage(
         }
       }
     }
-  })().catch((err: unknown) => {
+  }).catch((err: unknown) => {
     deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
   });
 }
