@@ -146,20 +146,17 @@ export async function resolveDefaultProvider(
   throw new NoUsableClaudeProviderError();
 }
 
-/**
- * The *other* provider, for plan 0005 Phase 8's mid-turn failover —
- * resolved once at boot, alongside `resolveDefaultProvider`, from the same
- * two facts that function already checked rather than re-probing anything.
- * A device where `claude-cli` was usable always has `claude` as a genuine
- * fallback whenever an API key exists (the two are independent auth paths);
- * a device where `claude-cli` was *not* usable already has no fallback at
- * all — `primary` is `"claude"` precisely because that probe failed, so
- * there is nothing to retry with once `claude` itself doesn't work.
- */
-export function resolveFallbackProvider(
-  primary: ProviderId,
-  anthropicApiKey: string,
-): ProviderId | null {
-  if (primary === "claude-cli" && anthropicApiKey.length > 0) return "claude";
-  return null;
-}
+// `resolveFallbackProvider` (plan 0005 Phase 8's mid-turn failover) was
+// removed 2026-08-15: a spawned `claude-cli` subprocess inherits this
+// process's full environment (`vendor/rocky-proxy/core/src/profile.ts`'s
+// `withClaudeProfile`), including `ANTHROPIC_API_KEY` — and Claude Code
+// itself silently authenticates via that key over the subscription
+// whenever it's present. That meant `claude-cli` was never actually using
+// the subscription at all as long as this fallback's own key existed to
+// enable it, and every turn silently spent API credits instead, surfacing
+// as a confusing billing failure on what was believed to be the
+// subscription path. Retrying with the API-key provider on a failure only
+// made this worse — a second charge against the same exhausted balance.
+// See `turn.ts`'s own doc comment on `RunTurnDeps.provider` for the full
+// incident writeup. Never fall back to a different billing path within a
+// turn; report the failure once, cleanly.

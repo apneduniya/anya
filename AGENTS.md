@@ -230,13 +230,22 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum); `rocky/index.ts`'s `resolveFallbackProvider` (plan 0005 Phase 8, shipped
-  2026-08-14) extends that same boot-time resolution one step further — `"claude"` only when the
-  boot-resolved primary is `"claude-cli"` and an API key exists, `null` otherwise. `turn.ts` retries
-  under it exactly once, and only when a turn's first attempt is both fatal-errored *and* produced
-  zero reply text (a partial reply is left alone rather than risking a confusing two-answer retry);
-  `automation-turn.ts`'s unattended firings deliberately get no fallback provider at all, the same
-  operator boundary that already keeps automations off the interactive tool surface; `capabilities.ts` maps the resolved `CapabilityKey` set onto
+  ADR 0010 addendum). ~~`rocky/index.ts`'s `resolveFallbackProvider`~~ (plan 0005 Phase 8, shipped
+  2026-08-14, **removed 2026-08-15**) used to retry a turn once against `"claude"` (the direct
+  API-key provider) whenever `claude-cli` produced zero reply text. Removed the same day it was
+  traced as a real incident's root cause: a spawned `claude-cli` subprocess inherits this process's
+  full environment (`vendor/rocky-proxy/core/src/profile.ts`'s `withClaudeProfile`), including
+  `ANTHROPIC_API_KEY` — and Claude Code itself silently authenticates via that key over the
+  subscription whenever it's present, per Anthropic's own documented behavior. That meant
+  `claude-cli` was never actually using the subscription at all as long as `ANTHROPIC_API_KEY` was
+  configured for this fallback to exist, and every turn silently spent API credits instead —
+  surfacing as a confusing "credit balance too low" failure on what was believed to be the
+  subscription path, and a second, identical charge against the same exhausted balance whenever the
+  retry fired. Operator decision: never fall back to a different billing path within a turn; a
+  turn now fails once, cleanly, if `claude-cli` doesn't answer — no automatic second attempt on a
+  different provider. `automation-turn.ts`'s unattended firings already had no fallback provider at
+  all, unaffected by this — the same operator boundary that already keeps automations off the
+  interactive tool surface; `capabilities.ts` maps the resolved `CapabilityKey` set onto
   `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
   ADR 0011 §3), and its `resolveDisallowedBuiltinTools` (plan 0005 Phase 4) is the one place a native
   CLI tool is ever selectively re-enabled — `"Bash"`, only for a turn holding the new `use_shell`
