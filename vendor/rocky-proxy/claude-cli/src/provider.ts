@@ -77,10 +77,20 @@ export class ClaudeCliProvider implements AgentProvider {
     options: SessionOptions,
     handlers: SessionHandlers = {}
   ): Promise<AgentSession> {
-    const apiKey = this.auth.getApiKey();
-    const merged: SessionOptions = apiKey
-      ? { ...options, env: { ...options.env, ANTHROPIC_API_KEY: apiKey } }
-      : options;
-    return new ClaudeCliSession(merged, handlers.onPermission ?? denyAll);
+    // PATCH (Anya, 2026-08-15): upstream injected `this.auth.getApiKey()`
+    // (== `process.env.ANTHROPIC_API_KEY` at construction time) into every
+    // session's environment whenever an API key was present, unconditionally
+    // — silently switching this provider's billing from the subscription to
+    // metered API usage the moment `ANTHROPIC_API_KEY` existed anywhere in
+    // the host process's environment, regardless of what a caller's own
+    // `SessionOptions.env` said. Real incident: a `claude-cli` session kept
+    // failing with "credit balance too low" — an API-billing message — on a
+    // provider explicitly chosen *because* it uses the subscription, and
+    // that account's API credit balance happened to be empty. The direct-API
+    // `ClaudeProvider` (`@rocky-proxy/claude`) is the correct, separate home
+    // for API-key billing; this provider's whole reason to exist is using
+    // the subscription instead, so it must never inject this key. See
+    // `vendor/rocky-proxy/README.md`'s patch-tracking list.
+    return new ClaudeCliSession(options, handlers.onPermission ?? denyAll);
   }
 }

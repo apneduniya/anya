@@ -70,20 +70,46 @@ export class NoUsableClaudeProviderError extends Error {
 
 /**
  * The device-capability check: is there a `claude` binary on PATH, *and* does
- * it have an authenticated session? Both halves are required, and the second
- * cannot stand in for the first.
+ * it have a genuine CLI-side session — a real subscription/browser login,
+ * specifically? Both halves are required, and the second cannot stand in for
+ * the first.
  *
  * An earlier version asked only `auth.status()`, reasoning that it covers a
  * subscription login and an `ANTHROPIC_API_KEY` pickup alike. It does — but
  * `ClaudeCliAuthController.status()` answers the API-key case from
  * `process.env` *before it ever touches the binary*
  * (`vendor/rocky-proxy/claude-cli/src/auth.ts`: `if (this.apiKey) return
- * { authenticated: true }`). Everything in this repo runs with
- * `--env-file=.env`, so on any machine with a key configured that probe
- * returned `true` unconditionally — which meant a machine with a valid key
- * and no `claude` CLI installed still resolved to `claude-cli` and failed to
- * spawn on every turn, i.e. exactly the bug this function was written to fix,
- * and the `claude` fallback below became unreachable code.
+ * { authenticated: true, method: "apiKey" }`), and — the part that matters
+ * here — it does this *unconditionally* whenever a key is configured,
+ * regardless of whether a real subscription also exists underneath it.
+ * Everything in this repo runs with `--env-file=.env`, so on any machine
+ * with a key configured that probe returned `true` unconditionally — which
+ * meant a machine with a valid key and no `claude` CLI installed still
+ * resolved to `claude-cli` and failed to spawn on every turn, i.e. exactly
+ * the bug this function was written to fix, and the `claude` fallback below
+ * became unreachable code.
+ *
+ * **A second, related gap, found in code review 2026-08-15**: `turn.ts`'s
+ * own fix for the API-key-billing incident (its `RunTurnDeps.provider` doc
+ * comment has the full story) strips `ANTHROPIC_API_KEY` from every
+ * `claude-cli` session's environment — correct when a real subscription
+ * exists underneath, but if this function had picked `"claude-cli"` on the
+ * strength of `method: "apiKey"` alone (no real subscription, just a key),
+ * that strip would leave the session with *no* credential at all, and every
+ * turn would fail authentication outright instead of using the direct
+ * `"claude"` provider that exists precisely for this case. Closed by
+ * temporarily clearing `process.env.ANTHROPIC_API_KEY` before constructing
+ * the probe instance: `ClaudeCliAuthController`'s field initializer captures
+ * this env var once, at construction, so a fresh instance built while it's
+ * cleared is *forced* through the real `claude auth status --json` subprocess
+ * check regardless of whether a key is configured in the surrounding
+ * process — the only way to get a genuine, key-independent answer without a
+ * second vendor patch reordering `status()`'s own check priority. Restored
+ * immediately after construction (`finally`), before any `await`, so nothing
+ * else observes the environment in its cleared state — safe here
+ * specifically because this whole function runs once, synchronously
+ * adjacent, at the very start of boot, before any other async work that
+ * might read this same env var is scheduled.
  *
  * `isAvailable()` (`vendor/rocky-proxy/claude-cli/src/provider.ts`) is the
  * honest binary check — it runs `claude --version`. A `false` from either
@@ -91,7 +117,14 @@ export class NoUsableClaudeProviderError extends Error {
  * on; an unusable CLI and a missing one are the same answer here.
  */
 async function isClaudeCliUsable(log: Logger): Promise<boolean> {
-  const provider = new ClaudeCliProvider();
+  const savedApiKey = process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  let provider: ClaudeCliProvider;
+  try {
+    provider = new ClaudeCliProvider();
+  } finally {
+    if (savedApiKey !== undefined) process.env.ANTHROPIC_API_KEY = savedApiKey;
+  }
   try {
     if (!(await provider.isAvailable())) {
       log.debug("agent: no `claude` binary on PATH");
@@ -101,7 +134,7 @@ async function isClaudeCliUsable(log: Logger): Promise<boolean> {
     if (!status.authenticated) {
       log.debug(
         { detail: status.detail },
-        "agent: `claude` binary present but not authenticated",
+        "agent: `claude` binary present but not authenticated with a real subscription",
       );
     }
     return status.authenticated;
@@ -146,20 +179,17 @@ export async function resolveDefaultProvider(
   throw new NoUsableClaudeProviderError();
 }
 
-/**
- * The *other* provider, for plan 0005 Phase 8's mid-turn failover —
- * resolved once at boot, alongside `resolveDefaultProvider`, from the same
- * two facts that function already checked rather than re-probing anything.
- * A device where `claude-cli` was usable always has `claude` as a genuine
- * fallback whenever an API key exists (the two are independent auth paths);
- * a device where `claude-cli` was *not* usable already has no fallback at
- * all — `primary` is `"claude"` precisely because that probe failed, so
- * there is nothing to retry with once `claude` itself doesn't work.
- */
-export function resolveFallbackProvider(
-  primary: ProviderId,
-  anthropicApiKey: string,
-): ProviderId | null {
-  if (primary === "claude-cli" && anthropicApiKey.length > 0) return "claude";
-  return null;
-}
+// `resolveFallbackProvider` (plan 0005 Phase 8's mid-turn failover) was
+// removed 2026-08-15: a spawned `claude-cli` subprocess inherits this
+// process's full environment (`vendor/rocky-proxy/core/src/profile.ts`'s
+// `withClaudeProfile`), including `ANTHROPIC_API_KEY` — and Claude Code
+// itself silently authenticates via that key over the subscription
+// whenever it's present. That meant `claude-cli` was never actually using
+// the subscription at all as long as this fallback's own key existed to
+// enable it, and every turn silently spent API credits instead, surfacing
+// as a confusing billing failure on what was believed to be the
+// subscription path. Retrying with the API-key provider on a failure only
+// made this worse — a second charge against the same exhausted balance.
+// See `turn.ts`'s own doc comment on `RunTurnDeps.provider` for the full
+// incident writeup. Never fall back to a different billing path within a
+// turn; report the failure once, cleanly.

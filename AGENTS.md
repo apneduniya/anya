@@ -230,13 +230,39 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum); `rocky/index.ts`'s `resolveFallbackProvider` (plan 0005 Phase 8, shipped
-  2026-08-14) extends that same boot-time resolution one step further — `"claude"` only when the
-  boot-resolved primary is `"claude-cli"` and an API key exists, `null` otherwise. `turn.ts` retries
-  under it exactly once, and only when a turn's first attempt is both fatal-errored *and* produced
-  zero reply text (a partial reply is left alone rather than risking a confusing two-answer retry);
-  `automation-turn.ts`'s unattended firings deliberately get no fallback provider at all, the same
-  operator boundary that already keeps automations off the interactive tool surface; `capabilities.ts` maps the resolved `CapabilityKey` set onto
+  ADR 0010 addendum). `isClaudeCliUsable`'s `auth.status()` check (found in code review,
+  2026-08-15, alongside the incident below) additionally needs a *real* subscription, not just any
+  key: the vendored controller reports `authenticated: true` from `ANTHROPIC_API_KEY`'s mere
+  presence *before ever checking the binary's real login state*, so a device with a key but no
+  actual `claude auth login` would previously have resolved to `claude-cli`, then had that key
+  stripped by the fix below, leaving the session with nothing to authenticate with at all instead
+  of correctly falling through to the direct `claude` provider. Closed without a further vendor
+  patch: the probe temporarily clears `process.env.ANTHROPIC_API_KEY` before constructing a fresh
+  `ClaudeCliProvider` (whose auth controller captures that env var once, at construction), forcing
+  a genuine, key-independent check of the real subscription state, restoring the env var
+  immediately after (`finally`, before any `await`). ~~`rocky/index.ts`'s `resolveFallbackProvider`~~ (plan 0005 Phase 8, shipped
+  2026-08-14, **removed 2026-08-15**) used to retry a turn once against `"claude"` (the direct
+  API-key provider) whenever `claude-cli` produced zero reply text. Removed the same day it was
+  traced as one of two stacked causes of a real incident — `claude-cli` sessions billing against
+  API credits instead of the subscription, surfacing as a confusing "credit balance too low"
+  failure on a provider explicitly chosen to avoid that. **Full root cause, both halves verified
+  live**: (1) a spawned `claude-cli` subprocess inherits this process's full environment
+  (`vendor/rocky-proxy/core/src/profile.ts`'s `withClaudeProfile`), so a real `ANTHROPIC_API_KEY`
+  in `.env` reaches it regardless of which provider Anya's own code "chose"; and (2) upstream
+  `ClaudeCliProvider.createSession` (patched — see `vendor/rocky-proxy/README.md`'s patch-tracking
+  list) *also* unconditionally re-injected that same key into the session's `env` on top of
+  anything a caller set, clobbering the first fix attempted for (1) before the second half was
+  found. **Fixing (2) alone changes nothing** — (1) alone still leaks the key straight through.
+  `turn.ts`'s `sessionEnv` now explicitly overrides `ANTHROPIC_API_KEY` to `""` for a `claude-cli`
+  session (closing (1)), which only actually holds now that (2) no longer overwrites it — verified
+  with a real, empty-balance key restored in `.env`: the session reported
+  `account.apiKeySource: "none"` and completed successfully on the subscription. Retrying with a
+  different provider was *also* removed regardless (operator decision: never cross billing paths
+  within a turn), since a fallback to `"claude"` would still legitimately need this key and a retry
+  masks a first-attempt failure rather than explaining it. `automation-turn.ts`'s firings get the
+  same `sessionEnv` treatment (they construct a `claude-cli` session identically), on top of
+  already having no fallback provider at all — the same operator boundary that already keeps
+  automations off the interactive tool surface; `capabilities.ts` maps the resolved `CapabilityKey` set onto
   `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
   ADR 0011 §3), and its `resolveDisallowedBuiltinTools` (plan 0005 Phase 4) is the one place a native
   CLI tool is ever selectively re-enabled — `"Bash"`, only for a turn holding the new `use_shell`

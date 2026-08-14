@@ -141,16 +141,26 @@ export interface RunTurnDeps {
   readonly mainModel: string;
   /** Resolved once at boot (`rocky/index.ts`'s `resolveDefaultProvider`) —
    * `claude-cli` if this device has a usable session, else `claude` if
-   * `ANTHROPIC_API_KEY` is set, never decided per turn. */
+   * `ANTHROPIC_API_KEY` is set, never decided per turn.
+   *
+   * **No mid-turn fallback to a second provider** (removed 2026-08-15,
+   * plan 0005 Phase 8's own feature, reversed the same day it was traced as
+   * a real incident's root cause): a spawned `claude-cli` subprocess
+   * inherits this process's full environment (`vendor/rocky-proxy/core/src
+   * /profile.ts`'s `withClaudeProfile`), including `ANTHROPIC_API_KEY` —
+   * and Claude Code itself silently authenticates via that key over the
+   * subscription session whenever it's present, per Anthropic's own
+   * documented behavior. That meant `claude-cli` was never actually using
+   * the subscription at all as long as `ANTHROPIC_API_KEY` was configured
+   * for the fallback to exist, and every turn silently spent API credits
+   * instead — surfacing as a confusing "credit balance too low" failure on
+   * what was believed to be the subscription path. Retrying with the
+   * `claude` (API-key) provider on a failure only made this worse: it
+   * guaranteed a second, identical charge against the same exhausted
+   * credit balance. Operator decision: never fall back to a different
+   * billing path within a turn — a failure is reported once, cleanly,
+   * rather than silently retried against a different account. */
   readonly provider: ProviderId;
-  /** Plan 0005 Phase 8 — the *other* provider, if it's genuinely usable too,
-   * for a one-time mid-turn retry when the primary produces no reply at
-   * all. Resolved once at boot alongside `provider`
-   * (`rocky/index.ts`'s `resolveFallbackProvider`), `null` when there
-   * genuinely isn't a second usable provider (e.g. `claude-cli` is the
-   * primary and no `ANTHROPIC_API_KEY` is configured for `claude` to fall
-   * back to). */
-  readonly fallbackProvider: ProviderId | null;
   readonly confirmationClassifier: {
     readonly apiKey: string;
     readonly model: string;
@@ -1023,14 +1033,36 @@ export async function runTurn(
   // Merged rather than two separate `env` writers: `SessionOptions.env` is
   // one object, and `exactOptionalPropertyTypes` means it must be omitted
   // entirely (not `undefined`) when there's nothing to set at all.
+  //
+  // Two independent leaks stacked here (found and fixed together,
+  // 2026-08-15 — a real incident, not a hypothetical): (1) a spawned
+  // `claude-cli` subprocess inherits this process's full environment by
+  // default (`vendor/rocky-proxy/core/src/profile.ts`'s `withClaudeProfile`'s
+  // `{...process.env, ...extra}` merge), including a real
+  // `ANTHROPIC_API_KEY` if `.env` has one; AND (2) upstream
+  // `ClaudeCliProvider.createSession` used to *also* unconditionally
+  // re-inject `process.env.ANTHROPIC_API_KEY` into `options.env` on top of
+  // whatever this call site set, clobbering any override before it ever
+  // reached the subprocess. Fixing only (2) (the vendor patch — see
+  // `vendor/rocky-proxy/README.md`'s patch-tracking list) left (1) fully
+  // intact and the incident fully reproducible; the override below alone,
+  // tried before (2) was found, did nothing because (2) silently overwrote
+  // it. Both together, verified live: a real session with a real
+  // (empty-balance) `ANTHROPIC_API_KEY` present in `.env` reported
+  // `account.apiKeySource: "none"` and completed successfully on the
+  // subscription. Empty string, not `undefined` — `SessionOptions.env` is
+  // typed `Record<string, string>`, and empty string was separately
+  // verified (a raw `claude -p` call) to be treated identically to "unset"
+  // by Claude Code's own key check, so no unsafe cast is needed for a
+  // `undefined` this codebase doesn't actually require. Conditional on the
+  // provider because `"claude"` (the *other* registered provider) is the
+  // direct API-key path and legitimately needs this key.
   const sessionEnv = {
     ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+    ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     ...(execSandbox?.env ?? {}),
   };
 
-  // Built once, reused verbatim for a fallback retry — the options
-  // describing *what the model should be able to do* don't change based on
-  // which provider ends up running the turn.
   const sessionOptions = {
     model: deps.mainModel,
     systemPrompt,
@@ -1053,19 +1085,12 @@ export async function runTurn(
       : {}),
   };
 
-  // `| null` exists solely for the fallback-retry path below: if creating
-  // the fallback session itself throws, `session` is explicitly set to
-  // `null` rather than left pointing at the already-closed primary session
-  // object, so `finally`'s teardown doesn't rely on `close()` being
-  // idempotent (an implementation detail neither vendored provider's own
-  // type documents as a contract) to avoid a double-close.
-  let session: Awaited<ReturnType<SessionFactory["createSession"]>> | null =
-    await deps.sessionFactory.createSession(
-      deps.provider,
-      sessionOptions,
-      { onPermission },
-    );
-  let usedProvider = deps.provider;
+  const session = await deps.sessionFactory.createSession(
+    deps.provider,
+    sessionOptions,
+    { onPermission },
+  );
+  const usedProvider = deps.provider;
 
   const state: {
     text: string;
@@ -1081,72 +1106,6 @@ export async function runTurn(
     session.send(sendInput);
     for await (const event of session.events) {
       if (consumeEvent(event, state) === "done") break;
-    }
-    // Plan 0005 Phase 8 — mid-turn model failover. Retried at most once,
-    // and only when this attempt produced *no* reply text at all: a
-    // partially-completed reply retried from scratch risks a confusing
-    // duplicate-plus-continuation rather than a clean do-over, so this
-    // stays narrow to the unambiguous "this attempt produced nothing"
-    // case. `deps.fallbackProvider` is `null` whenever there genuinely
-    // isn't a second usable provider (e.g. no ANTHROPIC_API_KEY at all) —
-    // resolved once at boot the same way `deps.provider` itself is.
-    if (state.isError && state.text === "" && deps.fallbackProvider) {
-      deps.log.warn(
-        {
-          senderJid: input.senderJid,
-          failedProvider: usedProvider,
-          fallbackProvider: deps.fallbackProvider,
-          errorDetail: state.errorDetail,
-        },
-        "agent: primary provider produced no reply — retrying once with the fallback provider",
-      );
-      await session.close().catch((err: unknown) => {
-        deps.log.error(
-          { err, senderJid: input.senderJid },
-          "agent: failed to close the failed primary session before retrying",
-        );
-      });
-      usedProvider = deps.fallbackProvider;
-      // A real dollar cost can genuinely accompany an error result — tokens
-      // were consumed before the call failed (`consumeEvent`'s "result"
-      // case sets `costUsd` regardless of `isError`) — so it's captured
-      // here, before the state reset below discards it, and added back
-      // once the fallback attempt has run its own course. Recording only
-      // whichever of the two costs happened to survive the reset (the
-      // original bug) silently under-counts real spend in exactly the
-      // failure mode — a flaky primary provider — this feature exists to
-      // recover from.
-      const primaryCostUsd = state.costUsd;
-      try {
-        session = await deps.sessionFactory.createSession(
-          usedProvider,
-          sessionOptions,
-          { onPermission },
-        );
-      } catch (fallbackCreateErr: unknown) {
-        // Explicitly nulled rather than left pointing at the primary
-        // session just closed above — see `session`'s own doc comment.
-        deps.log.error(
-          { err: fallbackCreateErr, senderJid: input.senderJid },
-          "agent: failed to create the fallback session — leaving the turn in its original failed state",
-        );
-        session = null;
-      }
-      if (session !== null) {
-        state.text = "";
-        state.isError = false;
-        state.errorDetail = null;
-        delete state.costUsd;
-        session.send(sendInput);
-        for await (const event of session.events) {
-          if (consumeEvent(event, state) === "done") break;
-        }
-        if (primaryCostUsd !== undefined) {
-          state.costUsd = (state.costUsd ?? 0) + primaryCostUsd;
-        }
-      } else {
-        state.isError = true;
-      }
     }
     if (state.isError) {
       deps.log.error(
@@ -1166,13 +1125,8 @@ export async function runTurn(
     // comment describes. A close failure is logged, never rethrown: the
     // reply has already been assembled by this point, and a leaked
     // listener on an ephemeral port is a resource leak worth knowing about,
-    // not a reason to fail a turn that otherwise succeeded. `?.` guards the
-    // case where the fallback-retry path above explicitly nulled `session`
-    // out after its own `createSession` call failed — nothing to close.
-    // (The `.catch` here was previously missing entirely, contradicting
-    // this very comment — a real close failure would have propagated out
-    // of `finally` and rejected an otherwise-successful turn.)
-    await session?.close().catch((err: unknown) => {
+    // not a reason to fail a turn that otherwise succeeded.
+    await session.close().catch((err: unknown) => {
       deps.log.error(
         { err, senderJid: input.senderJid },
         "agent: failed to close the turn's own session",

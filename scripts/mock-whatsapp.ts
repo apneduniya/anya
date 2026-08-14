@@ -48,7 +48,6 @@ import { handleDeletedMessage } from "../src/agent/handle-delete.js";
 import {
   createRockyProxy,
   resolveDefaultProvider,
-  resolveFallbackProvider,
 } from "../src/agent/rocky/index.js";
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { runSchedulerTick } from "../src/scheduler/tick.js";
@@ -121,10 +120,6 @@ async function main(): Promise<void> {
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
-  );
-  const fallbackProvider = resolveFallbackProvider(
-    provider,
-    config.model.anthropicApiKey,
   );
 
   const { db, close } = connect(config.databaseUrl);
@@ -245,7 +240,6 @@ async function main(): Promise<void> {
     transcriber,
     mainModel: config.model.main,
     provider,
-    fallbackProvider,
     // Despite the name, this pays through OpenAI, not Anthropic — matches
     // src/index.ts's own wiring (config/index.ts's model.cheap doc comment).
     confirmationClassifier: {
