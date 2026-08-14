@@ -215,16 +215,16 @@ export async function buildGroupTriggerSetup(
   }
 
   if (config.relevance.enabled) {
-    if (!config.model.anthropicApiKey) {
+    if (!config.model.openaiApiKey) {
       deps.log.warn(
         {},
-        "agent: ANYA_RELEVANCE_ENABLED is true but ANTHROPIC_API_KEY is not set — " +
-          "the classifier rule calls the Anthropic SDK directly (unlike the main " +
+        "agent: ANYA_RELEVANCE_ENABLED is true but OPENAI_API_KEY is not set — " +
+          "the classifier rule calls OpenAI directly (unlike the main " +
           "session, it has no claude-CLI fallback) — skipping this rule",
       );
     } else {
       const gate = createRelevanceGate({
-        apiKey: config.model.anthropicApiKey,
+        apiKey: config.model.openaiApiKey,
         model: config.model.cheap,
         thresholdScore: config.relevance.threshold,
         cooldown,

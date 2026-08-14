@@ -29,16 +29,15 @@
  * `authoredByJid`, so this already falls out of the existing mechanism with
  * no special case needed.
  *
- * Mirrors `agent/confirmation.ts`'s classifier pattern exactly: same SDK
- * call shape, same fail-safe-on-any-doubt posture (an extraction failure
- * or ambiguous read produces *no* candidates, never a guess — losing one
- * fact just means it isn't remembered; inventing one is worse).
+ * Mirrors `agent/confirmation.ts`'s classifier pattern exactly: same call
+ * shape (`callOpenAiClassifier`), same fail-safe-on-any-doubt posture (an
+ * extraction failure or ambiguous read produces *no* candidates, never a
+ * guess — losing one fact just means it isn't remembered; inventing one is
+ * worse).
  */
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import type { Db } from "../db/index.js";
-import { toVendorError } from "../lib/anthropic-errors.js";
+import { callOpenAiClassifier } from "../lib/openai-classifier.js";
 import type { Embedder } from "../embeddings/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
@@ -285,40 +284,37 @@ export async function extractMemoriesFromTurn(
   ).rows.slice(0, SUPERSEDE_CANDIDATE_LIMIT);
   const existingIds = idsOf(existing);
 
-  const client = new Anthropic({ apiKey: config.apiKey });
-
-  let message;
+  let outcome;
   try {
-    message = await client.messages.parse({
-      model: config.model,
-      max_tokens: 1024,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content: JSON.stringify({
-            message: input.messageText,
-            currentlyBelieved: existing.map((row) => ({
-              id: row.id,
-              kind: row.kind,
-              content: row.content,
-            })),
-          }),
+    outcome = await callOpenAiClassifier(
+      config,
+      {
+        systemPrompt: SYSTEM_PROMPT,
+        userContent: {
+          message: input.messageText,
+          currentlyBelieved: existing.map((row) => ({
+            id: row.id,
+            kind: row.kind,
+            content: row.content,
+          })),
         },
-      ],
-      output_config: { format: zodOutputFormat(candidateSchema) },
-    });
+        schema: candidateSchema,
+        schemaName: "memory_candidates",
+        maxOutputTokens: 1024,
+      },
+      { event: "extractMemoriesFromTurn" },
+    );
   } catch (cause) {
     deps.log.error(
-      { err: toVendorError(cause, { event: "extractMemoriesFromTurn" }) },
+      { err: cause },
       "memory: extraction classifier call failed — extracting nothing this turn",
     );
     return NOTHING_EXTRACTED;
   }
 
-  if (message.stop_reason === "max_tokens" || message.parsed_output === null) {
+  if (outcome.kind !== "ok") {
     deps.log.warn(
-      { stopReason: message.stop_reason },
+      { outcome: outcome.kind },
       "memory: extraction classifier returned an unusable response — extracting nothing this turn",
     );
     return NOTHING_EXTRACTED;
@@ -329,7 +325,7 @@ export async function extractMemoriesFromTurn(
   const replaced: ReplacedMemory[] = [];
   const kept: KeptContradiction[] = [];
 
-  for (const candidate of message.parsed_output.candidates) {
+  for (const candidate of outcome.parsed.candidates) {
     // Plan 0006 D4 — resolve a third-party candidate's named subject to
     // exactly one real contact, or discard it silently. Never a guess: an
     // ambiguous or unresolvable name is a lost fact, not a wrongly-attributed

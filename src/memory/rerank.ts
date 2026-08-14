@@ -26,10 +26,8 @@
  * blip would be a worse outcome than showing a weak match with its warning
  * intact.
  */
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
-import { toVendorError } from "../lib/anthropic-errors.js";
+import { callOpenAiClassifier } from "../lib/openai-classifier.js";
 import type { Logger } from "../lib/logger.js";
 import type { MemoryRow } from "./types.js";
 
@@ -101,32 +99,26 @@ export async function rerankSimilarMatches(
   const unjudged = similar.slice(MAX_JUDGED);
 
   try {
-    const message = await new Anthropic({
-      apiKey: config.apiKey,
-    }).messages.parse({
-      model: config.model,
-      max_tokens: 512,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          // JSON-enveloped as data, matching `relevance.ts`: a bare user turn
-          // built from a group message is steerable by whoever wrote it.
-          content: JSON.stringify({
-            question,
-            records: judged.map((r) => ({ id: r.id, content: r.content })),
-          }),
+    const outcome = await callOpenAiClassifier(
+      config,
+      {
+        systemPrompt: SYSTEM_PROMPT,
+        // JSON-enveloped as data, matching `relevance.ts`: a bare user turn
+        // built from a group message is steerable by whoever wrote it.
+        userContent: {
+          question,
+          records: judged.map((r) => ({ id: r.id, content: r.content })),
         },
-      ],
-      output_config: { format: zodOutputFormat(verdictSchema) },
-    });
+        schema: verdictSchema,
+        schemaName: "rerank_verdict",
+        maxOutputTokens: 512,
+      },
+      { event: "rerankSimilarMatches" },
+    );
 
-    if (
-      message.stop_reason === "max_tokens" ||
-      message.parsed_output === null
-    ) {
+    if (outcome.kind !== "ok") {
       deps.log.warn(
-        { stopReason: message.stop_reason },
+        { outcome: outcome.kind },
         "memory: rerank returned an unusable response — keeping similar matches unfiltered",
       );
       return { rows, rejected: 0, degraded: true };
@@ -136,7 +128,7 @@ export async function rerankSimilarMatches(
     // resurrect a row, the same posture `insertMemory` takes on `supersedesId`.
     const shown = new Set(judged.map((r) => r.id));
     const kept = new Set(
-      message.parsed_output.answering.filter((id) => shown.has(id)),
+      outcome.parsed.answering.filter((id) => shown.has(id)),
     );
 
     const survivors = judged.filter((r) => kept.has(r.id));
@@ -147,7 +139,7 @@ export async function rerankSimilarMatches(
     };
   } catch (cause) {
     deps.log.warn(
-      { err: toVendorError(cause, { event: "rerankSimilarMatches" }) },
+      { err: cause },
       "memory: rerank call failed — keeping similar matches unfiltered",
     );
     return { rows, rejected: 0, degraded: true };

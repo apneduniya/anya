@@ -47,6 +47,21 @@ export const CLAUDE_SONNET_5_RATES: TokenRates = {
   cacheReadPerMTok: 0.2,
 };
 
+/**
+ * `agent/classifier-readiness.ts`'s cheap-classifier model, 2026-08-15 —
+ * switched from Haiku 4.5 when the Anthropic account behind
+ * `ANTHROPIC_API_KEY` could not take payment. Source:
+ * developers.openai.com/api/docs/pricing, verified directly (not a
+ * third-party aggregator) 2026-08-15. Not yet wired into any `recordUsage`
+ * call site — same disclosed, pre-existing gap `CLAUDE_HAIKU_4_5_RATES` above
+ * already had; this only adds the rate for when that gets built.
+ */
+export const OPENAI_GPT_4_1_MINI_RATES: TokenRates = {
+  inputPerMTok: 0.4,
+  outputPerMTok: 1.6,
+  cacheReadPerMTok: 0.1,
+};
+
 /** Source: developers.openai.com/api/docs/pricing (text-embedding-3-small),
  * verified 2026-08-14. Embeddings only, never inference — ADR 0014. */
 export const OPENAI_EMBEDDING_SMALL_RATE_PER_MTOK = 0.02;

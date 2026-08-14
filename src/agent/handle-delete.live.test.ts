@@ -41,7 +41,7 @@ const log = createLogger({ level: "silent", pretty: false });
 let organizationId: string;
 const ORG_SLUG = "handle-delete-live-fixture";
 const classifier = () => ({
-  apiKey: config.model.anthropicApiKey,
+  apiKey: config.model.openaiApiKey,
   model: config.model.cheap,
 });
 

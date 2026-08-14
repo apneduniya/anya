@@ -259,7 +259,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     const classification = await checkPendingConfirmation(
       handle.db,
       clock,
-      { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+      { apiKey: config.model.openaiApiKey, model: config.model.cheap },
       { log },
       priya,
       priya,
@@ -330,7 +330,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     const classification = await checkPendingConfirmation(
       handle.db,
       clock,
-      { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+      { apiKey: config.model.openaiApiKey, model: config.model.cheap },
       { log },
       priya,
       priya,

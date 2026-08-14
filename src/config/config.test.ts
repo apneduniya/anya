@@ -138,7 +138,7 @@ describe("a blanked variable means 'use the default', never a degenerate value",
     [
       "ANYA_MODEL_CHEAP",
       (c: ReturnType<typeof loadConfig>) => c.model.cheap,
-      "claude-haiku-4-5-20251001",
+      "gpt-4.1-mini",
     ],
     [
       "WHATSAPP_SESSION_DIR",

@@ -264,7 +264,7 @@ describe("createRelevanceClassifierRule", () => {
 function fakeConfig(overrides: {
   relevanceEnabled?: boolean;
   nameKeywordEnabled?: boolean;
-  anthropicApiKey?: string;
+  openaiApiKey?: string;
 }): Config {
   return {
     relevance: {
@@ -276,9 +276,9 @@ function fakeConfig(overrides: {
       nameKeywordEnabled: overrides.nameKeywordEnabled ?? true,
     },
     model: {
-      anthropicApiKey: overrides.anthropicApiKey ?? "",
+      openaiApiKey: overrides.openaiApiKey ?? "",
       main: "claude-sonnet-5",
-      cheap: "claude-haiku-4-5-20251001",
+      cheap: "gpt-4.1-mini",
     },
   } as unknown as Config;
 }
@@ -306,7 +306,7 @@ describe("buildGroupTriggerSetup", () => {
       fakeConfig({
         nameKeywordEnabled: false,
         relevanceEnabled: true,
-        anthropicApiKey: "",
+        openaiApiKey: "",
       }),
       { clock, log },
     );
@@ -316,7 +316,7 @@ describe("buildGroupTriggerSetup", () => {
       fakeConfig({
         nameKeywordEnabled: false,
         relevanceEnabled: true,
-        anthropicApiKey: "sk-real-key",
+        openaiApiKey: "sk-real-key",
       }),
       { clock, log },
     );
