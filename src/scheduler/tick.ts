@@ -5,7 +5,23 @@
  * tick asks "what's due right now" fresh from the database, it never
  * consumes a change queue of its own.
  *
- * Two trigger kinds, two due-checks:
+ * **Generalized 2026-08-14 (plan 0005 Phase 1, plumbing-only per your own
+ * decision — the actual first `src/rules/` rule is a separate, deferred
+ * decision, not folded into this refactor).** `runSchedulerTick`'s core loop
+ * is now trigger-kind-agnostic: it polls a list of `TickSource`s, each
+ * responsible for finding its own due work and handing back already-
+ * claimable/fireable `DueItem`s. `automationsTickSource` below is the one
+ * real source today, reproducing the exact same two-trigger-kind logic
+ * (`schedule`/`event`) this file always had — zero business-logic change,
+ * zero automation-visible behavior difference. A future `src/rules/` system
+ * registers as a second `TickSource` later, against this same claim/
+ * idempotency machinery, without this file needing to change shape again.
+ * `sources` defaults to `[automationsTickSource]`, so every existing caller
+ * (`src/index.ts`, `scripts/mock-whatsapp.ts`, `tick.live.test.ts`) keeps
+ * working unchanged by construction — none of them names `SchedulerTickDeps`
+ * or passes a `sources` argument today.
+ *
+ * Two trigger kinds, two due-checks, both still inside `automationsTickSource`:
  * - `"schedule"`: `croner`'s `nextRun` computed from `lastRunAt` (or
  *   `createdAt` if it has never fired) — due the moment that's `<= now`.
  * - `"event"`: due whenever a still-`processedAt IS NULL` row exists in
@@ -31,10 +47,33 @@ export interface SchedulerTickDeps extends AutomationTurnDeps {
   readonly organizationId: string;
 }
 
-function nextScheduledRun(
-  cron: string,
-  since: Date,
-): Date | null {
+/**
+ * One already-found piece of due work, resolved to the point of being
+ * claimable — a `TickSource` decides *what* is due; a `DueItem` is *one*
+ * of those things, closed over whatever identifies it to its own source.
+ */
+export interface DueItem {
+  /** Attempts to claim this item. `false` means another tick (or another
+   * process polling the same database) already won it — `fire` must not
+   * be called in that case. */
+  claim(): Promise<boolean>;
+  /** Only ever called after `claim()` returns `true`. Must not throw in a
+   * way that stops the rest of this tick's other due items from running —
+   * each `TickSource` is responsible for catching its own firing errors,
+   * the same way `runOneFiring` below already does for automations. */
+  fire(): Promise<void>;
+}
+
+/** One independent, self-contained poller — "what's due, and how do I
+ * claim/fire it" — registered into `runSchedulerTick`'s core loop. Sources
+ * are deliberately independent of each other (each loads its own candidates)
+ * rather than sharing a single upstream query, since a future non-
+ * automations source has no reason to share automations' own data at all. */
+export interface TickSource {
+  findDue(deps: SchedulerTickDeps, now: Date): Promise<readonly DueItem[]>;
+}
+
+function nextScheduledRun(cron: string, since: Date): Date | null {
   return new Cron(cron).nextRun(since);
 }
 
@@ -72,59 +111,101 @@ async function runOneFiring(
   }
 }
 
-export async function runSchedulerTick(deps: SchedulerTickDeps): Promise<void> {
-  const active = await loadActiveAutomations(deps.db, deps.organizationId);
-  const now = deps.clock();
+/**
+ * The one real `TickSource` today — every automation, both trigger kinds,
+ * exactly as this file has always polled them. `findDue` mirrors the
+ * pre-refactor `runSchedulerTick` body precisely: same queries, same
+ * ordering, same skip conditions — restructured to hand back `DueItem`s
+ * instead of claiming/firing inline, not reasoned about differently.
+ */
+export const automationsTickSource: TickSource = {
+  async findDue(deps, now) {
+    const active = await loadActiveAutomations(deps.db, deps.organizationId);
+    const due: DueItem[] = [];
 
-  for (const automation of active) {
-    if (automation.triggerKind === "schedule") {
-      const config = automation.triggerConfig;
-      if (!("cron" in config)) continue;
+    for (const automation of active) {
+      if (automation.triggerKind === "schedule") {
+        const config = automation.triggerConfig;
+        if (!("cron" in config)) continue;
 
-      let next: Date | null;
-      try {
-        next = nextScheduledRun(config.cron, automation.lastRunAt ?? automation.createdAt);
-      } catch (err: unknown) {
-        deps.log.error(
-          { err, automationId: automation.id, cron: config.cron },
-          "scheduler: invalid cron expression on an active automation — skipping",
-        );
+        let next: Date | null;
+        try {
+          next = nextScheduledRun(
+            config.cron,
+            automation.lastRunAt ?? automation.createdAt,
+          );
+        } catch (err: unknown) {
+          deps.log.error(
+            { err, automationId: automation.id, cron: config.cron },
+            "scheduler: invalid cron expression on an active automation — skipping",
+          );
+          continue;
+        }
+        if (next === null || next > now) continue;
+
+        due.push({
+          claim: () =>
+            claimScheduleRun(
+              deps.db,
+              deps.clock,
+              automation.id,
+              automation.lastRunAt,
+            ),
+          fire: () => runOneFiring(deps, automation, null, "Scheduled run", null),
+        });
         continue;
       }
-      if (next === null || next > now) continue;
 
-      const claimed = await claimScheduleRun(
+      // "event"
+      const config = automation.triggerConfig;
+      if (!("source" in config)) continue;
+
+      const pending = await loadPendingEvents(
         deps.db,
-        deps.clock,
-        automation.id,
-        automation.lastRunAt,
+        deps.organizationId,
+        config.source,
       );
-      if (!claimed) continue; // another tick already won this firing
-
-      await runOneFiring(deps, automation, null, "Scheduled run", null);
-      continue;
+      for (const event of pending) {
+        due.push({
+          claim: () => claimEvent(deps.db, deps.clock, event.id),
+          fire: () =>
+            runOneFiring(
+              deps,
+              automation,
+              event.id,
+              `External event on "${config.source}"`,
+              event.payload,
+            ),
+        });
+      }
     }
 
-    // "event"
-    const config = automation.triggerConfig;
-    if (!("source" in config)) continue;
+    return due;
+  },
+};
 
-    const pending = await loadPendingEvents(
-      deps.db,
-      deps.organizationId,
-      config.source,
-    );
-    for (const event of pending) {
-      const claimed = await claimEvent(deps.db, deps.clock, event.id);
-      if (!claimed) continue; // another tick already consumed this event
+const DEFAULT_TICK_SOURCES: readonly TickSource[] = [automationsTickSource];
 
-      await runOneFiring(
-        deps,
-        automation,
-        event.id,
-        `External event on "${config.source}"`,
-        event.payload,
-      );
+/**
+ * The generalized core loop: for each registered source, find what's due,
+ * and claim-then-fire each item independently — a claim loss from another
+ * concurrent tick simply skips that one item, never the rest.
+ *
+ * `sources` defaults to just automations, so this remains call-compatible
+ * with every existing caller (none of which passes a second argument).
+ */
+export async function runSchedulerTick(
+  deps: SchedulerTickDeps,
+  sources: readonly TickSource[] = DEFAULT_TICK_SOURCES,
+): Promise<void> {
+  const now = deps.clock();
+
+  for (const source of sources) {
+    const due = await source.findDue(deps, now);
+    for (const item of due) {
+      const claimed = await item.claim();
+      if (!claimed) continue; // another tick already won this firing
+      await item.fire();
     }
   }
 }

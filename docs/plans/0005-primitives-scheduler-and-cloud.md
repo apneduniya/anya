@@ -144,13 +144,39 @@ should pass byte-for-byte unchanged after this refactor, which is itself the acc
 | R9 | **Worst:** Option A is picked, and the new minimal `events` table quietly grows back into the full four-table mirrored-to-Notion design ADR 0005 originally specified | Worst | ADR 0005's own removal note says the *reasoning* for the original design was never wrong, only unused — so "minimal" has to be a real, stated scope boundary (e.g. "state only, no Notion mirror, no mention cache"), not a promise that erodes the first time someone wants one more field |
 | R10 | A rule's dedupe key collides with an unrelated rule's key | Worst | Silent dedupe-suppression of a real, distinct event. Keys must be namespaced per rule/automation id, never a bare content hash |
 
-### Exit criteria — revised to match option C, pending your answer on A vs. B
+### ✅ Plumbing shipped 2026-08-14 — option C confirmed by you ("plumbing only for now")
 
-For the plumbing alone (buildable now): the generalized `runSchedulerTick` core passes the existing
-483-line live test suite unchanged, with no automation-visible behavior difference, and the loop
-structure is provably extensible (a fake/test-only trigger kind can be registered and fires
-correctly) without yet claiming a real rule exists. "At least one real hardcoded rule running" moves
-to whichever of A/B gets decided, as its own follow-up exit criterion.
+`src/scheduler/tick.ts`'s core loop is now a `TickSource`/`DueItem` abstraction: each source finds its
+own due work and hands back already-claimable/fireable items; `runSchedulerTick` just polls whichever
+sources are registered (`sources` defaults to `[automationsTickSource]`, so every existing caller —
+`src/index.ts`, `scripts/mock-whatsapp.ts`, `tick.live.test.ts` — keeps working with zero changes,
+since none of them name `SchedulerTickDeps` or pass a `sources` argument). `automationsTickSource`
+reproduces the exact same two-trigger-kind (`schedule`/`event`) logic this file always had — a
+restructuring, not a behavior change.
+
+**A real, honestly-stated tradeoff, not silently accepted**: sources are deliberately independent —
+each loads its own candidates rather than sharing one upstream query — since a future non-automations
+source (whichever `src/rules/` turns out to be) has no reason to share automations' own data. Today,
+with only one source registered, this costs nothing; if a second source is ever added that also needs
+`loadActiveAutomations`-shaped data, that's a real design question for whoever adds it, not one this
+refactor pre-answers.
+
+**A decision explicitly deferred, not resolved**: option A vs. B (revive a minimal `events` table vs.
+build FSM-free rules) is still genuinely open — you chose "plumbing only for now," not one of A/B, so
+`src/rules/` and "at least one real hardcoded rule running" remain unbuilt, on purpose, pending that
+separate decision.
+
+### Exit criteria
+
+✅ **Met, 2026-08-14** — the existing 483-line `tick.live.test.ts` suite passes completely unchanged
+(5/5, byte-for-byte behavior preserved: schedule firing + `lastRunAt` guard, fixed `shareTargets`
+immune to fired content, `postTarget`/`post_to_group` path, revoked automations never fire, event
+consumption exactly once). A new `tick.test.ts` (5 tests, no database needed) proves the loop is
+genuinely extensible: a fake `TickSource` with no relationship to automations claims and fires
+correctly, a lost claim race never fires, multiple sources are polled independently, multiple due
+items from one source claim/fire independently, and an empty source list is a genuine no-op. "At
+least one real hardcoded rule running" remains open, moving to whichever of A/B gets decided later —
+not silently dropped, just correctly not this phase's exit criterion anymore.
 
 ---
 
@@ -289,26 +315,21 @@ Two independent systems bundled into one phase because shell shouldn't ship with
 2. **Usage/cost tracking**, per plan 0002 §5's `usage-tracking` row — a per-person (and probably
    per-organization) cap, checked **before** a metered turn starts, not after.
 
-### Design decisions genuinely open — this phase cannot be scoped further without them
+### Design decisions
 
-⚠️ **Broker implementation.** Three real options, none chosen yet:
-- A dedicated secrets store (AWS Secrets Manager, since Phase 7 is already AWS) with the app process
-  granted only "use this secret to sign one outbound request" via a short-lived STS-style credential,
-  never the raw secret.
-- A self-hosted encrypted table (`pgcrypto` on a new `broker_credentials` table) with the broker logic
-  living in-process — simpler, no new vendor, but the app process itself then holds the decryption
-  key, which weakens "the sandbox never holds a reusable secret" if the sandbox and the broker share
-  a process boundary that isn't actually enforced by the OS.
-- A real secrets-broker product (Vault, Infisical) — rule 11 says a vendor needs a port and a reason;
-  this is the heaviest option and probably overkill for one chapter's bot.
+✅ **Broker implementation — decided 2026-08-14: a self-hosted encrypted table** (`pgcrypto` on a new
+`broker_credentials` table), broker logic living in-process. Simplest, no new vendor — the accepted
+tradeoff is that the app process itself holds the decryption key, which weakens "the sandbox never
+holds a reusable secret" somewhat versus a dedicated secrets store, if the sandbox and the broker
+share a process boundary the OS doesn't actually enforce. Chosen explicitly over AWS Secrets Manager
+(would need Phase 7's cloud infra to exist first) and a dedicated product like Vault/Infisical
+(heaviest option, correctly judged overkill for one chapter's bot). **Load-bearing consequence**: this
+choice has zero dependency on Phase 7 — it's a new table in the same Neon Postgres this project
+already uses, so PR7 is buildable now, cloud-account decision or not.
 
-Recommend option 1 if Phase 7 lands AWS first (reuses IAM rather than inventing a second auth
-system); option 2 as the pragmatic fallback if cloud timing slips. **This needs your call, not
-mine** — it is exactly the kind of "adding a vendor" decision rule 11 reserves for an explicit record.
-
-⚠️ **Usage cap unit and numbers.** Token count? Dollar cost via the Anthropic API's own usage
-reporting? Per-person, per-domain, per-organization, or all three layered? What happens at the cap —
-hard block, or a warn-then-block with a grace window? None of this is decided anywhere in the repo.
+⚠️ **Usage cap unit and numbers — still genuinely open.** Token count? Dollar cost via the Anthropic
+API's own usage reporting? Per-person, per-domain, per-organization, or all three layered? What
+happens at the cap — hard block, or a warn-then-block with a grace window? Not yet decided.
 
 ⚠️ **Who can see/reset a usage cap.** Almost certainly needs its own capability key (a `manage_usage`
 shape, following the `manage_roles`/`manage_connections` precedent) — but that's a new addition to
@@ -733,14 +754,21 @@ and restating them would be exactly the drift plan 0001 finding D7 already warne
 
 ## 2. Open questions, collected in one place
 
-1. **Broker implementation** (Phase 3, shell/exec only now) — AWS Secrets Manager / encrypted
-   Postgres table / a real secrets-broker product. Affects Phase 3's entire design.
-2. **Usage cap shape** (Phase 3) — unit (tokens/dollars), granularity (person/domain/org), and
-   behavior at the cap (hard block vs. warn-then-block).
-3. **Cloud account ownership** (Phase 7) — still ADR 0004's borrowed personal AWS account, or has
-   this changed to a chapter-owned account? Determines the threat model Phase 3 designs against.
-4. **Sequencing of Phase 7 vs. Phases 3-5** — cloud infra first (recommended), or iterate primitives
-   in local dev and migrate later?
+1. ~~Broker implementation (Phase 3)~~ **Decided 2026-08-14 — encrypted Postgres table (`pgcrypto`)**,
+   not AWS Secrets Manager or a dedicated secrets-broker product. Simplest, no new vendor; the app
+   process itself holding the decryption key is the accepted tradeoff. Notably, this choice has *no*
+   dependency on question 3 (cloud account) — it's a new table in the same Neon Postgres already in
+   use, so Phase 3's broker work is unblocked regardless of Phase 7's status.
+2. **Usage cap shape** (Phase 3) — still genuinely open: unit (tokens/dollars), granularity (person/
+   domain/org), and behavior at the cap (hard block vs. warn-then-block). Not asked yet in the same
+   round as question 1 — needs its own answer before PR6 (usage tracking) can start.
+3. **Cloud account ownership** (Phase 7) — **explicitly on hold, 2026-08-14**: not decided yet, and
+   you said to hold Phase 7 rather than guess. Determines the threat model a *cloud-hosted* broker
+   would design against — moot for now since the chosen broker (question 1) doesn't need cloud infra
+   to exist at all.
+4. **Sequencing of Phase 7 vs. Phases 3-5** — **answered 2026-08-14: cloud infra first, in
+   principle** — but since question 3 itself is on hold, this preference doesn't currently unblock
+   anything; Phase 7 simply isn't starting this round.
 5. ~~The Q3b-vs-AGENTS.md conflict (Phase 5)~~ **Resolved 2026-08-14** — general-purpose browser
    automation ships as an ambient, persistent per-scope profile (your explicit direction); the
    narrower question of automating the org's *own public social account* stays on Pipedream OAuth
@@ -754,9 +782,16 @@ and restating them would be exactly the drift plan 0001 finding D7 already warne
    (`scripts/backup-workspaces.ts`/`scripts/restore-workspace.ts`), one rolling "latest" per scope
    rather than a version history. See Phase 2's own section for the full design and the real,
    verified end-to-end proof.
+8. ~~Option A vs. B for `src/rules/`'s first real rule (Phase 1)~~ **Deferred 2026-08-14, deliberately
+   — not resolved**: you chose "plumbing only for now" (option C), so the scheduler's core loop is
+   generalized and shipped, but which of A (revive a minimal `events` table) or B (FSM-free rules)
+   comes next is still an open decision, whenever you're ready to make it.
 
-Only Phase 3 (questions 1-2) and Phase 7 (questions 3-4) are blocked on open decisions now. Phases 2
-and 5 are both fully done.
+**Current blocking status**: Phase 3's broker (PR7) is unblocked (question 1 resolved, doesn't need
+question 3). Phase 3's usage tracking (PR6) is blocked on question 2 alone. Phase 7 is on hold
+(question 3) by your own choice, not a technical blocker. Phase 1's next real rule (PR3/PR4) is
+blocked on question 8, deliberately deferred. Phases 2 and 5 are both fully done; Phase 1's plumbing
+is done.
 
 ## 3. PR breakdown — one row per reviewable unit
 
@@ -769,9 +804,9 @@ open question (§2) it's waiting on.
 | # | PR | From phase | Ready? | Why it's its own PR |
 |---|---|---|---|---|
 | PR1 | `McpAccountSource` port around the existing Pipedream code | 6 | ✅ Ready | Zero open questions, behavior-identical by construction, smallest possible diff, and closes a real rule-11 gap that's been sitting open since plan 0003. Good first PR precisely because it's low-risk and easy to review side by side against today's `main`. |
-| PR2 | Generalize `tick.ts`'s core loop to be trigger-kind-agnostic (no new rule yet, no behavior change for automations) | 1 | ✅ Ready | Pure refactor of `runSchedulerTick`, testable against the existing automation live-test suite with zero expected diff in outcome |
-| PR3 | First real `src/rules/` rule + the no-model system-event payload path, riding on PR2 | 1 | ✅ Ready | The first genuinely new proactive-speech surface — deserves isolated review given core rule 1 is exactly what it must not violate |
-| PR4 | Heartbeat + standing intents (with TTL) | 1 | ✅ Ready | Builds on PR2/PR3; standing intents' expiry (R6) is a real design point worth its own review pass rather than folding into PR3 |
+| PR2 | Generalize `tick.ts`'s core loop to be trigger-kind-agnostic (no new rule yet, no behavior change for automations) | 1 | ✅ **Shipped 2026-08-14** (`src/scheduler/tick.ts`'s `TickSource`/`DueItem`) | Pure refactor of `runSchedulerTick` — existing 483-line live suite passes byte-for-byte unchanged; extensibility itself proved by a new 5-test `tick.test.ts` |
+| PR3 | First real `src/rules/` rule + the no-model system-event payload path, riding on PR2 | 1 | ⚠️ Blocked on A vs. B (option C was chosen for now — plumbing only) | The first genuinely new proactive-speech surface — deserves isolated review given core rule 1 is exactly what it must not violate. Still not started, by your own choice, not an oversight |
+| PR4 | Heartbeat + standing intents (with TTL) | 1 | ⚠️ Blocked on PR3 (transitively, on A vs. B) | Builds on PR2 (shipped)/PR3 (blocked); standing intents' expiry (R6) is a real design point worth its own review pass rather than folding into PR3 |
 | PR5 | Filesystem workspace (scope-owned, path-traversal-checked, quota-enforced), its MCP tool-server layer, and backup/restore | 2 | ✅ **Shipped 2026-08-14, fully** (`src/workspace/`, `src/tools/workspace/`, `scripts/{backup-workspaces,restore-workspace}.ts`) | Landed first as planned. Nothing left owing in this phase |
 | PR6 | Usage/cost tracking (cap-check-before-start, fail-closed-on-metering-outage) | 3 | ⚠️ Blocked on Q2 (cap shape) | Deliberately split from the broker below — usage tracking has value **today**, gating existing Pipedream/automation calls, and doesn't need Q1 (broker implementation) answered first |
 | PR7 | Credential broker (egress injection, named accounts) | 3 | ⚠️ Blocked on Q1 (broker impl.) + ideally Q4 (cloud-first sequencing) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal). Still the highest-stakes single PR in this plan — recommend it lands after Phase 7's infra is real |
