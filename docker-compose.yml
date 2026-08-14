@@ -1,0 +1,58 @@
+# Local Docker runtime for Anya. See agents/workflows/local-docker.md for the
+# full runbook (first pairing, migrations, troubleshooting, and what does/does
+# not carry over to the VM, which stays on the systemd path — ADR 0004).
+#
+# Single service, single replica, on purpose: src/index.ts takes a Postgres
+# advisory leader lock and only one instance may hold it. A second `anya`
+# container (or a stray `pnpm dev` on the host) pointed at the same
+# DATABASE_URL will start, lose the lock race, log "another instance holds
+# leadership," and exit(1) — that is the intended failure mode, not a bug.
+services:
+  anya:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: anya:local
+    restart: unless-stopped
+    # Slightly above src/index.ts's own 10s SHUTDOWN_WATCHDOG_MS. Compose's
+    # default stop_grace_period is exactly 10s too — leaving it at the
+    # default would race Docker's SIGKILL against the app's own graceful
+    # shutdown watchdog, potentially killing it before the watchdog it
+    # already has ever gets to fire.
+    stop_grace_period: 15s
+    volumes:
+      # Bind-mounted, not baked into the image or passed via `environment:` —
+      # this is the exact same file `pnpm dev` and `pnpm start` read via
+      # `--env-file=.env`, and the same path `docker compose exec anya pnpm
+      # <script>` needs present to work (several scripts hardcode
+      # `tsx --env-file=.env ...`). Read-only: nothing in this process
+      # writes back to it.
+      - ./.env:/app/.env:ro
+      # WhatsApp auth session (ADR 0007) — the one piece of state that has no
+      # backup/restore path. Losing this bind mount (or clearing the volume)
+      # means a full re-pair; see agents/workflows/whatsapp-pairing.md.
+      - ./.wa-session:/app/.wa-session
+      # Per-scope filesystem workspaces (plan 0005 Phase 2) and, inside them,
+      # any browser profile if ANYA_BROWSER_ENABLED=true.
+      - ./.anya-workspaces:/app/.anya-workspaces
+      # Dedicated claude-cli config dir, if ANYA_CLAUDE_CONFIG_DIR is set.
+      # Not durable state (agents/workflows/vm-migration.md step 5) — mounted
+      # only so it isn't silently discarded and re-created on every
+      # container recreate, which would otherwise force a fresh
+      # `claude auth login` each time.
+      - ./.anya-claude-config:/app/.anya-claude-config
+    # No `ports:` — Anya makes only outbound connections (WhatsApp's
+    # websocket, Postgres, Pipedream, Anthropic/OpenAI, R2). Nothing here
+    # ever listens for inbound traffic.
+    healthcheck:
+      # Reuses scripts/health-check.ts as-is (memory/load/disk only — NOT a
+      # check of the WhatsApp connection itself, which has no HTTP surface to
+      # probe). Numbers reflect the container's own cgroup view, which can
+      # look tighter than the host if Docker Desktop caps the VM's resources
+      # — see local-docker.md before treating a warning here as a host
+      # capacity problem.
+      test: ["CMD", "pnpm", "health-check"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s

@@ -676,6 +676,10 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
 - `agents/workflows/whatsapp-pairing.md` - pairing, re-pairing, `auth-exhausted` recovery, restart policy
 - `agents/workflows/vm-deployment.md` - first-boot provisioning (plan 0005 Phase 7)
+- `agents/workflows/local-docker.md` - running Anya locally via `Dockerfile`/`docker-compose.yml`
+  (added 2026-08-15) — local-dev convenience only, does not change or replace the systemd VM path
+  above; covers the double-linked-device WhatsApp risk when both a local container and the VM hold
+  the dedicated SIM's session at once
 - `agents/workflows/vm-migration.md` - same-day redeploy to a replacement VM (ADR 0004 constraint 3)
 - `agents/workflows/secret-rotation.md` - rotating every credential Anya holds, ordered so nothing goes dark mid-rotation
 - ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer

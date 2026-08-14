@@ -246,8 +246,10 @@ async function main(): Promise<void> {
     mainModel: config.model.main,
     provider,
     fallbackProvider,
+    // Despite the name, this pays through OpenAI, not Anthropic — matches
+    // src/index.ts's own wiring (config/index.ts's model.cheap doc comment).
     confirmationClassifier: {
-      apiKey: config.model.anthropicApiKey,
+      apiKey: config.model.openaiApiKey,
       model: config.model.cheap,
     },
     groupTriggerRules,
@@ -317,7 +319,7 @@ async function main(): Promise<void> {
   // rehearsal, and "why did nothing get remembered" is exactly the question
   // this environment exists to answer before production does.
   await checkClassifierReadiness(
-    { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+    { apiKey: config.model.openaiApiKey, model: config.model.cheap },
     { log },
   );
 
@@ -356,7 +358,7 @@ async function main(): Promise<void> {
           // rehearsal, and "why did nothing get remembered" is exactly the question
           // this environment exists to answer before production does.
           await checkClassifierReadiness(
-            { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+            { apiKey: config.model.openaiApiKey, model: config.model.cheap },
             { log },
           );
 

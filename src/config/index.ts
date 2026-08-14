@@ -268,11 +268,30 @@ const schema = z.object({
   model: z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
-    cheap: defaulted("claude-haiku-4-5-20251001"),
-    /** ADR 0014 — embeddings only, never inference. Empty is a supported
-     * state: recall degrades to full-text plus trigram, which is exactly the
-     * pre-embedding behaviour, so this is a relevance setting rather than a
-     * required credential. */
+    /**
+     * The cheap classifier model — confirmation classification, memory
+     * extraction, memory rerank, and the relevance rule (`agent/
+     * classifier-readiness.ts`'s header has the full story). Switched from
+     * `claude-haiku-4-5-20251001` to an OpenAI model, 2026-08-15, when the
+     * Anthropic account behind `ANTHROPIC_API_KEY` could not take payment
+     * (a card decline unrelated to this codebase). `gpt-4.1-mini`, not the
+     * cheaper `gpt-4o-mini`, because it was the only fast (non-reasoning,
+     * sub-1s time-to-first-token) OpenAI model with a real intelligence-
+     * index score anywhere near Haiku 4.5's, verified against Artificial
+     * Analysis's independent benchmark — every GPT-5-family "mini"/"nano"
+     * model scores higher still but carries multi-second-to-90-second
+     * latency at every reasoning-effort level checked, disqualifying it for
+     * a classifier that runs synchronously inside a live reply. Billed
+     * through `openaiApiKey` below, not `anthropicApiKey` — this field only
+     * names which model, not which vendor's key pays for it (see
+     * `src/index.ts` and `agent/triggers.ts`, the two places that read
+     * `openaiApiKey` specifically for this).
+     */
+    cheap: defaulted("gpt-4.1-mini"),
+    /** ADR 0014 — embeddings, voice transcription, and (2026-08-15) the
+     * cheap classifiers above. Empty is a supported state for embeddings
+     * (recall degrades to full-text plus trigram) but the classifiers
+     * degrade further without it — see `classifier-readiness.ts`. */
     openaiApiKey: z.string().default(""),
     /**
      * An optional, dedicated `CLAUDE_CONFIG_DIR` for every `claude-cli`

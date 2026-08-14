@@ -19,13 +19,11 @@
  * tool call). Neither reaches into the other's half — `permissions.ts` never
  * classifies text, `turn.ts` never decides what "approved" unlocks.
  */
-import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/index.js";
 import { pendingConfirmations } from "../db/schema.js";
-import { toVendorError } from "../lib/anthropic-errors.js";
+import { callOpenAiClassifier } from "../lib/openai-classifier.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
@@ -238,10 +236,11 @@ export interface ConfirmationClassifierConfig {
 }
 
 /**
- * One call per reply. Mirrors `directory/llm/client.ts`'s pattern
- * (`messages.parse` + `zodOutputFormat`, `stop_reason`/`parsed_output`
- * checked before trusting the result) — the same discipline applied to a
- * much smaller, single-object schema.
+ * One call per reply, via OpenAI (`gpt-4.1-mini` by default — see
+ * `classifier-readiness.ts`'s header for why this vendor and model). Same
+ * fail-safe-on-any-doubt discipline as before the switch: any outcome other
+ * than a clean, schema-matching parse is treated as "unclear," never guessed
+ * toward "approved."
  */
 export async function classifyReply(
   config: ConfirmationClassifierConfig,
@@ -249,42 +248,39 @@ export async function classifyReply(
   actionDescription: string,
   replyText: string,
 ): Promise<ConfirmationClassification> {
-  const client = new Anthropic({ apiKey: config.apiKey });
-
-  let message;
+  let outcome;
   try {
-    message = await client.messages.parse({
-      model: config.model,
-      max_tokens: 256,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content: JSON.stringify({ actionDescription, replyText }),
-        },
-      ],
-      output_config: { format: zodOutputFormat(classificationSchema) },
-    });
+    outcome = await callOpenAiClassifier(
+      config,
+      {
+        systemPrompt: SYSTEM_PROMPT,
+        userContent: { actionDescription, replyText },
+        schema: classificationSchema,
+        schemaName: "confirmation_classification",
+        maxOutputTokens: 256,
+      },
+      { event: "classifyReply" },
+    );
   } catch (cause) {
     // A classifier failure must never be treated as an approval — fail
     // safe to "unclear" rather than throwing and losing the pending
     // confirmation's chance to be resolved on a later, working attempt.
     deps.log.error(
-      { err: toVendorError(cause, { event: "classifyReply" }) },
+      { err: cause },
       "agent: confirmation classifier call failed — treating as unclear",
     );
     return "unclear";
   }
 
-  if (message.stop_reason === "max_tokens" || message.parsed_output === null) {
+  if (outcome.kind !== "ok") {
     deps.log.warn(
-      { stopReason: message.stop_reason },
+      { outcome: outcome.kind },
       "agent: confirmation classifier returned an unusable response — treating as unclear",
     );
     return "unclear";
   }
 
-  return message.parsed_output.classification;
+  return outcome.parsed.classification;
 }
 
 /**
@@ -309,20 +305,22 @@ export async function checkPendingConfirmation(
   if (!open) return null;
 
   // Without a key the classifier can only ever answer "unclear" (an empty
-  // `x-api-key` 401s, and `classifyReply` fails safe), so a human's "yes"
+  // bearer token 401s, and `classifyReply` fails safe), so a human's "yes"
   // would be silently discarded and `permissions.ts` would open yet another
   // confirmation — forever, with nothing in the logs naming the cause. Say
   // so once, loudly, at the moment it actually matters, rather than burning
   // a doomed API call per reply. `claude auth login` with no
   // ANTHROPIC_API_KEY is a supported deployment (see rocky/index.ts), so
-  // this state is reachable on a perfectly healthy install.
+  // this state is reachable on a perfectly healthy install — and this
+  // classifier no longer even shares that credential (2026-08-15: switched
+  // to OpenAI, see `classifier-readiness.ts`'s header).
   if (classifierConfig.apiKey.length === 0) {
     deps.log.error(
       { contactJid, chatId, toolName: open.toolName },
-      "agent: a write confirmation is awaiting a reply but ANTHROPIC_API_KEY is not set — " +
-        "the confirmation classifier calls the Anthropic SDK directly (unlike the main session, " +
+      "agent: a write confirmation is awaiting a reply but OPENAI_API_KEY is not set — " +
+        "the confirmation classifier calls OpenAI directly (unlike the main session, " +
         "it has no claude-CLI fallback), so no reply can ever be classified and this write can " +
-        "never be approved. Set ANTHROPIC_API_KEY and restart.",
+        "never be approved. Set OPENAI_API_KEY and restart.",
     );
     return "unclear";
   }

@@ -63,5 +63,17 @@
     "tsx": "^4.23.12",
     "typescript": "^5.7.0",
     "vitest": "^4.1.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@ffmpeg-installer/darwin-arm64",
+      "@ffmpeg-installer/darwin-x64",
+      "@ffmpeg-installer/linux-arm64",
+      "@ffmpeg-installer/linux-x64",
+      "@ffprobe-installer/darwin-arm64",
+      "@ffprobe-installer/darwin-x64",
+      "@ffprobe-installer/linux-arm64",
+      "@ffprobe-installer/linux-x64"
+    ]
   }
 }

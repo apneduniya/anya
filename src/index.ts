@@ -99,7 +99,7 @@ async function main(): Promise<void> {
   // API key still replies, it just cannot learn or accept a confirmation. Said
   // loudly at boot so that degraded mode is a choice rather than a discovery.
   await checkClassifierReadiness(
-    { apiKey: config.model.anthropicApiKey, model: config.model.cheap },
+    { apiKey: config.model.openaiApiKey, model: config.model.cheap },
     { log },
   );
 
@@ -331,8 +331,12 @@ async function start({
     mainModel: config.model.main,
     provider,
     fallbackProvider,
+    // Despite the name, this pays through OpenAI (`openaiApiKey`), not
+    // Anthropic — see `config/index.ts`'s `model.cheap` doc comment for why.
+    // Also threaded to memory extraction and rerank inside `turn.ts`, which
+    // reuse this same config rather than each reading `config.model.*` again.
     confirmationClassifier: {
-      apiKey: config.model.anthropicApiKey,
+      apiKey: config.model.openaiApiKey,
       model: config.model.cheap,
     },
     groupTriggerRules,

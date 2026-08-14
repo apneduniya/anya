@@ -22,6 +22,12 @@ const REDACT_PATHS = [
   "*.accessToken",
   "*.accessTokenSecret",
   "config.model.anthropicApiKey",
+  // Same gap `anthropicApiKey` above was added to close: the field name is
+  // `openaiApiKey`, not `apiKey`, so the `*.apiKey` wildcard above does not
+  // match it. Pre-existing since `openaiApiKey` was added for embeddings
+  // (ADR 0014) — worth closing now that it also powers the cheap classifiers
+  // (2026-08-15), which log a real `config` shape in more places.
+  "config.model.openaiApiKey",
   "headers.authorization",
   // The dedicated SIM's phone number is longer-lived than the log entries it
   // appears in and is treated as PII, so it's redacted wherever it might be

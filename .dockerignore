@@ -1,0 +1,35 @@
+# Mirrors .gitignore's reasoning, plus build context hygiene. Never let a
+# host node_modules (macOS binaries, absolute symlinks) or a real .env leak
+# into the image — pnpm install must run fresh, inside the container, for
+# the Linux target; see Dockerfile's own comment on why.
+node_modules
+.pnpm-store
+
+.git
+.gitignore
+
+.env
+.env.*
+!.env.example
+
+.wa-session/
+auth_info*/
+*.sqlite
+*.sqlite-journal
+
+.anya-workspaces/
+.anya-claude-config/
+
+dist/
+build/
+*.tsbuildinfo
+
+logs/
+*.log
+coverage/
+.vitest/
+
+.DS_Store
+.idea/
+.vscode/
+*.swp
