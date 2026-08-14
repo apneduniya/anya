@@ -65,6 +65,8 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     // Not under test here — this file's own live test suite is
     // `tools/browser/server.live.test.ts`.
     browserEnabled: false,
+    // Not under test here — `null` is the default, inherit-ambient behavior.
+    claudeConfigDir: null,
   };
 }
 

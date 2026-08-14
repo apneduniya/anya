@@ -164,6 +164,17 @@ export interface RunTurnDeps {
    * credential — so this is checked explicitly rather than inferred from
    * some other value being blank. */
   readonly browserEnabled: boolean;
+  /** `config.model.claudeConfigDir` — `null` means no override (today's
+   * behavior: inherit whatever `CLAUDE_CONFIG_DIR` the launching process
+   * has). When set, passed explicitly via `SessionOptions.env` so it wins
+   * over that inherited value (`vendor/rocky-proxy/core/src/profile.ts`'s
+   * `withClaudeProfile` precedence) — without this, a session spawned from
+   * inside an interactive coding session inherits that session's own
+   * personal config (extra MCP connectors, extra skills) and gives
+   * confusing, wrong self-reports about Anya's own available tools. See
+   * that config field's own doc comment for the full incident this fixes,
+   * and for why this stays opt-in rather than defaulted. */
+  readonly claudeConfigDir: string | null;
 }
 
 /**
@@ -743,6 +754,13 @@ export async function runTurn(
       disallowedTools: [...DENIED_BUILTIN_TOOLS],
       mcpServers: fullMcpServers,
       permissionMode: "default",
+      // Wins over the launching process's own `CLAUDE_CONFIG_DIR` when set —
+      // see `claudeConfigDir`'s doc comment on `RunTurnDeps`. Omitted
+      // entirely (not just `undefined`, `exactOptionalPropertyTypes`) when
+      // unset, preserving today's inherit-from-parent behavior.
+      ...(deps.claudeConfigDir
+        ? { env: { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } }
+        : {}),
     },
     { onPermission },
   );

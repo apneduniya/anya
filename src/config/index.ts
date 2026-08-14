@@ -258,6 +258,41 @@ const schema = z.object({
      * pre-embedding behaviour, so this is a relevance setting rather than a
      * required credential. */
     openaiApiKey: z.string().default(""),
+    /**
+     * An optional, dedicated `CLAUDE_CONFIG_DIR` for every `claude-cli`
+     * session Anya spawns, overriding whatever `CLAUDE_CONFIG_DIR` the
+     * launching process happens to have.
+     *
+     * `vendor/rocky-proxy/core/src/profile.ts`'s `withClaudeProfile` resolves
+     * `CLAUDE_CONFIG_DIR` from the *parent Node process's own environment*
+     * when a session's own `SessionOptions.env` doesn't set it — confirmed
+     * live 2026-08-14: running `pnpm mock:whatsapp` from inside an
+     * interactive coding session let the spawned "Anya" subprocess see that
+     * session's own personal config (extra MCP connectors, extra skills),
+     * producing confusing, wrong self-reports about her own available
+     * tools. `SessionOptions.env` is already public API — `env: {
+     * CLAUDE_CONFIG_DIR: config.model.claudeConfigDir }` in `turn.ts`'s and
+     * `automation-turn.ts`'s `createSession` calls is enough to win that
+     * precedence outright, no vendor change needed.
+     *
+     * **Deliberately absent-means-unset, not defaulted to an auto-created
+     * path**, unlike `workspace.rootDir`. Boot-time provider resolution
+     * (`agent/rocky/index.ts`'s `isClaudeCliUsable`) checks `claude auth
+     * status` against the *ambient* config dir, not this one — when
+     * `ANTHROPIC_API_KEY` is set, that's harmless, since
+     * `ClaudeCliAuthController.status()` short-circuits to authenticated
+     * from the key alone and never touches the config dir at all (`vendor/
+     * rocky-proxy/claude-cli/src/auth.ts:54`), and the same key gets
+     * injected into every spawned session's env regardless of
+     * `CLAUDE_CONFIG_DIR`. But a deployment authenticated purely via
+     * `claude auth login` (no API key) would need this to point at an
+     * already-logged-in directory — auto-creating an empty one here would
+     * silently break the CLI provider for exactly that deployment shape.
+     * If set, point it at a directory that has already been through
+     * `CLAUDE_CONFIG_DIR=<dir> claude auth login` (or rely on
+     * `ANTHROPIC_API_KEY` instead, which needs no such setup).
+     */
+    claudeConfigDir: blankAsUnset(z.string().optional()),
   }),
 
   /**
@@ -338,6 +373,7 @@ function read(env: NodeJS.ProcessEnv) {
       main: env.ANYA_MODEL_MAIN,
       cheap: env.ANYA_MODEL_CHEAP,
       openaiApiKey: env.OPENAI_API_KEY,
+      claudeConfigDir: env.ANYA_CLAUDE_CONFIG_DIR,
     },
     phoneDefaultCountry: env.PHONE_DEFAULT_COUNTRY,
   };

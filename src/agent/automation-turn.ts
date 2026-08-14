@@ -48,6 +48,10 @@ export interface AutomationTurnDeps {
   /** For the optional "your automation just ran" notice — `null` disables
    * it, the firing still completes. */
   readonly whatsapp: Pick<WhatsAppTransport, "send"> | null;
+  /** `config.model.claudeConfigDir` — see `RunTurnDeps.claudeConfigDir` in
+   * `turn.ts` for why this is set explicitly rather than inherited, and why
+   * `null` (no override) is the safe default. */
+  readonly claudeConfigDir: string | null;
 }
 
 export interface AutomationFiringContext {
@@ -183,6 +187,9 @@ export async function runAutomationTurn(
           },
         },
         permissionMode: "default",
+        ...(deps.claudeConfigDir
+          ? { env: { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } }
+          : {}),
       },
       { onPermission },
     );

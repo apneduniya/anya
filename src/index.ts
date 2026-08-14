@@ -326,6 +326,7 @@ async function start({
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
+    claudeConfigDir: config.model.claudeConfigDir ?? null,
   };
 
   transport.onMessage((message) => {
@@ -377,6 +378,7 @@ async function start({
         provider,
         whatsapp: transport,
         organizationId: orgId,
+        claudeConfigDir: config.model.claudeConfigDir ?? null,
       }).catch((err: unknown) => {
         log.error({ err }, "scheduler tick failed");
       });

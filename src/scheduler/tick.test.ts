@@ -22,6 +22,7 @@ function baseDeps(now: Date): SchedulerTickDeps {
     provider: "claude-cli",
     whatsapp: null,
     organizationId: "test-org",
+    claudeConfigDir: null,
   };
 }
 

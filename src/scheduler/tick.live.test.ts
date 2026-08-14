@@ -122,6 +122,8 @@ function tickDeps(
     provider: "claude-cli" as ProviderId,
     whatsapp,
     organizationId,
+    // Not under test here — `null` is the default, inherit-ambient behavior.
+    claudeConfigDir: null,
   };
 }
 

@@ -243,6 +243,7 @@ async function main(): Promise<void> {
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
+    claudeConfigDir: config.model.claudeConfigDir ?? null,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);
@@ -368,6 +369,7 @@ async function main(): Promise<void> {
             provider,
             whatsapp: transport,
             organizationId: organization.id,
+            claudeConfigDir: config.model.claudeConfigDir ?? null,
           }).catch((err: unknown) => {
             process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
           });

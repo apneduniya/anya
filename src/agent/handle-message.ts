@@ -107,6 +107,7 @@ export interface MessageHandlerDeps {
   readonly workspaceBaseDir: RunTurnDeps["workspaceBaseDir"];
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
+  readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
 }
 
 /**
@@ -411,6 +412,7 @@ export function handleIncomingMessage(
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
+        claudeConfigDir: deps.claudeConfigDir,
       },
       {
         senderJid: message.senderJid,

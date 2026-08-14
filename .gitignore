@@ -27,6 +27,11 @@ auth_info*/
 # and browser profiles (cookies, login state), never source.
 .anya-workspaces/
 
+# A dedicated CLAUDE_CONFIG_DIR for spawned claude-cli sessions
+# (ANYA_CLAUDE_CONFIG_DIR, agent/turn.ts) — real, possibly credential-bearing
+# CLI profile state, never source.
+.anya-claude-config/
+
 # Logs
 logs/
 *.log
