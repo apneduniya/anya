@@ -74,6 +74,24 @@ export const CAPABILITY_KEYS = [
    * organiser" rule memory.md's recall path uses) — enforced regardless of
    * whether this capability is held. */
   "ask_chat_history",
+  /**
+   * Run a real shell command via Claude Code's own native `Bash` tool,
+   * sandboxed (plan 0005 Phase 4). The single highest-risk capability in
+   * this catalog — an active primitive that runs arbitrary commands, not a
+   * passive store — so unlike `ask_chat_history` this is never universally
+   * granted; an org profile must deliberately assign it.
+   *
+   * Every call is confirmation-gated unconditionally (`agent/permissions.ts`
+   * classifies `Bash` as `"write"` with no read-tier carve-out) — distinct
+   * from every MCP-backed primitive here, which splits read/write per tool.
+   * Parsing arbitrary shell syntax to tell a safe read (`ls`, `cat`) from a
+   * destructive one reliably is its own hard, easy-to-get-subtly-wrong
+   * problem; failing every call closed to a confirmation is the same
+   * "unreviewed name defaults to write" posture ADR 0011 §4 already commits
+   * to elsewhere, applied to the one tool where "unreviewed" is permanent
+   * by nature rather than a gap waiting to be closed.
+   */
+  "use_shell",
 ] as const;
 
 export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];

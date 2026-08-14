@@ -84,6 +84,43 @@ export interface InboundImage {
   download(): Promise<Buffer>;
 }
 
+/**
+ * An inbound WhatsApp voice note — a real push-to-talk (`ptt`) recording,
+ * never a shared audio file (a music clip, a forwarded podcast segment). The
+ * two are the same `kind: "audio"` at the `MessageKind` level and the same
+ * underlying zaileys `MediaAttachment` shape; `ptt` (verified against
+ * `node_modules/zaileys/dist/events/context.d.ts` — a real field on that
+ * interface, not invented here) is the only signal distinguishing "someone
+ * held the mic button" from "someone shared an audio file," and it is read
+ * only here, never exposed on `InboundAttachment` — that type stays generic
+ * archival capture for every `AttachmentKind`, this one is specifically
+ * "worth attempting a transcription for."
+ *
+ * `mimeType` is a plain string, never a closed union the way `InboundImage`'s
+ * is: WhatsApp voice notes are consistently `audio/ogg; codecs=opus` in
+ * practice, confirmed empirically 2026-08-14 by sending a real ogg/opus file
+ * to OpenAI's own transcription endpoint (`voice/openai/index.ts`'s header
+ * comment has the full verification), but there is no vision-API-style fixed
+ * accepted-list to allowlist against the way images have — the transcriber
+ * itself is the thing that accepts or rejects a mimetype, at call time.
+ *
+ * `sizeBytes` backs `turn.ts`'s pre-flight length cap (`MAX_VOICE_NOTE
+ * _BYTES`) — deliberately a byte-size proxy for duration, not an exact
+ * duration in seconds, because zaileys' `MediaAttachment` carries no duration
+ * field at all (verified against the same `context.d.ts`), and computing a
+ * real one would mean either shelling out to `ffprobe` (a new, otherwise
+ * unneeded system binary dependency) or hand-parsing the Ogg container's
+ * granule position — both rejected as more machinery than a policy cap
+ * needs. `download()` is lazy, same reasoning as `InboundImage.download()`:
+ * never fetched until the trigger gate has already decided this message is
+ * addressed to Anya.
+ */
+export interface InboundVoiceNote {
+  readonly mimeType: string;
+  readonly sizeBytes: number | null;
+  download(): Promise<Buffer>;
+}
+
 /** Every media kind zaileys' real `MediaAttachment.type` union actually
  * carries (verified against `node_modules/zaileys/dist/events/context.d.ts`
  * while building the chat archive — `type: 'image' | 'video' | 'audio' |
@@ -142,6 +179,14 @@ export interface InboundMessage {
    * `null` for an image whose mimetype didn't map (degrades safely, same
    * "unsupported" convention as `MessageKind`, never a thrown error). */
   readonly image: InboundImage | null;
+  /** Present only when `kind === "audio"` and the vendor's own `ptt` flag was
+   * `true` — a real voice note, never a shared audio file. `null` for every
+   * other kind, and also `null` for a non-`ptt` audio message (still reachable
+   * generically through `attachment` below for archival, just not through
+   * this field, since transcribing a shared song clip has no value and would
+   * spend real per-minute cost for nothing — see `InboundVoiceNote`'s own
+   * doc comment). */
+  readonly voiceNote: InboundVoiceNote | null;
   /** Present for any of `AttachmentKind`, independent of `image` above — see
    * `InboundAttachment`'s doc comment on why these are two separate fields
    * rather than one serving both the vision and archival use cases. `null`

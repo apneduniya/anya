@@ -32,7 +32,11 @@
     "check:pipedream-annotations": "tsx --env-file=.env scripts/check-pipedream-annotations.ts",
     "mock:whatsapp": "tsx --env-file=.env scripts/mock-whatsapp.ts",
     "backfill:embeddings": "tsx --env-file=.env scripts/backfill-embeddings.ts",
-    "seed:retrieval-corpus": "tsx --env-file=.env scripts/seed-retrieval-corpus.ts"
+    "seed:retrieval-corpus": "tsx --env-file=.env scripts/seed-retrieval-corpus.ts",
+    "backup:workspaces": "tsx --env-file=.env scripts/backup-workspaces.ts",
+    "restore:workspace": "tsx --env-file=.env scripts/restore-workspace.ts",
+    "health-check": "tsx --env-file=.env scripts/health-check.ts",
+    "rotate:broker-key": "tsx --env-file=.env scripts/rotate-broker-key.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",
@@ -44,6 +48,7 @@
     "libphonenumber-js": "^1.13.10",
     "luxon": "^3.5.0",
     "pino": "^10.0.0",
+    "playwright": "^1.62.1",
     "postgres": "^3.4.5",
     "zaileys": "4.8.5",
     "zod": "^4.0.0"

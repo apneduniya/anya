@@ -1,0 +1,12 @@
+[Unit]
+# One-shot run of `pnpm health-check`, triggered by anya-health-check.timer.
+# Not itself long-running (Type=oneshot) — this is the "check once" unit;
+# the timer decides the cadence. See scripts/health-check.ts's own doc
+# comment for what this does and doesn't cover.
+Description=Anya host resource health check (one-shot)
+
+[Service]
+Type=oneshot
+User=__DEPLOY_USER__
+WorkingDirectory=__INSTALL_DIR__
+ExecStart=/usr/bin/env pnpm health-check

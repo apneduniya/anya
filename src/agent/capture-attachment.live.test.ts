@@ -69,6 +69,7 @@ function fakeMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     kind: "image",
     text: null,
     image: null,
+    voiceNote: null,
     attachment: null,
     isMentioned: false,
     isCommand: false,

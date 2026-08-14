@@ -27,6 +27,7 @@ function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
     kind: "text",
     text: "hello",
     image: null,
+    voiceNote: null,
     attachment: null,
     isMentioned: false,
     isCommand: false,

@@ -47,17 +47,21 @@ import {
 import {
   createRockyProxy,
   resolveDefaultProvider,
+  resolveFallbackProvider,
 } from "../src/agent/rocky/index.js";
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
+import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
+import { createChatMessageQueue } from "../src/agent/message-queue.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
   createR2AttachmentStore,
   isR2Configured,
 } from "../src/attachments/r2.js";
 import { createOpenAiEmbedder } from "../src/embeddings/index.js";
+import { createOpenAiTranscriber } from "../src/voice/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
 import {
@@ -114,6 +118,10 @@ async function main(): Promise<void> {
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
+  );
+  const fallbackProvider = resolveFallbackProvider(
+    provider,
+    config.model.anthropicApiKey,
   );
 
   const { db, close } = connect(config.databaseUrl);
@@ -190,6 +198,32 @@ async function main(): Promise<void> {
       ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
       : null;
 
+  // Same composition-root construction as `src/index.ts` — see that file's
+  // own comment (plan 0005 Phase 8).
+  const transcriber =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiTranscriber({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
+
+  // Same composition-root construction as `src/index.ts` — see that file's
+  // own comment (plan 0005 Phase 6, PR1).
+  const pipedreamConfig = config.pipedream.clientId
+    ? {
+        clientId: config.pipedream.clientId,
+        clientSecret: config.pipedream.clientSecret,
+        projectId: config.pipedream.projectId,
+        environment: config.pipedream.environment,
+      }
+    : null;
+  const mcpAccountSource = pipedreamConfig
+    ? createPipedreamAccountSource(
+        pipedreamConfig,
+        mintAccessToken,
+        config.nodeEnv,
+        log,
+      )
+    : null;
+
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
     clock: systemClock,
@@ -200,26 +234,22 @@ async function main(): Promise<void> {
     organization,
     configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
-    pipedream: config.pipedream.clientId
-      ? {
-          clientId: config.pipedream.clientId,
-          clientSecret: config.pipedream.clientSecret,
-          projectId: config.pipedream.projectId,
-          environment: config.pipedream.environment,
-        }
-      : null,
-    nodeEnv: config.nodeEnv,
+    pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
+    mcpAccountSource,
     defaultCountry: config.phoneDefaultCountry,
     embedder,
+    transcriber,
     mainModel: config.model.main,
     provider,
+    fallbackProvider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
     },
     groupTriggerRules,
     volumeTracker,
+    messageQueue: createChatMessageQueue(),
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.
@@ -227,6 +257,14 @@ async function main(): Promise<void> {
     maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
     attachmentStore,
+    workspaceBaseDir: config.workspace.rootDir,
+    workspaceQuotaBytes: config.workspace.quotaBytes,
+    browserEnabled: config.browser.enabled,
+    claudeConfigDir: config.model.claudeConfigDir ?? null,
+    brokerEncryptionKey: config.broker.encryptionKey,
+    chapterTimezone: config.chapterTimezone,
+    usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+    usageWarnThresholdFraction: config.usage.warnThresholdFraction,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);
@@ -352,6 +390,10 @@ async function main(): Promise<void> {
             provider,
             whatsapp: transport,
             organizationId: organization.id,
+            claudeConfigDir: config.model.claudeConfigDir ?? null,
+            chapterTimezone: config.chapterTimezone,
+            usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+            usageWarnThresholdFraction: config.usage.warnThresholdFraction,
           }).catch((err: unknown) => {
             process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
           });

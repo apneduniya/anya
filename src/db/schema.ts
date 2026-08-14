@@ -708,12 +708,34 @@ export const pendingConfirmations = pgTable(
 
 // ── Scope grants (plan 0001 Phase 3) ────────────────────────────────────────
 
+/**
+ * One row per scope's filesystem/browser-profile workspace (plan 0005 Phase
+ * A) — exists solely to give a scope's workspace a stable id that
+ * `scope_grants` can reference, the same way a `memories`/`messages` row
+ * already does. Nothing else reads or writes this table's columns; `scope`
+ * (the serialized `ResourceScope`) is looked up once to resolve or create
+ * this id, never re-derived per file operation.
+ */
+export const workspaces = pgTable(
+  "workspaces",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** `scope/types.ts`'s `SerializedScope` — `private:<jid>`, `group:<jid>`,
+     * `organisers`, or `internal`. Unique: one workspace per scope, never
+     * one per turn or per person (`workspace/paths.ts`'s own header note). */
+    scope: text("scope").notNull(),
+    createdAt: now(),
+  },
+  (t) => [uniqueIndex("workspaces_scope_key").on(t.scope)],
+);
+
 /** Which kind of thing a grant is attached to. A closed set of *our own*
  * categories rather than a vendor's, so a real enum is right — same reasoning
  * as `roleGrantSourceEnum`. */
 export const grantResourceKindEnum = pgEnum("grant_resource_kind", [
   "memory",
   "message",
+  "workspace",
 ]);
 
 /** Who a share is made out to. `role` is preferred over `person` wherever a
@@ -1138,4 +1160,107 @@ export const automationRuns = pgTable(
     errorDetail: text("error_detail"),
   },
   (t) => [index("automation_runs_automation_idx").on(t.automationId)],
+);
+
+// ── Credential broker (plan 0005 Phase 3) ───────────────────────────────────
+
+/**
+ * A named account's secret, scoped and encrypted at rest — `broker/
+ * repository.ts`'s own module, the only code that reads or writes this
+ * table. Decided 2026-08-14: a self-hosted encrypted table (`pgcrypto`),
+ * not AWS Secrets Manager or a dedicated secrets-broker product — see plan
+ * 0005 Phase 3's "Design decisions" section for the full reasoning and the
+ * accepted tradeoff (the app process itself holds the decryption key,
+ * passed in as application config, never stored in this table or anywhere
+ * in the database).
+ *
+ * `encryptedSecret` is `text`, not a bytea column — drizzle-orm/pg-core has
+ * no built-in binary column type, so the value is `pgp_sym_encrypt`'s bytea
+ * output, base64-encoded at the SQL level (`encode(...,'base64')` /
+ * `decode(...,'base64')` bridge it back), never decoded or re-encoded in
+ * application code.
+ *
+ * More than one credential can exist per scope at once — plan 0001 R-A3,
+ * "named accounts, never bare scope" (the chapter's shared Twitter and a
+ * member's own personal Gmail are two different `accountName`s, possibly in
+ * the same scope). Rotation inserts a fresh row and revokes the old one
+ * rather than updating in place — the same tombstone posture `scope_grants`/
+ * `pipedream_connections` already use, so a credential's own history
+ * survives being rotated.
+ */
+export const brokerCredentials = pgTable(
+  "broker_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Serialized `ResourceScope` (`scope/types.ts`'s `serializeScope`) —
+     * the same column shape `workspaces.scope` already uses. */
+    scope: text("scope").notNull(),
+    accountName: text("account_name").notNull(),
+    encryptedSecret: text("encrypted_secret").notNull(),
+    createdByJid: text("created_by_jid")
+      .notNull()
+      .references(() => contacts.jid),
+    createdAt: now(),
+    /** Non-null once revoked or rotated. Revocation stops future retrieval;
+     * it cannot recall a secret already injected into a past command
+     * (the same "cannot un-deliver a copy" posture `scope_grants.revokedAt`
+     * already documents for shares). */
+    revokedAt: ts("revoked_at"),
+    /**
+     * Plan 0005 Phase 4 — which hostnames this credential's sandboxed-shell
+     * masking may inject the real value into (Claude Code's own
+     * `sandbox.credentials.envVars[].injectHosts`, verified 2026-08-14
+     * against `code.claude.com/docs/en/sandboxing`). `null`/empty means this
+     * credential is never eligible for shell injection at all — a
+     * credential stored only for, say, a future non-shell consumer isn't
+     * silently made shell-reachable by existing. Deliberately a fixed list
+     * set at store time, not inferred from a command string per call: the
+     * mask config is built once, at session start, for every credential the
+     * asker might reach this turn (`Bash` is a native tool with no per-call
+     * hook of its own, unlike every MCP-backed primitive here — see
+     * `agent/exec-sandbox.ts`'s header note).
+     */
+    allowedHosts: jsonb("allowed_hosts").$type<readonly string[]>(),
+  },
+  (t) => [
+    index("broker_credentials_scope_account_idx").on(
+      t.scope,
+      t.accountName,
+      t.revokedAt,
+    ),
+  ],
+);
+
+/**
+ * A record of one model call's real dollar cost (plan 0005 Phase 3, usage
+ * tracking half) — one org-wide pool, decided 2026-08-14, so this table
+ * carries no per-person or per-domain breakdown column; every row's own
+ * `kind` and `model` are enough to audit *where* the spend went without
+ * needing a second axis this org chose not to track.
+ *
+ * `costUsd` is real, not estimated: the main-turn kind reads
+ * `ResultEvent.usage.costUsd` verbatim from `@rocky-proxy/core`'s own
+ * normalized field (Claude reports this directly; see that type's own doc
+ * comment) — this codebase never computes a Sonnet/Haiku dollar figure by
+ * hand from a pricing table for that path. The `classifier`/`embedding`
+ * kinds *do* compute it, from real, sourced per-token rates
+ * (`docs/research/platform-research.md`), since the cheap-model classifiers
+ * and OpenAI embeddings calls report only raw token counts, not a
+ * pre-computed cost.
+ */
+export const usageRecords = pgTable(
+  "usage_records",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    model: text("model").notNull(),
+    costUsd: real("cost_usd").notNull(),
+    recordedAt: ts("recorded_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("usage_records_org_recorded_idx").on(t.organizationId, t.recordedAt),
+  ],
 );

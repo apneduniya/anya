@@ -39,15 +39,21 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     sessionFactory,
     organizationId,
     pipedream: null, // no third-party app tools exercised in these scenarios
-    nodeEnv: "test",
     mintPipedreamToken: () => {
       throw new Error(
         "mintPipedreamToken should never be called: pipedream is null",
       );
     },
+    // Not under test here — mcpAccountSource's own construction and
+    // behavior are covered by `tools/pipedream/account-source.test.ts`.
+    mcpAccountSource: null,
     defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
+    // Not under test here — this file's own live test suite for the retry
+    // path is the fake-session-based scenario in `handle-message.live
+    // .test.ts`. `null` means no fallback ever gets attempted.
+    fallbackProvider: null,
     confirmationClassifier: {
       apiKey: "unused-in-these-scenarios",
       model: "claude-haiku-4-5-20251001",
@@ -58,6 +64,28 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     whatsapp: null,
     attachmentStore: null,
     embedder: null,
+    // Not under test here — this file's own live test suite for voice-note
+    // transcription is `handle-message.live.test.ts`. `null` means every
+    // scenario reports transcription as unavailable, but no fixture scenario
+    // sends a voice note, so this never gets read.
+    transcriber: null,
+    workspaceBaseDir: config.workspace.rootDir,
+    workspaceQuotaBytes: config.workspace.quotaBytes,
+    // Not under test here — this file's own live test suite is
+    // `tools/browser/server.live.test.ts`.
+    browserEnabled: false,
+    // Not under test here — `null` is the default, inherit-ambient behavior.
+    claudeConfigDir: null,
+    // Not under test here — this file's own live test suite is
+    // `agent/exec-sandbox.live.test.ts`. No fixture scenario grants
+    // `use_shell`, so this never gets read.
+    brokerEncryptionKey: "",
+    // Not under test here — this file's own live test suite is
+    // `usage/cap.live.test.ts`. `monthlyCapUsd` unset means uncapped, so no
+    // fixture scenario is ever blocked or warned by this.
+    chapterTimezone: config.chapterTimezone,
+    usageMonthlyCapUsd: undefined,
+    usageWarnThresholdFraction: 0.8,
   };
 }
 
@@ -70,6 +98,7 @@ function turnInput(
     chatId: senderJid,
     text: "hello anya",
     image: null,
+    voiceNote: null,
     capabilities: new Set(),
     group: null,
     providerMessageId: null,

@@ -9,16 +9,20 @@ import { handleIncomingMessage } from "./agent/handle-message.js";
 import { runSchedulerTick } from "./scheduler/tick.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
+import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
 import {
   createRockyProxy,
   resolveDefaultProvider,
+  resolveFallbackProvider,
 } from "./agent/rocky/index.js";
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
+import { createChatMessageQueue } from "./agent/message-queue.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
 import { createOpenAiEmbedder } from "./embeddings/index.js";
+import { createOpenAiTranscriber } from "./voice/index.js";
 import type { ChapterGroup } from "./identity/groups.js";
 import {
   getChapterGroups,
@@ -85,6 +89,10 @@ async function main(): Promise<void> {
     config.model.anthropicApiKey,
     log,
   );
+  const fallbackProvider = resolveFallbackProvider(
+    provider,
+    config.model.anthropicApiKey,
+  );
 
   // Non-fatal, unlike the provider check above: a deployment with no usable
   // API key still replies, it just cannot learn or accept a confirmation. Said
@@ -105,7 +113,7 @@ async function main(): Promise<void> {
   // exited. `scripts/seed-organization.ts` and `scripts/sync-directory.ts`
   // already use this shape; this file did not.
   try {
-    await start({ config, log, handle, sessionFactory, provider });
+    await start({ config, log, handle, sessionFactory, provider, fallbackProvider });
   } catch (error: unknown) {
     await handle.close();
     throw error;
@@ -118,6 +126,7 @@ interface StartDeps {
   readonly handle: DbHandle;
   readonly sessionFactory: SessionFactory;
   readonly provider: ProviderId;
+  readonly fallbackProvider: ProviderId | null;
 }
 
 async function start({
@@ -126,6 +135,7 @@ async function start({
   handle,
   sessionFactory,
   provider,
+  fallbackProvider,
 }: StartDeps): Promise<void> {
   const { db, acquireLeadership, close } = handle;
 
@@ -268,6 +278,39 @@ async function start({
       ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
       : null;
 
+  // Plan 0005 Phase 8 (voice-note transcription) — same absent-means-
+  // degraded posture as `embedder` above, and the same OpenAI credential:
+  // `null` here means `turn.ts`'s `resolveVoiceNote` reports every voice
+  // note as unable to transcribe rather than failing the whole turn.
+  const transcriber =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiTranscriber({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
+
+  // Plan 0005 Phase 6, PR1: the one place the Pipedream adapter is
+  // constructed (AGENTS.md rule 11) — everything downstream of
+  // `messageHandlerDeps` reaches it only through the vendor-agnostic
+  // `McpAccountSource` port, never a `PipedreamConfig` or a bearer token
+  // directly (except `tools/connections/server.ts`'s own connect flow,
+  // which stays deliberately Pipedream-aware — see `tools/accounts/
+  // types.ts`'s header note).
+  const pipedreamConfig = config.pipedream.clientId
+    ? {
+        clientId: config.pipedream.clientId,
+        clientSecret: config.pipedream.clientSecret,
+        projectId: config.pipedream.projectId,
+        environment: config.pipedream.environment,
+      }
+    : null;
+  const mcpAccountSource = pipedreamConfig
+    ? createPipedreamAccountSource(
+        pipedreamConfig,
+        mintAccessToken,
+        config.nodeEnv,
+        log,
+      )
+    : null;
+
   const messageHandlerDeps = {
     db,
     clock: systemClock,
@@ -278,26 +321,22 @@ async function start({
     organization,
     configuredGroups,
     configuredOrganiserDmJid,
-    pipedream: config.pipedream.clientId
-      ? {
-          clientId: config.pipedream.clientId,
-          clientSecret: config.pipedream.clientSecret,
-          projectId: config.pipedream.projectId,
-          environment: config.pipedream.environment,
-        }
-      : null,
-    nodeEnv: config.nodeEnv,
+    pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
+    mcpAccountSource,
     defaultCountry: config.phoneDefaultCountry,
     embedder,
+    transcriber,
     mainModel: config.model.main,
     provider,
+    fallbackProvider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
     },
     groupTriggerRules,
     volumeTracker,
+    messageQueue: createChatMessageQueue(),
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.
@@ -305,6 +344,14 @@ async function start({
     maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
     attachmentStore,
+    workspaceBaseDir: config.workspace.rootDir,
+    workspaceQuotaBytes: config.workspace.quotaBytes,
+    browserEnabled: config.browser.enabled,
+    claudeConfigDir: config.model.claudeConfigDir ?? null,
+    brokerEncryptionKey: config.broker.encryptionKey,
+    chapterTimezone: config.chapterTimezone,
+    usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+    usageWarnThresholdFraction: config.usage.warnThresholdFraction,
   };
 
   transport.onMessage((message) => {
@@ -356,6 +403,10 @@ async function start({
         provider,
         whatsapp: transport,
         organizationId: orgId,
+        claudeConfigDir: config.model.claudeConfigDir ?? null,
+        chapterTimezone: config.chapterTimezone,
+        usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+        usageWarnThresholdFraction: config.usage.warnThresholdFraction,
       }).catch((err: unknown) => {
         log.error({ err }, "scheduler tick failed");
       });

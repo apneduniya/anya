@@ -48,3 +48,20 @@ Refuses to run unless the rocky repo is on `main` with a clean working tree — 
 known, reviewable commit, never an arbitrary local state. Re-run `pnpm install` afterward, then
 `pnpm typecheck && pnpm test` before committing the result. Update the commit hash/date above (the
 script rewrites this file, so this instruction is really "review the diff," not "edit it by hand").
+
+**Re-vendoring overwrites everything, including any hand-patch below — re-apply patches
+afterward.** The script does a clean pull from upstream; it has no concept of a local deviation to
+preserve. Check this list against the diff before committing a re-vendor.
+
+## Patches applied on top of upstream (re-apply after every re-vendor)
+
+- **`claude-cli/src/options.ts` — `providerOptions.settings` → `--settings` (2026-08-14, plan 0005
+  Phase 4).** `buildClaudeArgs` translates `SessionOptions.providerOptions.settings` (a string —
+  passed through verbatim, for a settings file path — or an object, `JSON.stringify`'d) into the
+  real, verified `--settings <file-or-json>` CLI flag. The direct-API `claude` provider
+  (`claude/src/options.ts`) already spreads `providerOptions` straight onto its SDK options object;
+  `claude-cli` has no equivalent options object, only an argv, so this is an explicit per-key
+  mapping rather than a blind spread. This is the flag Claude Code's own real settings-file-
+  configured sandbox (bubblewrap/Seatbelt/Docker/gVisor tiers, `sandbox.credentials: mask`) is
+  configured through — added because `tools/exec/`'s shell primitive needs it; upstream `rocky`
+  had no reason to wire it since it has no equivalent primitive.

@@ -13,6 +13,7 @@ function fixture(overrides: Partial<InboundMessage> = {}): InboundMessage {
     kind: "text",
     text: "just chatting, nothing to do with Anya",
     image: null,
+    voiceNote: null,
     attachment: null,
     isMentioned: false,
     isCommand: false,

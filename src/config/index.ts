@@ -205,6 +205,66 @@ const schema = z.object({
     retentionDays: positiveInt(365),
   }),
 
+  /**
+   * Per-scope filesystem workspaces (plan 0005 Phase A) — the foundation
+   * both the browser and shell/exec primitives build on. One well-known root
+   * directory on purpose, not scattered per-scope config: a single top-level
+   * path is what makes host backup ("tar/rsync this one directory") a
+   * one-line operation instead of a discovery problem after a VM is already
+   * gone (ADR 0004's disposability requires this to be provable, not just
+   * asserted).
+   */
+  workspace: z.object({
+    rootDir: defaulted(".anya-workspaces"),
+    /** Per scope, not global — one scope's runaway usage must not starve
+     * every other scope's workspace on the same disk. */
+    quotaBytes: positiveInt(500 * 1024 * 1024),
+  }),
+
+  /**
+   * The browser automation primitive (plan 0005 Phase 5) — an ambient,
+   * persistent-per-scope Chromium profile via Playwright, its data living
+   * inside that scope's own filesystem workspace. Off by default,
+   * deliberately: unlike Pipedream/R2/embeddings, "not configured" here
+   * doesn't just mean absent credentials, it means a real browser binary
+   * (`npx playwright install chromium`) has to actually be present on the
+   * host — a deployment that hasn't run that step must get "the tool
+   * doesn't exist this turn," never a confusing launch failure mid-turn.
+   */
+  browser: z.object({
+    enabled: bool.default(false),
+  }),
+
+  /**
+   * The credential broker (plan 0005 Phase 3) — a self-hosted, `pgcrypto`-
+   * encrypted table (`broker_credentials`), decided 2026-08-14 over AWS
+   * Secrets Manager or a dedicated secrets-broker product. Absent-means-
+   * disabled, same posture as every other secret in this file: an empty
+   * key means `broker/repository.ts` refuses to store or retrieve anything
+   * (a loud `ConfigError` at the point of use, not a silent no-op), rather
+   * than this failing boot on a deployment that has no shell/exec primitive
+   * yet to need it.
+   */
+  broker: z.object({
+    encryptionKey: z.string().default(""),
+  }),
+
+  /**
+   * Real-dollar usage tracking (plan 0005 Phase 3, decided 2026-08-14: real
+   * cost — not raw tokens — one org-wide pool, not per-person/per-domain,
+   * warn-then-block behavior at the cap). Absent-means-disabled, same
+   * posture as every other optional feature here: a blank `monthlyCapUsd`
+   * means uncapped, not zero-budget — this is a real opt-in gate an
+   * operator turns on deliberately, not a default that silently starts
+   * blocking turns the moment this codebase upgrades.
+   */
+  usage: z.object({
+    monthlyCapUsd: blankAsUnset(z.coerce.number().positive().optional()),
+    /** Fraction of the cap (0-1) at which a warning is appended to the
+     * reply, before the cap itself blocks anything. */
+    warnThresholdFraction: positiveInt(80).transform((n) => n / 100),
+  }),
+
   model: z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
@@ -214,6 +274,41 @@ const schema = z.object({
      * pre-embedding behaviour, so this is a relevance setting rather than a
      * required credential. */
     openaiApiKey: z.string().default(""),
+    /**
+     * An optional, dedicated `CLAUDE_CONFIG_DIR` for every `claude-cli`
+     * session Anya spawns, overriding whatever `CLAUDE_CONFIG_DIR` the
+     * launching process happens to have.
+     *
+     * `vendor/rocky-proxy/core/src/profile.ts`'s `withClaudeProfile` resolves
+     * `CLAUDE_CONFIG_DIR` from the *parent Node process's own environment*
+     * when a session's own `SessionOptions.env` doesn't set it — confirmed
+     * live 2026-08-14: running `pnpm mock:whatsapp` from inside an
+     * interactive coding session let the spawned "Anya" subprocess see that
+     * session's own personal config (extra MCP connectors, extra skills),
+     * producing confusing, wrong self-reports about her own available
+     * tools. `SessionOptions.env` is already public API — `env: {
+     * CLAUDE_CONFIG_DIR: config.model.claudeConfigDir }` in `turn.ts`'s and
+     * `automation-turn.ts`'s `createSession` calls is enough to win that
+     * precedence outright, no vendor change needed.
+     *
+     * **Deliberately absent-means-unset, not defaulted to an auto-created
+     * path**, unlike `workspace.rootDir`. Boot-time provider resolution
+     * (`agent/rocky/index.ts`'s `isClaudeCliUsable`) checks `claude auth
+     * status` against the *ambient* config dir, not this one — when
+     * `ANTHROPIC_API_KEY` is set, that's harmless, since
+     * `ClaudeCliAuthController.status()` short-circuits to authenticated
+     * from the key alone and never touches the config dir at all (`vendor/
+     * rocky-proxy/claude-cli/src/auth.ts:54`), and the same key gets
+     * injected into every spawned session's env regardless of
+     * `CLAUDE_CONFIG_DIR`. But a deployment authenticated purely via
+     * `claude auth login` (no API key) would need this to point at an
+     * already-logged-in directory — auto-creating an empty one here would
+     * silently break the CLI provider for exactly that deployment shape.
+     * If set, point it at a directory that has already been through
+     * `CLAUDE_CONFIG_DIR=<dir> claude auth login` (or rely on
+     * `ANTHROPIC_API_KEY` instead, which needs no such setup).
+     */
+    claudeConfigDir: blankAsUnset(z.string().optional()),
   }),
 
   /**
@@ -279,11 +374,26 @@ function read(env: NodeJS.ProcessEnv) {
       r2Endpoint: env.R2_ENDPOINT,
       retentionDays: env.ANYA_ATTACHMENT_RETENTION_DAYS,
     },
+    workspace: {
+      rootDir: env.ANYA_WORKSPACE_ROOT_DIR,
+      quotaBytes: env.ANYA_WORKSPACE_QUOTA_BYTES,
+    },
+    browser: {
+      enabled: env.ANYA_BROWSER_ENABLED,
+    },
+    broker: {
+      encryptionKey: env.BROKER_ENCRYPTION_KEY,
+    },
+    usage: {
+      monthlyCapUsd: env.ANYA_USAGE_MONTHLY_CAP_USD,
+      warnThresholdFraction: env.ANYA_USAGE_WARN_THRESHOLD_PERCENT,
+    },
     model: {
       anthropicApiKey: env.ANTHROPIC_API_KEY,
       main: env.ANYA_MODEL_MAIN,
       cheap: env.ANYA_MODEL_CHEAP,
       openaiApiKey: env.OPENAI_API_KEY,
+      claudeConfigDir: env.ANYA_CLAUDE_CONFIG_DIR,
     },
     phoneDefaultCountry: env.PHONE_DEFAULT_COUNTRY,
   };

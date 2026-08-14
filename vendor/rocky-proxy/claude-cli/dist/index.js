@@ -64,6 +64,12 @@ function buildClaudeArgs(opts) {
     );
     args.push("--agents", JSON.stringify(agents));
   }
+  const settings = opts.providerOptions?.settings;
+  if (typeof settings === "string") {
+    args.push("--settings", settings);
+  } else if (settings && typeof settings === "object") {
+    args.push("--settings", JSON.stringify(settings));
+  }
   return args;
 }
 

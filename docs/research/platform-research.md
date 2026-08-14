@@ -1348,6 +1348,57 @@ by app and external user) lets a caller ask "has this person actually finished c
 yet?" on demand — `CreateTokenOpts` also has an optional `webhookUri` for push notification instead,
 unexplored since polling on next use is simpler and sufficient for a first version.
 
+## 29. Real, current model pricing for usage/cost tracking (verified 2026-08-14)
+
+Plan 0005 Phase 3's usage tracking (real dollar cost, one org-wide pool, warn-then-block) needs real
+per-token rates for the two call sites that report only raw token counts rather than a pre-computed
+cost (the cheap-model classifiers, OpenAI embeddings). Verified directly against each vendor's own
+current pricing page, not recalled from training data — see `src/usage/pricing.ts` for where these
+are actually used.
+
+**A real discrepancy was caught doing this the careful way.** Cached/remembered pricing for Claude
+Sonnet 5 said $3/$15 per million input/output tokens, with a "$2/$10 introductory rate through
+2026-08-31." The live pricing page (`platform.claude.com/docs/en/about-claude/pricing`, checked
+2026-08-14) states the $2/$10 rate is now **permanent** — the scheduled September 2026 increase to
+$3/$15 will not happen. Using the remembered figure would have silently overbilled every Sonnet 5
+call by 50% the moment "introductory" was assumed to have expired — exactly the failure mode this
+guardrail exists to catch.
+
+| Model / service | Unit | Rate (USD) | Source | As-of |
+|---|---|---|---|---|
+| Claude Sonnet 5 (`claude-sonnet-5`) — input | per MTok | $2.00 | platform.claude.com/docs/en/about-claude/pricing | 2026-08-14 |
+| Claude Sonnet 5 — output | per MTok | $10.00 | same | 2026-08-14 |
+| Claude Sonnet 5 — cache write (5-min TTL) | per MTok | $2.50 | same | 2026-08-14 |
+| Claude Sonnet 5 — cache write (1-hour TTL) | per MTok | $4.00 | same | 2026-08-14 |
+| Claude Sonnet 5 — cache read | per MTok | $0.20 | same | 2026-08-14 |
+| Claude Haiku 4.5 (`claude-haiku-4-5-20251001`) — input | per MTok | $1.00 | same | 2026-08-14 |
+| Claude Haiku 4.5 — output | per MTok | $5.00 | same | 2026-08-14 |
+| Claude Haiku 4.5 — cache write (5-min TTL) | per MTok | $1.25 | same | 2026-08-14 |
+| Claude Haiku 4.5 — cache write (1-hour TTL) | per MTok | $2.00 | same | 2026-08-14 |
+| Claude Haiku 4.5 — cache read | per MTok | $0.10 | same | 2026-08-14 |
+| OpenAI `text-embedding-3-small` | per MTok | $0.02 | developers.openai.com/api/docs/pricing | 2026-08-14 |
+
+**Cache-write rates are recorded here but not yet used in `pricing.ts`** — none of this codebase's
+cheap-model call sites currently report a cache-write token count separately from input tokens
+(only input/output/cache-read), so there is nothing to bill at that rate yet. Worth revisiting if a
+call site starts reporting it rather than leaving the rate unused indefinitely without a reason.
+
+**The main turn's own cost never uses this table at all.** `ResultEvent.usage.costUsd`
+(`vendor/rocky-proxy/core/src/usage.ts`) is a real, Claude-reported dollar figure this codebase reads
+verbatim — confirmed directly in a real protocol trace (`total_cost_usd` on the CLI's own `result`
+event), not computed by hand from a pricing table the way the classifier/embedding calls are.
+
+**Pipedream Connect pricing — deliberately left unverified, not guessed.** Pipedream's own marketing
+pricing page (`pipedream.com/pricing`) is client-side rendered and returned no extractable numbers
+across several fetch attempts. What *was* confirmed from Pipedream's own docs (not the marketing
+page) is the billing **model**: Connect usage is metered by compute/tool-call credits (1 credit = 30
+seconds at 256MB, scaling with memory) plus a count of distinct external users who've connected
+through the app; Connect is free in development, paid in production. A specific dollar figure ("$99/mo
+base, 100 included users, $2/additional user") appears only on third-party summary sites, never on
+Pipedream's own page directly — not used here, and not included in this codebase's usage ledger.
+Confirm directly against a real Pipedream invoice or account rep before ever trusting a number for
+this specific line.
+
 ## Sources for platform-policy claims
 
 - Meta Groups API (8 participants, OBA, invite-only, 10k groups/number, 1 Cloud API business

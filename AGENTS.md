@@ -20,9 +20,18 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
 > images + `transport/mock/` (ADR 0012), an extensible trigger-rule pipeline
 > (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
-> ADR 0013), and `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
+> ADR 0013), `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
 > (plan 0004 — standing, chat-created automations: a schedule/event trigger, a narrow-tool-surface
-> agent firing, deterministic post-firing sharing) exist; everything above them does not yet. Paths marked *planned*
+> agent firing, deterministic post-firing sharing), and — **added 2026-08-14, plan 0005 Phases 2
+> and 5** — `src/workspace/` + `tools/workspace/` (a persistent, scope-isolated filesystem
+> workspace, with backup/restore via `scripts/{backup-workspaces,restore-workspace}.ts`) and
+> `src/tools/browser/` (a real, persistent, ambient Chromium profile per scope, via Playwright —
+> off by default, `ANYA_BROWSER_ENABLED=true` plus `npx playwright install chromium` on the host)
+> and — **added 2026-08-14, plan 0005 Phase 6** — `src/tools/accounts/` (the `McpAccountSource`
+> port, with `tools/pipedream/account-source.ts` as its one real adapter, replacing
+> `agent/capabilities.ts`'s previously Pipedream-specific `resolvePipedreamSessionTools`) and
+> `.claude/skills/` (Claude Code's own Agent Skills discovery, no in-repo loader needed) exist;
+> everything above them does not yet. Paths marked *planned*
 > below describe the agreed target, not the current tree — **verify a path exists before
 > referencing it.**
 
@@ -48,11 +57,44 @@ Repo root:
   `tool-classification.ts`'s hand-reviewed overrides against Pipedream's live `tools/list`;
   `pnpm backfill:embeddings` — ADR 0014, backfills `memories.embedding` for rows written before
   embeddings existed; `pnpm evict:attachments` — chat archive retention job;
-  `pnpm seed:retrieval-corpus` — seeds fixed memory rows for exercising recall by hand) —
-  outside `src/`'s module boundaries since none run as part of the live process.
+  `pnpm seed:retrieval-corpus` — seeds fixed memory rows for exercising recall by hand;
+  `pnpm backup:workspaces`/`restore:workspace` — plan 0005 Phase 2's per-scope workspace
+  backup/restore against R2, since a workspace's files live only on the disposable host VM) —
+  outside `src/`'s module boundaries since none run as part of the live process. **Added
+  2026-08-14, plan 0005 Phase 7:** `provision-vm.sh` (idempotent, provider-agnostic VM
+  provisioning — plain bash against a plain Debian-family box, not AWS-specific IaC, so it applies
+  to ADR 0004's AWS target, ADR 0003's Hetzner fallback, or a later chapter-owned box unchanged);
+  `health-check.ts` (`pnpm health-check` — real memory/load/disk via `node:os`/`node:fs`, no new
+  dependency, CD6); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
+  `broker_credentials` row under a new key inside one transaction with a per-row round-trip check,
+  CD5's hardest rotation, live-verified against real Postgres).
+- `deploy/` - **Added 2026-08-14, plan 0005 Phase 7.** systemd unit templates
+  (`__INSTALL_DIR__`/`__DEPLOY_USER__` placeholders filled in by `scripts/provision-vm.sh`, never
+  hand-edited post-install): `anya.service` (the main process — `ProtectSystem=strict`,
+  `NoNewPrivileges=true`, a real `MemoryMax`, runs as a dedicated unprivileged service user rather
+  than root) and `anya-health-check.{service,timer}` (a 5-minute periodic run of
+  `scripts/health-check.ts`).
 - `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
   (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
   independently-buildable copy rather than depending on the sibling `rocky` repo existing.
+- `.claude/skills/` (plan 0005 Phase 6) - `SKILL.md` files (Claude Code's own Agent Skills
+  format — `name`/`description` frontmatter, progressive disclosure), auto-discovered by the
+  `claude` CLI from this directory with **no code in this repo doing any loading** — confirmed
+  by direct testing against the installed CLI, both with and without `--setting-sources`
+  explicitly passed. `agent/turn.ts` needs no changes for a skill to become available; it only
+  needs the file to exist under this path when the `claude-cli` provider spawns with this repo
+  as `cwd`. One real skill exists today, `research-and-save/SKILL.md` — a workflow tying
+  `tools/browser/` and `tools/workspace/` together (navigate-then-read redundancy, summarize
+  rather than dump, recognisable filenames, the existing group-scope confirmation rule still
+  applies, don't paste research about a real person into the group verbatim). `vendor/rocky-
+  proxy/core/src/options.ts` already declares `SessionOptions.skills?: string[] | 'all'` but
+  `claude-cli/src/options.ts`'s `buildClaudeArgs` never wires it into a CLI flag — harmless here
+  since default discovery doesn't need it, but worth knowing if per-turn skill *scoping* is ever
+  wanted (restricting which skills are visible to a given capability set, the way MCP servers
+  already are). Claude Code's own `"Skill"` built-in tool — the mechanism a session actually
+  calls to invoke one — is deliberately absent from `agent/capabilities.ts`'s
+  `DENIED_BUILTIN_TOOLS`, unlike every other built-in tool blocked there; see that constant's own
+  doc comment for why leaving it callable is safe.
 
 Application layout — **built** vs *planned*:
 
@@ -109,12 +151,42 @@ Application layout — **built** vs *planned*:
   `GrantSubject` (who a share names — person/role/group), and the serialized column form;
   `visible.ts`'s `visibleTo`/`isEntitled`/`roomAllows` is the one predicate every scoped read now
   calls; `grants.ts`'s `insertGrant` is the one function every share now writes through
-  (`scope_grants`, polymorphic over `resourceKind: "memory" | "message"`), enforcing the
-  widen-to-a-group-you're-not-in attenuation rule reused by `tools/connections/` and
+  (`scope_grants`, polymorphic over `resourceKind: "memory" | "message" | "workspace"`), enforcing
+  the widen-to-a-group-you're-not-in attenuation rule reused by `tools/connections/` and
   `tools/automations/` alike; `share.ts`'s `shareMemory` is memory's own entry point into it;
   `audience.ts` describes a resource's current audience back to a person in plain language. A
   barrel (`index.ts`) is the only import surface — nothing outside this module reaches into
   `types.ts`/`derive.ts`/`visible.ts` directly.
+- **`src/workspace/`** (plan 0005 Phase 2) - a persistent filesystem workspace, one per
+  `ResourceScope` (not per person or per turn — `workspaces` table, `getOrCreateWorkspaceId`),
+  sharable via `scope_grants` exactly like a memory. `paths.ts`/`store.ts` do real path-traversal
+  and quota enforcement (real symlink resolution via `fs.realpath`, not just string checks —
+  verified against a real bug class); `access.ts`'s `canAccessWorkspace` reuses
+  `scope/visible.ts`'s `visibleTo` plus a `grantedIntoGroup`-equivalent room-widening check the
+  generic predicate alone doesn't provide; `scope.ts`'s `ambientWorkspaceScope` maps a turn to its
+  own default workspace (a DM's private one, or the current group's shared one); `backup.ts` +
+  `scripts/{backup-workspaces,restore-workspace}.ts` snapshot a scope's files to the same R2 bucket
+  `attachments/` uses, since the workspace directory lives only on the disposable host VM (ADR
+  0004) with nothing else durable behind it. `tools/workspace/server.ts` is the MCP tool-server
+  layer (`list_files`/`read_file` read, `write_file`/`delete_file` write-confirmation-gated),
+  defaulting to a turn's ambient workspace with an optional scope selector
+  (private/group-by-label/organisers) to reach a shared one, and refusing to expose
+  `tools/browser/`'s reserved `.browser-profile` subdirectory through any of its four tools.
+- **`src/tools/browser/`** (plan 0005 Phase 5) - `navigate`/`read_page` (read) and
+  `click`/`type_text`/`clear_browser_session` (write, confirmation-gated), on a real, persistent,
+  ambient Chromium profile per scope via Playwright's `chromium.launchPersistentContext` — never
+  broker-injected credentials; a human logs in themselves, the same way they would in their own
+  browser, and the login state simply carries over between turns. The profile lives at a reserved
+  path (`profile.ts`'s `browserProfileDir`) *inside* that scope's own `src/workspace/` directory,
+  reusing its scope isolation, quota, and `canAccessWorkspace` entitlement check rather than a
+  second access-control system. One real difference from every other tool-classifier in this
+  codebase: `tool-classification.ts`'s `classifyBrowserTool` takes the target scope, not just the
+  tool name — a group-scope profile confirms *every* action, including a bare read, since it's a
+  shared, credential-bearing session; a private-scope profile confirms only the state-changing
+  ones. No cross-scope selector for v1 — a group profile is always human-created, never by Anya,
+  so there's no natural "reach a group's profile from a DM" case yet to support. Off by default
+  (`ANYA_BROWSER_ENABLED`) since it requires a real Chromium binary on the host
+  (`npx playwright install chromium`), not just a missing credential.
 - **`src/embeddings/`** (ADR 0014) - the `Embedder` port, one method (`embed`), 512 dimensions
   (`EMBEDDING_DIMENSIONS`, chosen over the model's 1,536 default to bound Neon's free-tier storage
   cost — changing it invalidates every stored vector). `openai/` is the only real adapter
@@ -122,6 +194,27 @@ Application layout — **built** vs *planned*:
   never a zero vector — a zero vector would rank every row as equally similar, which is worse than
   no signal at all; recall degrades to full-text plus trigram when this returns `null` or
   `OPENAI_API_KEY` is unset, never a required credential.
+- **`src/voice/`** (plan 0005 Phase 8, shipped 2026-08-14) - the `Transcriber` port, one method
+  (`transcribe`), same three-piece shape as `embeddings/` (`openai/` real adapter, `fake/` test
+  double). `openai/index.ts` calls `whisper-1` — chosen over OpenAI's own stated "recommended"
+  `gpt-4o-transcribe` specifically because only `whisper-1`'s response reports a real
+  `usage.seconds` duration (the newer models report token counts only), which this codebase needs
+  for both the length-cap disclosure and per-minute cost accounting; relative transcription
+  *accuracy* between the models was not independently verified. Two real bugs were caught by
+  running this file's own code against the live API rather than trusting docs or a single curl
+  check: WhatsApp's real `audio/ogg; codecs=opus` voice-note format is accepted by all three
+  transcription models despite OpenAI's docs omitting ogg/opus from their listed formats, but the
+  API rejects the codec parameter specifically (`400 Unrecognized file format`) — fixed by
+  `stripMimeTypeParameters`, which sends the base MIME type to OpenAI while every other use of
+  `mimeType` in this codebase keeps the full, accurate value. `turn.ts`'s `resolveVoiceNote`
+  transcribes lazily — only once the trigger gate has already decided to run a turn, the same
+  timing `InboundImage.download()` already established — then treats the transcript exactly like
+  typed text for every downstream purpose (the pending-confirmation classifier, the prompt itself,
+  recall's embedding, memory extraction), per `docs/plans/0001-unified-scope-model.md` §4.2's
+  already-settled 2026-08-13 reversal of the credential-extraction guard: a transcript gets no
+  special treatment beyond what typed text already gets. `transport/repository.ts`'s
+  `updateMessageBody` overwrites the archived row's placeholder body with the real transcript after
+  the fact, so a later chat-archive read sees real words, not `"[sent an audio message]"` forever.
 - **`src/attachments/`** - the `AttachmentStore` port: `put`/`get`/`delete` only, deliberately not a
   generic bucket client. `r2.ts` (Cloudflare R2, S3-compatible) is the only file allowed to import
   `@aws-sdk/client-s3` (`.oxlintrc.json`-enforced); `get` returns `null` for an evicted or
@@ -137,9 +230,26 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum); `capabilities.ts` maps the resolved `CapabilityKey` set onto
+  ADR 0010 addendum); `rocky/index.ts`'s `resolveFallbackProvider` (plan 0005 Phase 8, shipped
+  2026-08-14) extends that same boot-time resolution one step further — `"claude"` only when the
+  boot-resolved primary is `"claude-cli"` and an API key exists, `null` otherwise. `turn.ts` retries
+  under it exactly once, and only when a turn's first attempt is both fatal-errored *and* produced
+  zero reply text (a partial reply is left alone rather than risking a confusing two-answer retry);
+  `automation-turn.ts`'s unattended firings deliberately get no fallback provider at all, the same
+  operator boundary that already keeps automations off the interactive tool surface; `capabilities.ts` maps the resolved `CapabilityKey` set onto
   `{ mcpServers, allowedTools }` in two layers (server omission, then `allowedTools` restriction —
-  ADR 0011 §3); `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
+  ADR 0011 §3), and its `resolveDisallowedBuiltinTools` (plan 0005 Phase 4) is the one place a native
+  CLI tool is ever selectively re-enabled — `"Bash"`, only for a turn holding the new `use_shell`
+  capability, never globally; `exec-sandbox.ts` builds that turn's real, settings-file-delivered
+  Claude Code sandbox (`code.claude.com/docs/en/sandboxing`, verified 2026-08-14) plus the session env
+  it masks against — `broker_credentials.allowedHosts` (a small schema addition) names which
+  hostnames a stored credential's real value may be proxy-injected into for an HTTP(S) call the
+  sandbox's own TLS-terminating proxy sees; the plaintext otherwise lives only in Anya's own process
+  env, same trust boundary as every other secret here, never in the sandboxed process itself. Shipped
+  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14, but with one
+  open, unresolved finding recorded in plan 0005 Phase 4: end-to-end mock:whatsapp testing shows the
+  model declining to ever attempt `Bash` even though it is verifiably present and permitted — a
+  model-behavior question, not a wiring bug; `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through; `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the
@@ -164,9 +274,31 @@ Application layout — **built** vs *planned*:
   JSON-enveloped as data (not a bare user turn, which was steerable by anyone in the group);
   `message-volume.ts` is the
   reusable per-chat rolling-window message counter the paid rule's volume cap reads;
+  `message-queue.ts` (plan 0005 Phase 8) is `createChatMessageQueue`, closing a real,
+  already-live gap — three messages arriving in the same chat used to start three fully concurrent
+  turns; `handle-message.ts` now chains each chat's own processing through it (different chats still
+  run fully concurrently, only same-chat messages are ordered), in-memory only, same disclosed
+  multi-instance limitation as `message-volume.ts`'s own cooldown state; `chunk-message.ts`
+  (plan 0005 Phase 8) is `chunkMessage`, splitting a reply only when it exceeds one real WhatsApp
+  bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
+  unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
+  no chunking of its own), preferring a paragraph, then sentence, then word boundary before ever
+  cutting mid-word;
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
+- **`src/tools/accounts/`** (plan 0005 Phase 6, closes a rule-11 gap plan 0003 §5 edge case 13
+  had already named and left open) - `types.ts`'s `McpAccountSource` port, one method
+  (`resolveSessionTools(db, organizationId, asker, turn): Promise<SessionToolConfig>`), read-side
+  only — deliberately does not cover `tools/connections/`'s own connect/list/revoke/set-scope
+  flow, which stays directly Pipedream-aware since it *is* Pipedream's own connect-flow UI and a
+  second vendor would need its own equivalent regardless. `agent/turn.ts` calls this one method
+  instead of importing `tools/pipedream/` directly, so a second MCP-account vendor would be a new
+  adapter plus one line at the composition root (`src/index.ts`), never a second import site.
+  `tools/pipedream/account-source.ts` is the one real adapter today
+  (`createPipedreamAccountSource`, wrapping the relocated `resolvePipedreamSessionTools` — same
+  classify → resolve-scope → visibility-check → qualify logic that used to live in
+  `agent/capabilities.ts`), degrading to an empty tool set on any failure.
 - **`src/tools/pipedream/`** (plan 0003, replaces the per-app `tools/notion/` server) - one hosted
   MCP endpoint for every third-party app, never a server per vendor: `index.ts` builds the
   `McpServerConfig` (streamable HTTP, `x-pd-app-slug`/`x-pd-external-user-id`/`x-pd-project-id`/
@@ -308,6 +440,34 @@ Application layout — **built** vs *planned*:
   the same tick later rather than a second poller.
 - *`src/rules/`* - One file per proactive rule (still unbuilt — not the same thing as an
   operator-created `automations` row; see `src/scheduler/`'s note).
+- **`src/broker/`** (plan 0005 Phase 3) - `repository.ts`'s `storeCredential`/`retrieveCredential`/
+  `listCredentials`/`revokeCredential`/`listShellEligibleCredentials`, the only code that ever sees a
+  decrypted secret. Backed by `broker_credentials` (`pgcrypto`'s `pgp_sym_encrypt`/`pgp_sym_decrypt`,
+  base64-bridged through a plain `text` column), keyed by `BROKER_ENCRYPTION_KEY` — absent-means-
+  disabled, refusing loudly rather than silently no-op-ing. Rotation is revoke-then-insert, never an
+  in-place overwrite, so a credential's history survives being rotated; `scripts/rotate-broker-key.ts`
+  is the separate, harder rotation for the *encryption key itself* (re-encrypts every active row under
+  a new key in one transaction). `allowedHosts` (added Phase 4) names which hostnames a credential's
+  real value may be proxy-injected into inside a sandboxed shell call — see `agent/exec-sandbox.ts`.
+  No chat-facing tool exists yet to store/list/revoke a credential by hand — deliberately, since what
+  that should look like depends on how a real consumer (Phase 4's shell primitive) wants to name one,
+  and that dependency is now resolved.
+- **`src/usage/`** (plan 0005 Phase 3, decided 2026-08-14: real dollar cost, one org-wide pool,
+  warn-then-block) - `repository.ts`'s `recordUsage`/`getMonthToDateCostUsd` against `usage_records`
+  (`organizationId`, `kind`, `model`, `costUsd`, `recordedAt` — no per-person/per-domain column, by
+  design); `cap.ts`'s `checkUsageCap` is a check-*before*-start, not a check-and-reserve (cost is only
+  known once a call completes, so nothing can be atomically reserved in advance — a turn already in
+  flight when the cap crosses is allowed to finish, never left half-done), and `usageWarningLine`
+  builds the deterministic warn/block text appended to a reply, same as `memoryNote` in `turn.ts` —
+  never model-authored. `pricing.ts` holds real, sourced per-token rates
+  (`docs/research/platform-research.md` §29) for the two call sites that report only raw tokens
+  (cheap-model classifiers, OpenAI embeddings) rather than a pre-computed cost; the main turn's own
+  cost is read verbatim from `ResultEvent.usage.costUsd` (`@rocky-proxy/core`'s own normalized field —
+  Claude reports this directly) and never computed by hand. Wired into both `agent/turn.ts` and
+  `agent/automation-turn.ts` (the same org-wide pool, checked before either starts a session, fails
+  open on its own DB error rather than silencing Anya over a metering blip) — **not yet wired into the
+  cheap-model classifiers or embeddings calls themselves**, a disclosed, scoped gap rather than a
+  defect in the mechanism (see plan 0005 Phase 3's own exit-criteria section).
 
 **Dependency direction is one-way downward.** `rules/` may use `db/`; `lib/` depends on nothing
 internal. `src/index.ts` is the composition root and the only place a vendor is selected.
@@ -498,6 +658,9 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/conventions/typescript.md` - code standards and the PR checklist
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
 - `agents/workflows/whatsapp-pairing.md` - pairing, re-pairing, `auth-exhausted` recovery, restart policy
+- `agents/workflows/vm-deployment.md` - first-boot provisioning (plan 0005 Phase 7)
+- `agents/workflows/vm-migration.md` - same-day redeploy to a replacement VM (ADR 0004 constraint 3)
+- `agents/workflows/secret-rotation.md` - rotating every credential Anya holds, ordered so nothing goes dark mid-rotation
 - ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer
   exists (plan 0003 removed `directory/` and the script). Membership/role onboarding is now
   chat-driven — see `tools/roles/server.ts`'s `add_or_update_member`/`grant_role`.

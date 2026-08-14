@@ -37,9 +37,14 @@ import {
   classifyAutomationOutputTool,
   classifyAutomationsTool,
 } from "../tools/automations/tool-classification.js";
+import { WORKSPACE_MCP_SERVER_NAME } from "../tools/workspace/server.js";
+import { classifyWorkspaceTool } from "../tools/workspace/tool-classification.js";
+import { BROWSER_MCP_SERVER_NAME } from "../tools/browser/server.js";
+import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
+import type { ResourceScope } from "../scope/types.js";
 import { pipedreamConnections } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import { loadCachedTool } from "../tools/pipedream/repository.js";
@@ -74,6 +79,16 @@ export interface PermissionHandlerDeps {
    * `pending_confirmations` or a real vendor call — the same posture this
    * flag already applies to every other write path (WhatsApp sends). */
   readonly dryRun: boolean;
+  /**
+   * This turn's ambient browser-profile scope (`workspace/scope.ts`'s
+   * `ambientWorkspaceScope`), or `null` when the browser server never
+   * mounted this turn. `classifyBrowserTool` is the one classifier in this
+   * codebase that isn't a pure function of tool name alone — a group-scope
+   * profile confirms *every* action, private confirms only state-changing
+   * ones — so it needs this in hand, the same way every other closed-over
+   * per-turn identity here does.
+   */
+  readonly browserAmbientScope?: ResourceScope | null;
 }
 
 /**
@@ -196,9 +211,19 @@ async function decide(
     // safe default for an *unreviewed* name), silently gating a harmless
     // read like `whatdoyouknow` or `search_chat_history` behind a
     // confirmation prompt it never needed.
+    //
+    // `Bash` is checked first and separately: it's Claude Code's own native
+    // tool, not one of this codebase's qualified `mcp__server__tool` names,
+    // so `mcpServerNameOf("Bash")` would otherwise fall through every
+    // known-server branch below all the way to the Pipedream default.
+    // Always `"write"`, unconditionally — see `identity/capabilities.ts`'s
+    // `use_shell` doc comment on why this codebase doesn't attempt to parse
+    // a command string into safe-read vs. destructive.
     const serverName = mcpServerNameOf(request.toolName);
     const classification =
-      serverName === MEMORY_MCP_SERVER_NAME
+      request.toolName === "Bash"
+        ? ("write" as const)
+        : serverName === MEMORY_MCP_SERVER_NAME
         ? classifyMemoryTool(bareToolName)
         : serverName === ARCHIVE_MCP_SERVER_NAME
           ? classifyArchiveTool(bareToolName)
@@ -210,11 +235,28 @@ async function decide(
                 ? classifyAutomationsTool(bareToolName)
                 : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
                   ? classifyAutomationOutputTool(bareToolName)
-                  : await classifyPipedreamRequest(
-                      deps.db,
-                      request.toolName,
-                      bareToolName,
-                    );
+                  : serverName === WORKSPACE_MCP_SERVER_NAME
+                    ? classifyWorkspaceTool(bareToolName)
+                    : serverName === BROWSER_MCP_SERVER_NAME
+                      ? classifyBrowserTool(
+                          bareToolName,
+                          // Unreachable in practice: `permittedTools` only
+                          // ever contains a browser-server tool when the
+                          // server actually mounted, which requires this to
+                          // be non-null (`turn.ts` only sets it once
+                          // `startBrowserToolServer` returned a handle). A
+                          // thrown error here is caught by this handler's
+                          // own outer try/catch and denies the call, so a
+                          // safe "write" fallback costs nothing either way.
+                          deps.browserAmbientScope ?? {
+                            kind: "internal" as const,
+                          },
+                        )
+                      : await classifyPipedreamRequest(
+                          deps.db,
+                          request.toolName,
+                          bareToolName,
+                        );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through

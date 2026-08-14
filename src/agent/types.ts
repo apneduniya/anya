@@ -7,7 +7,7 @@
  */
 import type { CapabilityKey } from "../identity/capabilities.js";
 import type { ChapterGroup } from "../identity/groups.js";
-import type { InboundImage, Jid } from "../transport/types.js";
+import type { InboundImage, InboundVoiceNote, Jid } from "../transport/types.js";
 import type { StickerMood } from "./persona/stickers/manifest.js";
 
 export interface AgentTurnInput {
@@ -23,6 +23,11 @@ export interface AgentTurnInput {
    * drop every uncaptioned image). */
   readonly text: string | null;
   readonly image: InboundImage | null;
+  /** `null` unless this message is a real WhatsApp voice note (`ptt`) — see
+   * `InboundVoiceNote`'s own doc comment. `turn.ts` transcribes this lazily,
+   * the same "only after the trigger gate says so" timing `image.download()`
+   * already follows, never here in the input itself. */
+  readonly voiceNote: InboundVoiceNote | null;
   readonly capabilities: ReadonlySet<CapabilityKey>;
   /** `null` for a DM (the organiser DM has no group to name) or when
    * multi-group support isn't configured for this org yet — `context.ts`
