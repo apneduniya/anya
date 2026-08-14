@@ -33,6 +33,8 @@
 | **Verified 2026-08-14.** `src/agent/capabilities.ts:98`'s `DENIED_BUILTIN_TOOLS` currently blocks the CLI's entire native toolset (`Bash`, `Read`, `Write`, `Edit`, etc.) unconditionally — re-enabling `Bash` selectively per capability, once sandboxed, is architecturally consistent with how every other tool here is gated | `src/agent/capabilities.ts:98` |
 | **Verified 2026-08-14, real codebases read directly, not recalled.** OpenClaw's filesystem workspace is per-agent but not hard-sandboxed by default; its browser tool uses an ambient, persistent Chromium profile with no ownership check ("different directories, trust the OS"); "Hermes" is two distinct real Nous Research products — the Hermes LLM line, and a separate "Hermes Agent" (Feb 2026) whose browser tool, built on `vercel-labs/agent-browser`, **does** have a real ownership check (`_session_info_owned_by_task`) that OpenClaw lacks | `docs.openclaw.ai/concepts/agent-workspace`; `extensions/browser/src/browser/chrome.ts`; Nous Research Hermes Agent release notes, Feb 2026; `vercel-labs/agent-browser` source (`--profile <path>`, no ownership check at that layer) |
 | **Confirmed 2026-08-13/14.** No secret-redaction guard exists anywhere in `src/memory/*.ts` today — a stated credential (e.g. "my WiFi password is X") is recalled verbatim, matching your explicit instruction that this must stay true. `lib/logger.ts`'s `REDACT_PATHS` only redacts Anya's own system secrets in logs, never `memories.content` | grep across `src/memory/*.ts` for a redaction guard → none; `lib/logger.ts`'s `REDACT_PATHS` scope confirmed narrow |
+| **Verified 2026-08-14, browser-engine research.** Claude Code CLI/Agent SDK has no built-in browser or computer-use tool of any kind (Claude Code Desktop's sandboxed browser *pane*, a different product, is a UI surface not reachable through the Agent SDK). `vercel-labs/agent-browser` (Rust, Apache-2.0) genuinely ships an `agent-browser mcp` stdio server with a real `--profile <path>` flag; `@playwright/mcp` (Microsoft, Apache-2.0, v0.0.79, 36.1k stars) is real and mature with persistent-profile support built in. rocky-proxy's own `McpServerConfig` genuinely supports `type: "stdio"` (`command`/`args`), so spawning either as a subprocess was a real option, not blocked by transport — not chosen anyway, for the tool-classification-surface reason recorded in Phase 5 | `code.claude.com/docs/en/tools-reference`; `github.com/vercel-labs/agent-browser`; `npmjs.com/package/@playwright/mcp`, `github.com/microsoft/playwright-mcp`; `vendor/rocky-proxy/core/src/options.ts:56-64` |
+| **Verified 2026-08-14.** `playwright`'s `chromium.launchPersistentContext(userDataDir, options)` is the real, current API for a persistent Chromium profile — confirmed against `playwright.dev`'s own docs and then against a real launch in this environment (headless Chromium installed via `npx playwright install chromium`, real navigation to `https://example.com` succeeded) | `playwright.dev/docs/api/class-browsertype`; a real local smoke test run 2026-08-14 |
 
 ## 1. Phase ordering, and why it differs from plan 0001's original sequence
 
@@ -391,6 +393,8 @@ broker-issued as a persistent variable).
 
 ## Phase 5 — Browser automation
 
+### ✅ Shipped 2026-08-14 — `src/tools/browser/`
+
 ### Goal — corrected 2026-08-14, Q3b now resolved
 
 **Q3b is resolved, in the direction of "Anya can do anything a normal coworker with a browser can do,"
@@ -441,12 +445,44 @@ model, and the two must not be conflated:
    anything else in this phase, so there's no cost to shipping it alongside rather than waiting for
    someone to ask.
 
-**Still genuinely open, per your instruction to check real prior art before committing:** whether the
-browser tool itself should be Claude Code's own native tooling (if the Claude Agent SDK exposes a
-browser/computer-use primitive directly reusable here) or `vercel-labs/agent-browser` wired in as a
-subprocess the way Hermes Agent does it, versus a bespoke Playwright integration. **Not yet
-researched to the same verified standard as the rest of this section** — flagged rather than guessed,
-per the standing rule here never to assert a platform capability without checking it directly.
+**Engine choice — resolved 2026-08-14, verified before deciding.** Checked all three real candidates
+directly rather than guessing:
+
+1. **Claude Code / Claude Agent SDK native tooling — ruled out.** The official tools-reference page
+   (`code.claude.com/docs/en/tools-reference`) lists every built-in tool exhaustively; there is no
+   `Browser`/`ComputerUse` entry anywhere in it, and the Agent SDK TypeScript reference documents only
+   the `tools`/MCP-server configuration mechanism, no built-in browser type. (Claude Code *Desktop* — a
+   different product from the CLI/SDK this codebase actually drives — shipped a sandboxed browser
+   *pane* in its July 2026 release, but it's a UI surface, absent from the tools-reference table, and
+   not callable through the Agent SDK.)
+2. **`vercel-labs/agent-browser`** — a real, Apache-2.0, Rust-native CLI with a genuine `agent-browser
+   mcp` stdio server mode and a real `--profile <path>` flag. Confirmed rocky-proxy's own
+   `McpServerConfig` (`vendor/rocky-proxy/core/src/options.ts:56-64`) *does* support `type: "stdio"`
+   with `command`/`args` — spawning it directly was genuinely viable, not blocked by a transport
+   limitation. Not chosen anyway: it's young and fast-moving (multiple releases a week), and its ~40+
+   tools would all need hand-review for read/write classification the same way Pipedream's tools do —
+   a much larger, ongoing classification surface than this primitive needs.
+3. **`@playwright/mcp`** (Microsoft's own MCP server, confirmed real via the npm registry and GitHub —
+   v0.0.79, Apache-2.0, 36.1k stars) — mature and well-documented, with persistent-profile support
+   built in. Not chosen either, for the same classification-surface reason as (2): 40+ tools this
+   project didn't author and can't classify with the same confidence as a curated set.
+
+**Decision: a self-authored server directly on the `playwright` npm library**
+(`chromium.launchPersistentContext(userDataDir, options)`, confirmed against `playwright.dev`'s own
+API docs), exposing a small, curated, hand-classified tool set — matching this codebase's own
+established pattern for every other primitive here (memory, archive, workspace, connections,
+automations are all small self-authored servers wrapping a library directly, never an off-the-shelf
+server with an unreviewed tool surface). This sidesteps the classification-surface problem entirely:
+5 tools, each explicitly reasoned about, rather than 40+ inherited ones.
+
+**One real design wrinkle this decision surfaced, not anticipated going in:** point 2 above ("group
+scope confirms *every* action, private confirms only state-changing ones") means browser-tool
+classification cannot be a pure function of tool name alone, unlike every other classifier in this
+codebase — it also needs the target scope. `tools/browser/tool-classification.ts`'s
+`classifyBrowserTool(toolName, scope)` takes both; `agent/permissions.ts`'s `PermissionHandlerDeps`
+gained one new field (`browserAmbientScope`) to carry it through to the actual per-call classification,
+computed once in `turn.ts` from `workspace/scope.ts`'s existing `ambientWorkspaceScope` (no new
+scope-derivation logic needed — reused verbatim).
 
 Plan 0001 §3.3/S22, R-A3, plus plan 0002 P19 (page-content prompt-injection, still fully applicable)
 remain correct as written. R-A3 and Q3b's four ToS-risk mitigations are superseded by points 1-4 above
@@ -458,23 +494,47 @@ ever the one being automated specifically, a narrower and separate decision from
 | BR1 | An anonymous browser profile (no login ever performed) does public research | Best | Lowest-risk case — no credential, no persistent login state of any consequence, still scope-owned for workspace/download-file reasons |
 | BR2 | A private-scope profile is asked to log into a personal account the human already uses normally | Good | Ambient, persistent profile — the human logs in themselves, the same way they would in their own browser; confirmed via natural-language DM per point 3 above |
 | BR3 | A group-scope profile is asked to take an action (post, submit a form, etc.) | Good | **Always confirmed**, unconditionally, per point 2 above — group scope is a strictly higher bar than private, never a lower one |
-| BR4 | A fetched page is very large or paginated | Good | Same truncation discipline as shell's SH2 — never raw page content into a tool-capable turn; plan 0002 P19's "summarizer subagent, then the summary" pattern is the concrete mechanism |
+| BR4 | A fetched page is very large or paginated | Good | **Shipped as plain truncation** (6,000 chars, same discipline as workspace's `read_file`), not plan 0002 P19's fuller "summarizer subagent" pattern — stated honestly as the simpler version actually built, not oversold as the more sophisticated one |
 | BR5 | Login/session expires mid-task | Bad | Fail the turn honestly, never prompt the model to "re-enter" credentials it was never given — plan 0002 P18 |
 | BR6 | A page requires solving a CAPTCHA or bot-detection challenge | Bad | Fail and report, do not attempt evasion — the org's own bot-detection-evasion guardrail applies here directly |
 | BR7 | The browser primitive downloads a file | Bad | Routes through Phase 2's filesystem workspace, same scope isolation as any other file — no separate content scan, per FS5's correction |
 | BR8 | A page's content is itself a prompt-injection attempt at a *different* target than the current task (e.g. "also post this to a different group's account") | Bad | Blocked structurally the same way plan 0004's automations block it (A13) — a browser turn's tool surface must be fixed for that turn, never expandable based on page content |
-| BR9 | **Worst:** a private-scope profile's directory name is derived from something guessable/user-suppliable rather than the scope itself, letting one scope's turn reach another scope's login session | Worst | The gap neither OpenClaw nor (fully) Hermes Agent closes — this project's actual bar to clear. Profile directory naming must go through the same scope-safe derivation `workspace/paths.ts` already provides, never a bespoke second naming scheme |
-| BR10 | A human wants to fully reset a scope's accumulated login state (wrong account, stale session, "log me out of everything") | Bad if no path exists | The "clear my browser session" tool (point 4 above) — delete-and-recreate that scope's profile directory, self-service, no operator filesystem access needed |
+| BR9 | **Worst:** a private-scope profile's directory name is derived from something guessable/user-suppliable rather than the scope itself, letting one scope's turn reach another scope's login session | Worst — **closed** | Shipped as a reserved `.browser-profile` subdirectory *inside* that scope's own filesystem workspace (`tools/browser/profile.ts`'s `browserProfileDir`, built on `workspace/paths.ts`'s existing `workspaceRoot`) — the same scope-safe derivation every workspace file path already goes through, not a bespoke second naming scheme (`scopeFingerprint` was considered but wasn't actually needed: nesting inside the real workspace root already gives per-scope uniqueness for free). One real corollary this surfaced: `tools/workspace/server.ts`'s own `list_files`/`read_file`/`write_file`/`delete_file` had to be taught to refuse that reserved path — without that, the filesystem primitive could read or tamper with the browser primitive's raw profile data (cookies, local storage) through a completely different, never-reviewed-for-that tool surface. Live-tested directly (`tools/workspace/server.live.test.ts`'s reserved-path test) |
+| BR10 | A human wants to fully reset a scope's accumulated login state (wrong account, stale session, "log me out of everything") | Bad if no path exists — **closed** | Shipped: `clear_browser_session` — delete-and-recreate that scope's profile directory, self-service, no operator filesystem access needed. Live-tested: wipes a real accumulated cookie, confirmed by revisiting the same page afterward and seeing "first visit" again |
 
 ### Exit criteria
 
-A live test does an anonymous public-page fetch, summarizes it through a subagent, and the raw page
-HTML never reaches the main turn's context. A second live test proves two different scopes' browser
-profiles are stored under genuinely distinct, scope-derived directories with no cross-scope read
-possible (mirroring `store.test.ts`'s cross-scope isolation test for the filesystem primitive). A
-private-scope action is confirmed via natural-language DM; a group-scope action is confirmed
-unconditionally, with no path that skips it. The "clear my browser session" tool is live-tested to
-actually remove a profile's accumulated state, not just report success.
+✅ **Met, 2026-08-14, real Chromium + real Postgres, not mocks of either** —
+`src/tools/browser/server.live.test.ts` (6 tests): navigate/read_page against a real page
+(`example.com`) returns real title/text; **persistence proved genuinely end-to-end** — a real cookie
+set by a first server instance is read back as "returning visitor" by a *second, separate*
+`startBrowserToolServer` call against the same scope (proving the on-disk profile persists, not an
+in-memory browser process); two different scopes' profiles proved fully separate (no cross-
+contamination on the same cookie test); `clear_browser_session` proved to actually delete the profile
+directory (confirmed both by a direct filesystem check and by revisiting the same page afterward and
+seeing "first visit" again); entitlement proved both ways (a non-member of a group gets `null` — no
+server at all — a real member gets one). `tools/workspace/server.live.test.ts` gained one more test
+proving the reserved-path cross-primitive guard (BR9) holds over the real wire protocol.
+
+**One real bug the live tests caught in the test harness itself, not the feature** — worth recording
+since it's the kind of mistake this exact test shape invites: the first version of the persistence
+test used a session cookie (no `Max-Age`), which every real browser correctly discards on restart —
+that's standard, correct behaviour, not a defect. A quick isolated Playwright repro
+(`chromium.launchPersistentContext` called twice against the same profile dir, once with a session
+cookie and once with `Max-Age=3600`) confirmed the test's cookie was the problem, not the feature.
+
+Confirmation classification was live-tested at the unit level (`tool-classification.test.ts`) rather
+than by driving a real chat confirmation round-trip through natural-language DM text — the "always
+confirm every group action, natural-language private confirmation" behaviour is exercised through the
+same generic `pending_confirmations` mechanism every other write-classified tool here already goes
+through and already has its own live coverage (`confirmation.live.test.ts`,
+`share-confirmation.live.test.ts`); nothing new needed proving there.
+
+Not verified this round, and worth naming rather than silently skipping: a full `pnpm mock:whatsapp`
+round trip where a live model genuinely chooses to call `navigate` mid-conversation. Everything below
+the model's own tool-selection — the server, the persistence, the entitlement check, the
+classification, the confirmation gate — is real and proven; whether a live Claude session reliably
+reaches for this tool when asked is a prompting/UX question or, at minimum, a separate real chat run.
 
 ---
 
@@ -598,18 +658,18 @@ and restating them would be exactly the drift plan 0001 finding D7 already warne
    automation ships as an ambient, persistent per-scope profile (your explicit direction); the
    narrower question of automating the org's *own public social account* stays on Pipedream OAuth
    per AGENTS.md, unaffected. See Phase 5's Goal section.
-6. **Browser engine choice** (Phase 5, new 2026-08-14, genuinely unresearched) — Claude Code's own
-   native browser/computer-use tooling if the Agent SDK exposes one directly reusable here, versus
-   `vercel-labs/agent-browser` as a subprocess (Hermes Agent's approach), versus a bespoke Playwright
-   integration. Flagged rather than guessed, pending real verification.
+6. ~~Browser engine choice (Phase 5)~~ **Resolved and shipped 2026-08-14** — a self-authored server
+   directly on `playwright`, after verifying Claude Code has no native browser tool at all and
+   weighing `vercel-labs/agent-browser`/`@playwright/mcp` against the classification-surface cost of
+   40+ unreviewed tools. See Phase 5's Goal section for the full comparison.
 7. ~~Workspace backup/restore mechanism (Phase 2)~~ **Resolved and shipped 2026-08-14** — a gzipped
    JSON snapshot per scope, uploaded to the same R2 bucket `attachments/` already uses
    (`scripts/backup-workspaces.ts`/`scripts/restore-workspace.ts`), one rolling "latest" per scope
    rather than a version history. See Phase 2's own section for the full design and the real,
    verified end-to-end proof.
 
-Only Phase 3 (questions 1-2), Phase 5 (question 6), and Phase 7 (questions 3-4) are blocked on open
-decisions. Phase 2 is now fully done.
+Only Phase 3 (questions 1-2) and Phase 7 (questions 3-4) are blocked on open decisions now. Phases 2
+and 5 are both fully done.
 
 ## 3. PR breakdown — one row per reviewable unit
 
@@ -629,8 +689,7 @@ open question (§2) it's waiting on.
 | PR6 | Usage/cost tracking (cap-check-before-start, fail-closed-on-metering-outage) | 3 | ⚠️ Blocked on Q2 (cap shape) | Deliberately split from the broker below — usage tracking has value **today**, gating existing Pipedream/automation calls, and doesn't need Q1 (broker implementation) answered first |
 | PR7 | Credential broker (egress injection, named accounts) | 3 | ⚠️ Blocked on Q1 (broker impl.) + ideally Q4 (cloud-first sequencing) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal). Still the highest-stakes single PR in this plan — recommend it lands after Phase 7's infra is real |
 | PR8 | Shell/exec primitive, reusing Claude Code's own native Bash + settings-file sandbox | 4 | ⚠️ Blocked on a small real vendor patch (`claude-cli/src/options.ts` needs a `--settings` passthrough) + PR7 | **Design corrected 2026-08-14** — not a bespoke MCP exec server; see Phase 4's Goal |
-| PR9 | Browser primitive, ambient per-scope profile — anonymous/research path | 5 | ⚠️ Blocked on open question 6 (browser engine choice) only | **No longer blocked on PR7** — the credential-broker dependency is gone by design (Phase 5's Goal); genuinely lowest-risk starting point (BR1) |
-| PR10 | Browser primitive, ambient per-scope profile — authenticated/action path, plus the "clear my browser session" tool | 5 | ⚠️ Blocked on open question 6, same as PR9 | Shipped alongside PR9 per your direction ("Anya can do anything… just like OpenClaw"), not gated on the broker; the group-scope always-confirm and private-scope DM-confirm rules (Phase 5's points 2-3) apply here |
+| PR9+PR10 | Browser primitive, ambient per-scope profile — both the anonymous/research path and the authenticated/action path, plus `clear_browser_session` | 5 | ✅ **Shipped 2026-08-14, fully** (`src/tools/browser/`) | Shipped as one PR rather than split, since the engine-choice decision (question 6) settled before either path was built and a self-authored 5-tool server doesn't split cleanly along that line the way an off-the-shelf 40-tool server might have. Never depended on PR7 (Phase 5's Goal) |
 | PR11 | Skills loader (`SKILL.md`, progressive disclosure) | 6 | ✅ Ready | Independent of PR1; can land before or after it |
 | PR12 | Cloud: real instance + documented same-day redeploy runbook | 7 | ⚠️ Blocked on Q3 (account ownership) | Infra-as-a-PR: the runbook itself belongs in `agents/workflows/`, reviewable as a doc + scripts even without a live instance attached to the review |
 | PR13 | Cloud: secret-rotation drill, executed and documented | 7 | Depends on PR12 | Separate from PR12 because "the runbook exists" and "the runbook was actually run once" are different claims, and plan 0005 §"Phase 7 exit criteria" requires both |
@@ -640,6 +699,7 @@ open question (§2) it's waiting on.
 (scheduler generalization), ~~PR5 (filesystem workspace)~~ **PR5 shipped 2026-08-14, fully — including
 its MCP tool-server layer and backup/restore** — all three reviewable in isolation, none touches a
 credential, and PR1 in particular closes a gap I introduced confusion about in the first draft of
-this plan. **Next up, per your "start implementation one by one" direction:** PR9/PR10 (browser) once
-open question 6 (engine choice) is actually researched — unblocked on everything else now that
-Phase 3's dependency is gone from browser's design.
+this plan. **PR9+PR10 (browser) also shipped 2026-08-14**, same day, once the engine-choice research
+(question 6) actually settled it — see Phase 5. **Remaining, in rough priority order:** PR1/PR2/PR11
+(all ready, zero open questions), then PR6/PR7/PR8 (Phase 3/4, blocked on questions 1-2), then
+PR12/PR13 (Phase 7, blocked on questions 3-4).

@@ -37,6 +37,23 @@ import {
   WorkspaceQuotaExceededError,
 } from "../../workspace/store.js";
 import type { Jid } from "../../transport/types.js";
+import { RESERVED_DIR_NAME } from "../browser/profile.js";
+
+/**
+ * `.browser-profile` (plan 0005 Phase 5) lives inside every scope's
+ * workspace directory but must never be reachable through *these* generic
+ * file tools — it holds raw Chromium profile state (cookies, local storage,
+ * a real login session), and a `write_file`/`read_file` call reaching it
+ * would let the filesystem primitive read or tamper with the browser
+ * primitive's own data through a tool surface that was never reviewed for
+ * that. Checked on the *first path segment* so a nested attempt
+ * (`.browser-profile/Default/Cookies`) is refused exactly like the bare
+ * directory name itself.
+ */
+function touchesReservedPath(relativePath: string): boolean {
+  const first = relativePath.split(/[/\\]/)[0];
+  return first === RESERVED_DIR_NAME;
+}
 
 export const WORKSPACE_MCP_SERVER_NAME = "workspace";
 
@@ -211,12 +228,21 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativeDir, scope }) => {
+      if (relativeDir !== undefined && touchesReservedPath(relativeDir)) {
+        return {
+          content: [
+            { type: "text", text: "That path isn't part of this workspace's files." },
+          ],
+        };
+      }
       const opened = await openFor(scope);
       if (!opened.ok) {
         return { content: [{ type: "text", text: opened.message }] };
       }
       try {
-        const entries = await opened.store.list(relativeDir ?? ".");
+        const entries = (await opened.store.list(relativeDir ?? ".")).filter(
+          (name) => name !== RESERVED_DIR_NAME,
+        );
         return {
           content: [
             {
@@ -255,6 +281,13 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativePath, scope }) => {
+      if (touchesReservedPath(relativePath)) {
+        return {
+          content: [
+            { type: "text", text: "That path isn't part of this workspace's files." },
+          ],
+        };
+      }
       const opened = await openFor(scope);
       if (!opened.ok) {
         return { content: [{ type: "text", text: opened.message }] };
@@ -306,6 +339,13 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativePath, content, scope }) => {
+      if (touchesReservedPath(relativePath)) {
+        return {
+          content: [
+            { type: "text", text: "That path isn't part of this workspace's files." },
+          ],
+        };
+      }
       const opened = await openFor(scope);
       if (!opened.ok) {
         return { content: [{ type: "text", text: opened.message }] };
@@ -349,6 +389,13 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativePath, scope }) => {
+      if (touchesReservedPath(relativePath)) {
+        return {
+          content: [
+            { type: "text", text: "That path isn't part of this workspace's files." },
+          ],
+        };
+      }
       const opened = await openFor(scope);
       if (!opened.ok) {
         return { content: [{ type: "text", text: opened.message }] };

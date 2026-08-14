@@ -82,6 +82,13 @@ import {
   startWorkspaceToolServer,
 } from "../tools/workspace/server.js";
 import { classifyWorkspaceTool } from "../tools/workspace/tool-classification.js";
+import {
+  BROWSER_MCP_SERVER_NAME,
+  BROWSER_TOOL_NAMES,
+  startBrowserToolServer,
+} from "../tools/browser/server.js";
+import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
+import { ambientWorkspaceScope } from "../workspace/scope.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
 import {
   loadActiveConnections,
@@ -152,6 +159,13 @@ export interface RunTurnDeps {
    * every other config value in this interface. */
   readonly workspaceBaseDir: string;
   readonly workspaceQuotaBytes: number;
+  /** `config.browser.enabled` — plan 0005 Phase 5. Off by default: unlike
+   * every other absent-means-disabled flag in this codebase, "not
+   * configured" here means a real Chromium binary may not even be present
+   * on the host (`npx playwright install chromium`), not just a missing
+   * credential — so this is checked explicitly rather than inferred from
+   * some other value being blank. */
+  readonly browserEnabled: boolean;
 }
 
 /**
@@ -542,6 +556,39 @@ export async function runTurn(
     );
   }
 
+  // Off entirely unless `config.browser.enabled` — see `RunTurnDeps.
+  // browserEnabled`'s own doc comment on why this can't be inferred the
+  // way every other absent-means-disabled feature here is. `null` return
+  // from `startBrowserToolServer` (rather than a thrown error) means this
+  // asker cannot reach this turn's ambient workspace at all
+  // (`canAccessWorkspace`) — same "the tool just doesn't exist this turn"
+  // posture as the archive server's capability gate above.
+  let browserServer: Awaited<
+    ReturnType<typeof startBrowserToolServer>
+  > | null = null;
+  if (deps.browserEnabled) {
+    try {
+      browserServer = await startBrowserToolServer({
+        db: deps.db,
+        callerJid: input.senderJid,
+        asker: {
+          jid: input.senderJid,
+          isOrganiser: input.capabilities.has("event_admin"),
+          groupJids,
+          roleTierIds,
+        },
+        turn: turnScope,
+        workspaceBaseDir: deps.workspaceBaseDir,
+        workspaceQuotaBytes: deps.workspaceQuotaBytes,
+      });
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to start the per-turn browser tool server — continuing without it",
+      );
+    }
+  }
+
   const fullMcpServers = {
     ...mcpServers,
     ...(memoryServer
@@ -592,7 +639,21 @@ export async function runTurn(
           },
         }
       : {}),
+    ...(browserServer
+      ? {
+          [BROWSER_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: browserServer.url,
+          },
+        }
+      : {}),
   };
+  // This turn's ambient browser scope, computed once regardless of whether
+  // the server actually mounted — `classifyBrowserTool` and the permission
+  // handler below both need the same value, and deriving it twice would
+  // risk the two drifting (e.g. one reading `turnScope` before a later
+  // reassignment this file doesn't have yet, but might).
+  const browserAmbientScope = browserServer ? ambientWorkspaceScope(turnScope) : null;
   // Two lists, and the difference between them is load-bearing (see
   // `SessionToolConfig.preApprovedTools`). `permitted` is what layer 2 permits
   // at all and what `permissions.ts` re-checks; `preApproved` is what the SDK is
@@ -638,6 +699,13 @@ export async function runTurn(
         classification: classifyWorkspaceTool(name),
       }))
     : [];
+  const browserTools =
+    browserServer && browserAmbientScope
+      ? BROWSER_TOOL_NAMES.map((name) => ({
+          qualified: qualifyMcpTool(BROWSER_MCP_SERVER_NAME, name),
+          classification: classifyBrowserTool(name, browserAmbientScope),
+        }))
+      : [];
   const selfHostedTools = [
     ...memoryTools,
     ...archiveTools,
@@ -645,6 +713,7 @@ export async function runTurn(
     ...connectionsTools,
     ...automationsTools,
     ...workspaceTools,
+    ...browserTools,
   ];
 
   const fullPermittedTools = [
@@ -707,6 +776,7 @@ export async function runTurn(
     permittedTools: new Set(fullPermittedTools),
     log: deps.log,
     dryRun: deps.dryRun,
+    browserAmbientScope,
   });
 
   const session = await deps.sessionFactory.createSession(
@@ -789,6 +859,12 @@ export async function runTurn(
       deps.log.error(
         { err, senderJid: input.senderJid },
         "agent: failed to close the per-turn workspace tool server",
+      );
+    });
+    await browserServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn browser tool server",
       );
     });
   }

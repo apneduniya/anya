@@ -229,6 +229,7 @@ async function main(): Promise<void> {
     attachmentStore,
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
+    browserEnabled: config.browser.enabled,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);

@@ -221,6 +221,20 @@ const schema = z.object({
     quotaBytes: positiveInt(500 * 1024 * 1024),
   }),
 
+  /**
+   * The browser automation primitive (plan 0005 Phase 5) — an ambient,
+   * persistent-per-scope Chromium profile via Playwright, its data living
+   * inside that scope's own filesystem workspace. Off by default,
+   * deliberately: unlike Pipedream/R2/embeddings, "not configured" here
+   * doesn't just mean absent credentials, it means a real browser binary
+   * (`npx playwright install chromium`) has to actually be present on the
+   * host — a deployment that hasn't run that step must get "the tool
+   * doesn't exist this turn," never a confusing launch failure mid-turn.
+   */
+  browser: z.object({
+    enabled: bool.default(false),
+  }),
+
   model: z.object({
     anthropicApiKey: z.string().default(""),
     main: defaulted("claude-sonnet-5"),
@@ -298,6 +312,9 @@ function read(env: NodeJS.ProcessEnv) {
     workspace: {
       rootDir: env.ANYA_WORKSPACE_ROOT_DIR,
       quotaBytes: env.ANYA_WORKSPACE_QUOTA_BYTES,
+    },
+    browser: {
+      enabled: env.ANYA_BROWSER_ENABLED,
     },
     model: {
       anthropicApiKey: env.ANTHROPIC_API_KEY,

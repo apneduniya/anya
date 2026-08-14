@@ -26,6 +26,7 @@ import type { Asker } from "../../scope/types.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startWorkspaceToolServer, type WorkspaceToolServerHandle } from "./server.js";
+import { browserProfileDir } from "../browser/profile.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -139,6 +140,47 @@ describe("startWorkspaceToolServer (live)", () => {
       arguments: {},
     });
     expect(textOf(listed)).toContain("notes.txt");
+  });
+
+  it("refuses to expose the browser primitive's reserved profile directory through any file tool", async () => {
+    // Simulates what tools/browser/server.ts actually creates on disk —
+    // this file doesn't depend on that module to avoid a real Chromium
+    // launch just to prove a path-refusal rule, but the directory name has
+    // to be the real one or this test would prove nothing.
+    const profileDir = browserProfileDir(baseDir, {
+      kind: "private",
+      ownerJid: priya,
+    });
+    await fs.mkdir(profileDir, { recursive: true });
+    await fs.writeFile(path.join(profileDir, "Cookies"), "not your business");
+
+    const listed = await client.callTool({ name: "list_files", arguments: {} });
+    expect(textOf(listed)).not.toContain(".browser-profile");
+
+    const read = await client.callTool({
+      name: "read_file",
+      arguments: { path: ".browser-profile/Cookies" },
+    });
+    expect(textOf(read)).toContain("isn't part of this workspace's files");
+
+    const written = await client.callTool({
+      name: "write_file",
+      arguments: { path: ".browser-profile/Cookies", content: "tampered" },
+    });
+    expect(textOf(written)).toContain("isn't part of this workspace's files");
+
+    const deleted = await client.callTool({
+      name: "delete_file",
+      arguments: { path: ".browser-profile/Cookies" },
+    });
+    expect(textOf(deleted)).toContain("isn't part of this workspace's files");
+
+    // Confirms the refusal actually held — the file tools never touched it.
+    const stillThere = await fs.readFile(
+      path.join(profileDir, "Cookies"),
+      "utf8",
+    );
+    expect(stillThere).toBe("not your business");
   });
 
   it("deletes a file; reading it afterwards reports it's gone, not an error", async () => {

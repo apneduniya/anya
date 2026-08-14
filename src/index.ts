@@ -307,6 +307,7 @@ async function start({
     attachmentStore,
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
+    browserEnabled: config.browser.enabled,
   };
 
   transport.onMessage((message) => {

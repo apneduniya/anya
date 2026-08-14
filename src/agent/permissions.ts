@@ -39,9 +39,12 @@ import {
 } from "../tools/automations/tool-classification.js";
 import { WORKSPACE_MCP_SERVER_NAME } from "../tools/workspace/server.js";
 import { classifyWorkspaceTool } from "../tools/workspace/tool-classification.js";
+import { BROWSER_MCP_SERVER_NAME } from "../tools/browser/server.js";
+import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
+import type { ResourceScope } from "../scope/types.js";
 import { pipedreamConnections } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import { loadCachedTool } from "../tools/pipedream/repository.js";
@@ -76,6 +79,16 @@ export interface PermissionHandlerDeps {
    * `pending_confirmations` or a real vendor call — the same posture this
    * flag already applies to every other write path (WhatsApp sends). */
   readonly dryRun: boolean;
+  /**
+   * This turn's ambient browser-profile scope (`workspace/scope.ts`'s
+   * `ambientWorkspaceScope`), or `null` when the browser server never
+   * mounted this turn. `classifyBrowserTool` is the one classifier in this
+   * codebase that isn't a pure function of tool name alone — a group-scope
+   * profile confirms *every* action, private confirms only state-changing
+   * ones — so it needs this in hand, the same way every other closed-over
+   * per-turn identity here does.
+   */
+  readonly browserAmbientScope?: ResourceScope | null;
 }
 
 /**
@@ -214,11 +227,26 @@ async function decide(
                   ? classifyAutomationOutputTool(bareToolName)
                   : serverName === WORKSPACE_MCP_SERVER_NAME
                     ? classifyWorkspaceTool(bareToolName)
-                    : await classifyPipedreamRequest(
-                        deps.db,
-                        request.toolName,
-                        bareToolName,
-                      );
+                    : serverName === BROWSER_MCP_SERVER_NAME
+                      ? classifyBrowserTool(
+                          bareToolName,
+                          // Unreachable in practice: `permittedTools` only
+                          // ever contains a browser-server tool when the
+                          // server actually mounted, which requires this to
+                          // be non-null (`turn.ts` only sets it once
+                          // `startBrowserToolServer` returned a handle). A
+                          // thrown error here is caught by this handler's
+                          // own outer try/catch and denies the call, so a
+                          // safe "write" fallback costs nothing either way.
+                          deps.browserAmbientScope ?? {
+                            kind: "internal" as const,
+                          },
+                        )
+                      : await classifyPipedreamRequest(
+                          deps.db,
+                          request.toolName,
+                          bareToolName,
+                        );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through

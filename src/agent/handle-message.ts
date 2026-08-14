@@ -106,6 +106,7 @@ export interface MessageHandlerDeps {
   readonly attachmentStore: AttachmentStore | null;
   readonly workspaceBaseDir: RunTurnDeps["workspaceBaseDir"];
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
+  readonly browserEnabled: RunTurnDeps["browserEnabled"];
 }
 
 /**
@@ -409,6 +410,7 @@ export function handleIncomingMessage(
         attachmentStore: deps.attachmentStore,
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
+        browserEnabled: deps.browserEnabled,
       },
       {
         senderJid: message.senderJid,

@@ -60,6 +60,9 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     embedder: null,
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
+    // Not under test here — this file's own live test suite is
+    // `tools/browser/server.live.test.ts`.
+    browserEnabled: false,
   };
 }
 

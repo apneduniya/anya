@@ -36,6 +36,10 @@ import {
   WORKSPACE_TOOL_NAMES,
 } from "../tools/workspace/server.js";
 import {
+  BROWSER_MCP_SERVER_NAME,
+  BROWSER_TOOL_NAMES,
+} from "../tools/browser/server.js";
+import {
   connectionIdFromServerName,
   externalUserIdFor,
   pipedreamServerName,
@@ -65,6 +69,7 @@ const KNOWN_MCP_SERVER_NAMES = [
   AUTOMATIONS_MCP_SERVER_NAME,
   AUTOMATION_OUTPUT_MCP_SERVER_NAME,
   WORKSPACE_MCP_SERVER_NAME,
+  BROWSER_MCP_SERVER_NAME,
 ] as const;
 
 export {
@@ -75,6 +80,7 @@ export {
   AUTOMATIONS_TOOL_NAMES,
   AUTOMATION_OUTPUT_TOOL_NAMES,
   WORKSPACE_TOOL_NAMES,
+  BROWSER_TOOL_NAMES,
 };
 
 /**
