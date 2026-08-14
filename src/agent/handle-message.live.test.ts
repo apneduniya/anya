@@ -8,7 +8,8 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { RockyEvent } from "@rocky-proxy/sdk";
+import type { AgentSession, ProviderId, RockyEvent } from "@rocky-proxy/sdk";
+import type { SessionFactory } from "./rocky/index.js";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
 import {
@@ -85,6 +86,9 @@ function baseDeps(
     defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
+    // Default: no fallback. Overridden per-test where the retry path is
+    // exercised.
+    fallbackProvider: null,
     confirmationClassifier: {
       apiKey: "unused",
       model: "claude-haiku-4-5-20251001",
@@ -336,6 +340,67 @@ describe("handleIncomingMessage", () => {
       .trim();
     const original = longReply.replace(/\s+/g, " ").trim();
     expect(reassembled).toBe(original);
+  });
+
+  it("plan 0005 Phase 8 — a primary provider that produces no reply at all triggers one retry with the fallback provider", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+
+    // A custom factory (not `createFakeRockySession`, which returns one
+    // fixed script regardless of provider) — the *first* session, whichever
+    // provider it's requested under, fails outright with no text; a
+    // *second* session requested under a *different* provider succeeds.
+    // This directly proves the retry actually switches providers, not just
+    // that it retries the same one twice.
+    const requestedProviders: ProviderId[] = [];
+    const factory: SessionFactory = {
+      async createSession(id: ProviderId): Promise<AgentSession> {
+        requestedProviders.push(id);
+        const isFirstAttempt = requestedProviders.length === 1;
+        const events: RockyEvent[] = isFirstAttempt
+          ? [{ type: "error", message: "simulated fatal transport failure", fatal: true }]
+          : [
+              { type: "text_delta", text: "Recovered via fallback." },
+              { type: "result", subtype: "success", isError: false },
+            ];
+        return {
+          id: `fake-${requestedProviders.length}`,
+          provider: id,
+          events: (async function* () {
+            for (const event of events) yield event;
+          })(),
+          send() {},
+          async steer() {},
+          async interrupt() {},
+          async setModel() {},
+          async setPermissionMode() {},
+          async setEffort() {},
+          async usage() {
+            return undefined;
+          },
+          async account() {
+            return undefined;
+          },
+          async close() {},
+        };
+      },
+    };
+
+    handleIncomingMessage(
+      baseDeps(transport, factory, {
+        provider: "claude-cli",
+        fallbackProvider: "claude",
+      }),
+      groupMessage(),
+    );
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1 (the fallback's reply was sent)",
+    );
+
+    expect(requestedProviders).toEqual(["claude-cli", "claude"]);
+    expect(transport.sentMessages).toHaveLength(1);
+    expect(transport.sentMessages[0]?.text).toBe("Recovered via fallback.");
   });
 
   it("dry run logs the would-be reply but never calls transport.send", async () => {

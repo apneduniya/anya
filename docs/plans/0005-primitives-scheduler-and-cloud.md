@@ -1026,7 +1026,7 @@ dependency ordering between them:
 | Voice-note transcription | Plan 0002 P25-P27: length caps, faithful-transcription-then-persona-language-match, and the same secret-intake path text gets already needing to apply to transcribed audio |
 | Response chunking/streaming | WhatsApp message-length limits are a real constraint once turns get longer (bash/browser output) — **shipped 2026-08-14** |
 | Mid-turn message queueing | Plan 0002 P28-P29: literally unspecified today — three messages mid-turn is undefined behavior, not a documented policy — **shipped 2026-08-14** |
-| Mid-turn model failover | Boot-time provider resolution exists (ADR 0010); a live failure mid-turn currently has no fallback path |
+| Mid-turn model failover | Boot-time provider resolution exists (ADR 0010); a live failure mid-turn currently has no fallback path — **shipped 2026-08-14** |
 
 No edge-case table here — each item's edge cases are already fully enumerated in plan 0002 §8 (P25-P32)
 and restating them would be exactly the drift plan 0001 finding D7 already warned against.
@@ -1079,6 +1079,56 @@ as the diagnosis, not "proven to always pass when combined"; and end-to-end via 
 real messages ("what is one plus one" / "two plus two" / "three plus three") sent rapid-fire into the
 same DM were answered in exact order, each correctly answering its own question with no interleaving
 or confusion.
+
+### ✅ Mid-turn model failover shipped 2026-08-14
+
+`agent/rocky/index.ts`'s `resolveFallbackProvider(primary, anthropicApiKey)` is a pure, synchronous
+function computed once at boot (`src/index.ts`/`scripts/mock-whatsapp.ts`, both composition roots):
+it returns `"claude"` only when the primary provider is `"claude-cli"` **and** an Anthropic API key
+is actually configured; if the primary is already `"claude"` there is no fallback (ADR 0010's own
+boot-time resolution already tried the CLI and rejected it, so retrying under the same provider
+would just fail the same way again). This reuses ADR 0010's existing provider-resolution reasoning
+rather than inventing a second one — `resolveDefaultProvider` decides which provider a turn starts
+under; this decides what to fall back to if that choice fails mid-turn.
+
+`turn.ts`'s retry is deliberately narrow: it only fires when a turn's first attempt ends with
+`state.isError && state.text === ""` — a genuinely empty result, not a partial reply. A turn that
+produced some text before failing is left alone; retrying that case would risk sending a confusing
+"here's half an answer, now here's a second, different answer" reply, which is worse than a single
+clean failure. When it does fire: the failed session is closed, a new one is created under
+`deps.fallbackProvider` with the **same** `sessionOptions` (capability-scoped tools, permission
+handler, etc. — nothing about the capability model changes across the retry), the same input is
+resent, and the new session's events are consumed exactly like the first attempt's. Both the
+failure and the fallback attempt are logged with the failed/fallback provider names and the error
+detail, so a real failover in production is visible in logs even though it's invisible to the person
+in chat (the point of the feature). The `catch (cause)` branch — a synchronously-thrown exception
+rather than a stream-reported fatal error — does **not** attempt a fallback retry; this is a
+disclosed, narrower scope than the stream-error path, not an oversight.
+
+Scope boundary, disclosed rather than silently absent: `automation-turn.ts`'s unattended firings do
+**not** get failover — `scheduler/tick.ts`'s call site passes no fallback provider, the same
+operator-decision boundary that already keeps automations off the interactive capability surface
+(`AGENTS.md`'s `tools/automations/` section). A firing that fails mid-run simply fails; there is no
+person present mid-firing for a confusing partial-then-retried reply to matter to, but there is also
+no clean way yet to notify an owner of a failed-and-recovered firing distinctly from a failed one, so
+this was left out rather than guessed at.
+
+Verified with a custom, controlled `SessionFactory` (not the standard `createFakeRockySession`
+helper, which returns one fixed script regardless of which provider asks for it) in
+`handle-message.live.test.ts`: the first `createSession` call is made to fail with a fatal, textless
+error; the second call, under a different provider ID, succeeds with real reply text. The test
+asserts the exact sequence of requested provider IDs (`["claude-cli", "claude"]`) and that the
+person-facing reply is the fallback session's text. Run in isolation (passed) and as part of the
+full `handle-message.live.test.ts` suite (20/20 passed) — the extra test over the file's previously-
+documented 19 is this one. A genuine end-to-end failure of the real `claude` CLI mid-turn was not
+separately reproduced against mock:whatsapp — doing so would mean deliberately breaking the real CLI
+process mid-flight, a materially more invasive and harder-to-cleanly-reset test than chunking's or
+queueing's mock:whatsapp checks. This was judged unnecessary rather than skipped for convenience: the
+mechanism under test — `RockyProxy` starting a session under an arbitrary registered provider ID —
+is not new code this feature introduces, it's the same multi-provider registration ADR 0010 already
+relies on (`[ClaudeCliProvider, ClaudeProvider]`); what's actually new and worth verifying is this
+codebase's own retry *decision* (when to retry, with which provider, preserving which session
+options), which the live test above verifies directly against a real Postgres-backed `runTurn` call.
 
 ---
 

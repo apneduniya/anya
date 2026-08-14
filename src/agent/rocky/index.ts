@@ -145,3 +145,21 @@ export async function resolveDefaultProvider(
   }
   throw new NoUsableClaudeProviderError();
 }
+
+/**
+ * The *other* provider, for plan 0005 Phase 8's mid-turn failover —
+ * resolved once at boot, alongside `resolveDefaultProvider`, from the same
+ * two facts that function already checked rather than re-probing anything.
+ * A device where `claude-cli` was usable always has `claude` as a genuine
+ * fallback whenever an API key exists (the two are independent auth paths);
+ * a device where `claude-cli` was *not* usable already has no fallback at
+ * all — `primary` is `"claude"` precisely because that probe failed, so
+ * there is nothing to retry with once `claude` itself doesn't work.
+ */
+export function resolveFallbackProvider(
+  primary: ProviderId,
+  anthropicApiKey: string,
+): ProviderId | null {
+  if (primary === "claude-cli" && anthropicApiKey.length > 0) return "claude";
+  return null;
+}

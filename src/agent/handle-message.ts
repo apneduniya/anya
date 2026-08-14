@@ -79,6 +79,7 @@ export interface MessageHandlerDeps {
   readonly embedder: Embedder | null;
   readonly mainModel: string;
   readonly provider: RunTurnDeps["provider"];
+  readonly fallbackProvider: RunTurnDeps["fallbackProvider"];
   readonly confirmationClassifier: RunTurnDeps["confirmationClassifier"];
   /**
    * ADR 0013's trigger-rule pipeline (`agent/triggers.ts`) — only ever
@@ -422,6 +423,7 @@ export function handleIncomingMessage(
         embedder: deps.embedder,
         mainModel: deps.mainModel,
         provider: deps.provider,
+        fallbackProvider: deps.fallbackProvider,
         confirmationClassifier: deps.confirmationClassifier,
         dryRun: deps.dryRun,
         whatsapp: deps.transport,

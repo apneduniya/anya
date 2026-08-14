@@ -13,6 +13,7 @@ import { createPipedreamAccountSource } from "./tools/pipedream/account-source.j
 import {
   createRockyProxy,
   resolveDefaultProvider,
+  resolveFallbackProvider,
 } from "./agent/rocky/index.js";
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
@@ -87,6 +88,10 @@ async function main(): Promise<void> {
     config.model.anthropicApiKey,
     log,
   );
+  const fallbackProvider = resolveFallbackProvider(
+    provider,
+    config.model.anthropicApiKey,
+  );
 
   // Non-fatal, unlike the provider check above: a deployment with no usable
   // API key still replies, it just cannot learn or accept a confirmation. Said
@@ -107,7 +112,7 @@ async function main(): Promise<void> {
   // exited. `scripts/seed-organization.ts` and `scripts/sync-directory.ts`
   // already use this shape; this file did not.
   try {
-    await start({ config, log, handle, sessionFactory, provider });
+    await start({ config, log, handle, sessionFactory, provider, fallbackProvider });
   } catch (error: unknown) {
     await handle.close();
     throw error;
@@ -120,6 +125,7 @@ interface StartDeps {
   readonly handle: DbHandle;
   readonly sessionFactory: SessionFactory;
   readonly provider: ProviderId;
+  readonly fallbackProvider: ProviderId | null;
 }
 
 async function start({
@@ -128,6 +134,7 @@ async function start({
   handle,
   sessionFactory,
   provider,
+  fallbackProvider,
 }: StartDeps): Promise<void> {
   const { db, acquireLeadership, close } = handle;
 
@@ -311,6 +318,7 @@ async function start({
     embedder,
     mainModel: config.model.main,
     provider,
+    fallbackProvider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,

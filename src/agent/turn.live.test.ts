@@ -50,6 +50,10 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
+    // Not under test here — this file's own live test suite for the retry
+    // path is the fake-session-based scenario in `handle-message.live
+    // .test.ts`. `null` means no fallback ever gets attempted.
+    fallbackProvider: null,
     confirmationClassifier: {
       apiKey: "unused-in-these-scenarios",
       model: "claude-haiku-4-5-20251001",

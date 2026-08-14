@@ -132,6 +132,14 @@ export interface RunTurnDeps {
    * `claude-cli` if this device has a usable session, else `claude` if
    * `ANTHROPIC_API_KEY` is set, never decided per turn. */
   readonly provider: ProviderId;
+  /** Plan 0005 Phase 8 — the *other* provider, if it's genuinely usable too,
+   * for a one-time mid-turn retry when the primary produces no reply at
+   * all. Resolved once at boot alongside `provider`
+   * (`rocky/index.ts`'s `resolveFallbackProvider`), `null` when there
+   * genuinely isn't a second usable provider (e.g. `claude-cli` is the
+   * primary and no `ANTHROPIC_API_KEY` is configured for `claude` to fall
+   * back to). */
+  readonly fallbackProvider: ProviderId | null;
   readonly confirmationClassifier: {
     readonly apiKey: string;
     readonly model: string;
@@ -845,31 +853,37 @@ export async function runTurn(
     ...(execSandbox?.env ?? {}),
   };
 
-  const session = await deps.sessionFactory.createSession(
+  // Built once, reused verbatim for a fallback retry — the options
+  // describing *what the model should be able to do* don't change based on
+  // which provider ends up running the turn.
+  const sessionOptions = {
+    model: deps.mainModel,
+    systemPrompt,
+    allowedTools: [...fullPreApprovedTools],
+    // Removes the CLI's built-ins from her context outright — see
+    // `DENIED_BUILTIN_TOOLS`. Defence in depth behind `permissions.ts`, not a
+    // replacement for it. `Bash` is the one entry ever removed from this
+    // list, and only for a turn holding `use_shell` — see
+    // `resolveDisallowedBuiltinTools`'s own doc comment.
+    disallowedTools: [...resolveDisallowedBuiltinTools(hasShellCapability)],
+    mcpServers: fullMcpServers,
+    permissionMode: "default" as const,
+    ...(Object.keys(sessionEnv).length > 0 ? { env: sessionEnv } : {}),
+    // The real, settings-file-configured sandbox (plan 0005 Phase 4) —
+    // only ever attached for a turn holding `use_shell`. See
+    // `exec-sandbox.ts` and the vendor patch that wires this through
+    // (`vendor/rocky-proxy/README.md`'s patch-tracking section).
+    ...(execSandbox
+      ? { providerOptions: { settings: execSandbox.settings } }
+      : {}),
+  };
+
+  let session = await deps.sessionFactory.createSession(
     deps.provider,
-    {
-      model: deps.mainModel,
-      systemPrompt,
-      allowedTools: [...fullPreApprovedTools],
-      // Removes the CLI's built-ins from her context outright — see
-      // `DENIED_BUILTIN_TOOLS`. Defence in depth behind `permissions.ts`, not a
-      // replacement for it. `Bash` is the one entry ever removed from this
-      // list, and only for a turn holding `use_shell` — see
-      // `resolveDisallowedBuiltinTools`'s own doc comment.
-      disallowedTools: [...resolveDisallowedBuiltinTools(hasShellCapability)],
-      mcpServers: fullMcpServers,
-      permissionMode: "default",
-      ...(Object.keys(sessionEnv).length > 0 ? { env: sessionEnv } : {}),
-      // The real, settings-file-configured sandbox (plan 0005 Phase 4) —
-      // only ever attached for a turn holding `use_shell`. See
-      // `exec-sandbox.ts` and the vendor patch that wires this through
-      // (`vendor/rocky-proxy/README.md`'s patch-tracking section).
-      ...(execSandbox
-        ? { providerOptions: { settings: execSandbox.settings } }
-        : {}),
-    },
+    sessionOptions,
     { onPermission },
   );
+  let usedProvider = deps.provider;
 
   const state: {
     text: string;
@@ -886,15 +900,53 @@ export async function runTurn(
     for await (const event of session.events) {
       if (consumeEvent(event, state) === "done") break;
     }
+    // Plan 0005 Phase 8 — mid-turn model failover. Retried at most once,
+    // and only when this attempt produced *no* reply text at all: a
+    // partially-completed reply retried from scratch risks a confusing
+    // duplicate-plus-continuation rather than a clean do-over, so this
+    // stays narrow to the unambiguous "this attempt produced nothing"
+    // case. `deps.fallbackProvider` is `null` whenever there genuinely
+    // isn't a second usable provider (e.g. no ANTHROPIC_API_KEY at all) —
+    // resolved once at boot the same way `deps.provider` itself is.
+    if (state.isError && state.text === "" && deps.fallbackProvider) {
+      deps.log.warn(
+        {
+          senderJid: input.senderJid,
+          failedProvider: usedProvider,
+          fallbackProvider: deps.fallbackProvider,
+          errorDetail: state.errorDetail,
+        },
+        "agent: primary provider produced no reply — retrying once with the fallback provider",
+      );
+      await session.close().catch((err: unknown) => {
+        deps.log.error(
+          { err, senderJid: input.senderJid },
+          "agent: failed to close the failed primary session before retrying",
+        );
+      });
+      usedProvider = deps.fallbackProvider;
+      session = await deps.sessionFactory.createSession(
+        usedProvider,
+        sessionOptions,
+        { onPermission },
+      );
+      state.text = "";
+      state.isError = false;
+      state.errorDetail = null;
+      session.send(sendInput);
+      for await (const event of session.events) {
+        if (consumeEvent(event, state) === "done") break;
+      }
+    }
     if (state.isError) {
       deps.log.error(
-        { senderJid: input.senderJid, errorDetail: state.errorDetail },
+        { senderJid: input.senderJid, errorDetail: state.errorDetail, usedProvider },
         "agent: turn ended with a backend-surfaced error event",
       );
     }
   } catch (cause) {
     deps.log.error(
-      { err: cause, senderJid: input.senderJid },
+      { err: cause, senderJid: input.senderJid, usedProvider },
       "agent: turn failed with an uncaught error",
     );
     state.isError = true;

@@ -47,6 +47,7 @@ import {
 import {
   createRockyProxy,
   resolveDefaultProvider,
+  resolveFallbackProvider,
 } from "../src/agent/rocky/index.js";
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { runSchedulerTick } from "../src/scheduler/tick.js";
@@ -116,6 +117,10 @@ async function main(): Promise<void> {
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
+  );
+  const fallbackProvider = resolveFallbackProvider(
+    provider,
+    config.model.anthropicApiKey,
   );
 
   const { db, close } = connect(config.databaseUrl);
@@ -228,6 +233,7 @@ async function main(): Promise<void> {
     embedder,
     mainModel: config.model.main,
     provider,
+    fallbackProvider,
     confirmationClassifier: {
       apiKey: config.model.anthropicApiKey,
       model: config.model.cheap,
