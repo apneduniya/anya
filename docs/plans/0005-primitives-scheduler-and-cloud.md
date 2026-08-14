@@ -266,6 +266,34 @@ isolation, group-by-label resolution, group-membership refusal, organiser-only r
 "no parameter through which to name someone else's private scope" structural proof
 `tools/memory/server.live.test.ts` established for `forget`.
 
+⚠️ **Real, unresolved gap found 2026-08-14, via mock:whatsapp — a live turn never actually uses this
+server, even when directly asked to.** Across four separate live turns (two before and two after the
+`CLAUDE_CONFIG_DIR` isolation fix below), Anya confidently told the person there was "no workspace
+file tool in this session" and never attempted `write_file` — not a confirmation request, not a tool-
+call error, just an outright denial. Ruled out as the cause, each independently:
+
+1. **Not the environment-contamination bug** — reproduced identically before and after the isolation
+   fix.
+2. **Not a server registration bug** — `server.live.test.ts`'s own real MCP client (`Client` +
+   `StreamableHTTPClientTransport`) lists all 4 tools correctly (8/8 passing, re-run 2026-08-14).
+3. **Not a config-assembly bug** — a temporary diagnostic log immediately before `createSession`
+   proved `workspace` and all four `mcp__workspace__*` tools are genuinely present in `mcpServers`/
+   `permittedTools` for the exact turn that then denied having them.
+4. **Not fixable by a persona-level nudge** — added and live-tested a sentence to `anya.character.json`
+   (mirroring the existing, working memory-specific carve-out: "never say you cannot remember
+   something... that is false") instructing her to check the real tool list before claiming absence.
+   Zero effect — identical denial, reverted (not committed).
+
+What's confirmed working in the *same* live session: she correctly recognizes and actually calls
+`automations`/`connections`/`memory` tools (a real memory row with a real UUID was found and offered
+for sharing), and a browser `navigate` succeeded earlier the same day. So this isn't "every
+dynamically-mounted per-turn HTTP MCP server is broken" — it's specific to `workspace` (and possibly
+`archive`/`roles`, not yet separately confirmed one way or the other). Root cause is still open —
+candidates not yet ruled out: something about tool ordering/count when ~5 servers and ~28 tools are
+mounted at once, or a genuine protocol-level issue between the spawned `claude-cli` subprocess and
+this specific server that a synthetic test client wouldn't surface. Needs the next session's
+attention before Phase 2 can be called done end-to-end rather than done-at-the-plumbing-layer.
+
 ✅ **Backup/restore shipped 2026-08-14** (FS8, open question 7 — closed) — `src/workspace/backup.ts`'s
 `buildWorkspaceSnapshot`/`restoreWorkspaceSnapshot`: a gzipped JSON manifest of every file under a
 scope's root, deliberately **not** a real `.tar` and **no new dependency** (`tar`/`archiver`) — nothing
