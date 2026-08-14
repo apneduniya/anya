@@ -1,6 +1,6 @@
 # 0009. People directory sync: Google Sheets, LLM-normalized, source-tagged grants
 
-- **Status:** superseded 2026-08-13 by plan 0003 — see that plan's Phase 0c. The operator decided
+- **Status:** superseded 2026-08-13 by plan 0003, formalized as [ADR 0016](0016-pipedream-as-the-integration-broker.md) — see that plan's Phase 0c. The operator decided
   membership and role management should be chat-driven and DB-backed rather than synced from an
   external sheet ("completely handled by anya with no hard coded"); `src/directory/` was removed in
   full and `tools/roles/` (plan 0001 §6b) replaced it. **`phone.ts`'s E.164 normalisation survives**,

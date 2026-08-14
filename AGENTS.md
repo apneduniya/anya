@@ -40,7 +40,7 @@ Repo root:
 - `CLAUDE.md` - Pointer to `AGENTS.md`.
 - `README.md` - Human entry point: principles, ADR index, module table.
 - `docs/` - Human docs. `architecture.md`, `research/platform-research.md` (27 sections, sourced),
-  `decisions/` (ADRs 0001-0012 + template).
+  `decisions/` (ADRs 0001-0017 + template).
 - `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
 - `src/` - Application. Module boundaries in `docs/architecture.md` §3.
 - `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm vendor:rocky-proxy`,
@@ -333,6 +333,9 @@ revisit trigger.
 | 0012 | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker in the reply, not an MCP tool call — validated against `agent/persona/stickers/manifest.ts`'s own keys, never free text; lazy-download inbound images (`InboundMessage.image`), mapped onto a closed MIME-type union, never a blind cast; `src/transport/mock/` + `scripts/mock-whatsapp.ts`, a real end-to-end testing environment (real Claude, real Pipedream connections, real DB, mocked WhatsApp only) |
 | 0013 | `chapter_groups` replaces a single `WHATSAPP_GROUP_JID` — one row per WhatsApp group, each optionally domain-scoped, threaded into `identity/access.ts`'s existing domain parameter; an ordered, extensible trigger-rule pipeline (`agent/triggers.ts`) beyond mention/command — a free name-keyword rule, then an opt-in cheap-model relevance classifier gated by both a per-chat cooldown and a message-volume cap, so a busy conversation can't run up classifier cost |
 | 0014 | Vector embeddings for memory recall (`src/embeddings/`, OpenAI `text-embedding-3-small`, 512 dimensions via a dedicated `Embedder` port with a `fake` adapter) — degrades to full-text + trigram when unset, never a required credential |
+| 0015 | One visibility vocabulary (`src/scope/`) for every resource — `TurnScope`/`ResourceScope`/`GrantSubject`, `visibleTo` as the one predicate every scoped read now calls, `insertGrant`/`canShare` as the one share path — replacing three hand-written, already-drifted copies of the same rule (formalizes plan 0001) |
+| 0016 | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it (formalizes plan 0003) |
+| 0017 | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output (formalizes plan 0004) |
 
 ## Core Architectural Rules
 

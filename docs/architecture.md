@@ -221,6 +221,9 @@ labels must reflect this (§19).
 | [0012](decisions/0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
 | [0013](decisions/0013-multi-group-support-and-the-trigger-rule-pipeline.md) | `chapter_groups` replaces a single group JID; an ordered, extensible trigger-rule pipeline (mention/command, name-keyword, opt-in cheap-model relevance classifier) |
 | [0014](decisions/0014-semantic-memory-search.md) | Vector embeddings for memory recall (OpenAI `text-embedding-3-small`, 512 dimensions); degrades to full-text + trigram when unset |
+| [0015](decisions/0015-unified-scope-and-grants-model.md) | One visibility vocabulary (`src/scope/`) for every resource, replacing three hand-written, already-drifted copies of the same predicate |
+| [0016](decisions/0016-pipedream-as-the-integration-broker.md) | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers |
+| [0017](decisions/0017-standing-automations.md) | Standing automations — one confirmed creation, then unattended forever; output audience fixed at creation |
 
 *(See [`decisions/README.md`](decisions/README.md) for pending follow-ups; §3's module table and the
 notes throughout this file mark what plan 0001/0003/0004 later superseded — this whole document

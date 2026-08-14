@@ -51,6 +51,9 @@ a reason; "requires a Temporal server plus Elasticsearch on a 4 GB VM (§10)" is
 | [0012](0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
 | [0013](0013-multi-group-support-and-the-trigger-rule-pipeline.md) | `chapter_groups` replaces a single group JID, domain-scoped per group; an ordered, extensible trigger-rule pipeline (mention/command, free name-keyword, opt-in cheap-model relevance classifier) with cooldown + volume-based cost control |
 | [0014](0014-semantic-memory-search.md) | Vector embeddings for memory recall (OpenAI `text-embedding-3-small`, 512 dimensions via a dedicated `Embedder` port); degrades to full-text + trigram when unset, never required |
+| [0015](0015-unified-scope-and-grants-model.md) | One visibility vocabulary (`src/scope/`) for every resource — `TurnScope`/`ResourceScope`/`GrantSubject`, `visibleTo` as the one predicate, `insertGrant`/`canShare` as the one share path — replacing three hand-written, already-drifted copies of the same rule |
+| [0016](0016-pipedream-as-the-integration-broker.md) | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it |
+| [0017](0017-standing-automations.md) | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output |
 
 ## Pending
 
@@ -67,6 +70,14 @@ Remaining open questions from [`../architecture.md`](../architecture.md) §8:
    vendor) documenting custom credentials for YouTube. The vendor is Pipedream now (ADR 0006's
    added note); no equivalent BYO-credentials question has been asked of Pipedream specifically,
    so this is stale as worded rather than answered — revisit if it comes up again.
+
+## Formalized, 2026-08-14
+
+Three large, expensive-to-reverse decisions existed only as working "plan" docs
+(`docs/plans/0001`, `0003`, `0004`) until this date, despite each one clearing this page's own bar
+for an ADR (a data-ownership boundary; the vendor the write path now depends on; a new,
+permanent-authority write shape). Formalized as ADRs 0015–0017 above, each pointing back to its
+plan doc for the full research and edge-case trail rather than duplicating it.
 
 ## Already settled in `AGENTS.md`
 

@@ -4,8 +4,8 @@
   still holds
 - **Date:** 2026-08-10
 
-> **2026-08-14 note:** the vendor providing Model A is now Pipedream, reached through its own
-> connect flow (`tools/connections/`, `tools/pipedream/` — plan 0003), not Upload-Post through a
+> **2026-08-14 note:** the vendor providing Model A is now Pipedream ([ADR 0016](0016-pipedream-as-the-integration-broker.md)),
+> reached through its own connect flow (`tools/connections/`, `tools/pipedream/`), not Upload-Post through a
 > dedicated `social/publish/` module. `social/publish/`'s planned `Publisher` interface was removed
 > the same day (`AGENTS.md`'s note) — redundant now that Pipedream's connections already give any
 > connected app a real, per-account, scope-governed presence, social or otherwise. The reasoning

@@ -95,6 +95,9 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0012](docs/decisions/0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
 | [0013](docs/decisions/0013-multi-group-support-and-the-trigger-rule-pipeline.md) | `chapter_groups` replaces a single group JID, domain-scoped per group; an ordered, extensible trigger-rule pipeline (mention/command, free name-keyword, opt-in cheap-model relevance classifier) with cooldown + volume-based cost control |
 | [0014](docs/decisions/0014-semantic-memory-search.md) | Vector embeddings for memory recall (OpenAI `text-embedding-3-small`, 512 dimensions); degrades to full-text + trigram when unset, never required |
+| [0015](docs/decisions/0015-unified-scope-and-grants-model.md) | One visibility vocabulary (`src/scope/`) for every resource, replacing three hand-written, already-drifted copies of the same predicate |
+| [0016](docs/decisions/0016-pipedream-as-the-integration-broker.md) | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers |
+| [0017](docs/decisions/0017-standing-automations.md) | Standing automations — one confirmed creation, then unattended forever; output audience fixed at creation, never re-derived from a firing's own output |
 
 ## Repository layout
 
@@ -106,7 +109,7 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0014 + template
+│   └── decisions/             ADRs 0001–0017 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
