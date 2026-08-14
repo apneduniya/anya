@@ -295,6 +295,35 @@ export async function markRetracted(
 }
 
 /**
+ * Overwrites a message row's `body` after the fact — the one deliberate
+ * exception to "the archive captures what was actually said, unchanged"
+ * (plan 0005 Phase 8, voice-note transcription). A `ptt` voice note is
+ * recorded with an empty `body` by `recordInboundMessage` (it carries no
+ * `InboundMessage.text` of its own), and its real content is only known once
+ * `turn.ts` has lazily transcribed it — the same "never processed until the
+ * trigger gate says so" timing `InboundImage.download()` already follows.
+ * This closes that gap for the archive: once a transcript exists, later
+ * `search_chat_history` reads and `agent/history.ts`'s recent-history recall
+ * see the real words, not the placeholder `"[sent an audio message]"`
+ * rendering that would otherwise persist forever for a message nobody
+ * addressed her about at the time.
+ *
+ * Treated exactly like typed text from here on — same archival posture, same
+ * absence of any special redaction — per plan 0001 §4.2's 2026-08-13
+ * reversal of the credential-extraction guard: text pasted in a group is
+ * already archived verbatim with no special secret handling, so giving a
+ * transcribed voice note *more* protection than typed text would would be
+ * an inconsistency, not a safeguard.
+ */
+export async function updateMessageBody(
+  db: Db,
+  messageId: string,
+  body: string,
+): Promise<void> {
+  await db.update(messages).set({ body }).where(eq(messages.id, messageId));
+}
+
+/**
  * How many messages this person has sent in this chat since a given moment.
  *
  * Used to decide whether an open write-confirmation should still act as a

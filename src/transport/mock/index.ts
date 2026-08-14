@@ -227,6 +227,11 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         kind: "text",
         text: input.text,
         image: null,
+        // Voice-note transcription (plan 0005 Phase 8) has no mock REPL path
+        // — simulating a real ogg/opus buffer from a typed terminal command
+        // isn't worth building; that flow is covered instead by
+        // `turn.live.test.ts`'s fake-transcriber-backed live test.
+        voiceNote: null,
         attachment: null,
         isMentioned: input.isMentioned ?? false,
         isCommand: input.isCommand ?? false,

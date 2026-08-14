@@ -120,6 +120,7 @@ export interface MessageHandlerDeps {
   readonly chapterTimezone: RunTurnDeps["chapterTimezone"];
   readonly usageMonthlyCapUsd: RunTurnDeps["usageMonthlyCapUsd"];
   readonly usageWarnThresholdFraction: RunTurnDeps["usageWarnThresholdFraction"];
+  readonly transcriber: RunTurnDeps["transcriber"];
 }
 
 /**
@@ -390,11 +391,18 @@ export function handleIncomingMessage(
 
     // Nothing for the model to respond to — checking text alone here would
     // silently drop every uncaptioned image (a real bug this project caught
-    // before it shipped, not a hypothetical one). Ordered *before*
+    // before it shipped, not a hypothetical one) or every voice note (plan
+    // 0005 Phase 8: `turn.ts` transcribes lazily, so `text` is still `null`
+    // here even for a real, addressed voice note). Ordered *before*
     // `resolveAccess` deliberately: this is a free field check, that is a DB
     // round trip, and there is no point resolving capabilities for a message
     // there is nothing to reply to.
-    if (message.text === null && message.image === null) return;
+    if (
+      message.text === null &&
+      message.image === null &&
+      message.voiceNote === null
+    )
+      return;
 
     // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
     // org-wide group; a domain-tagged group (e.g. "Web3") scopes this one
@@ -436,6 +444,7 @@ export function handleIncomingMessage(
         chapterTimezone: deps.chapterTimezone,
         usageMonthlyCapUsd: deps.usageMonthlyCapUsd,
         usageWarnThresholdFraction: deps.usageWarnThresholdFraction,
+        transcriber: deps.transcriber,
       },
       {
         senderJid: message.senderJid,
@@ -443,6 +452,7 @@ export function handleIncomingMessage(
         chatId: message.chatId,
         text: message.text,
         image: message.image,
+        voiceNote: message.voiceNote,
         capabilities,
         group,
         providerMessageId: message.id,

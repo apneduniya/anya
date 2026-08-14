@@ -9,6 +9,7 @@ import type {
   InboundAttachment,
   InboundImage,
   InboundMessage,
+  InboundVoiceNote,
   MessageKind,
   SupportedImageMimeType,
 } from "../types.js";
@@ -100,6 +101,72 @@ export function toInboundImage(
   if (!media || media.mimetype === null) return null;
   if (!isSupportedImageMimeType(media.mimetype)) return null;
   return { mimeType: media.mimetype, download: media.buffer };
+}
+
+/**
+ * WhatsApp's own real, protocol-level mimetype for a push-to-talk recording
+ * (verified via research 2026-08-14 against Baileys' actual send path —
+ * `audio/ogg; codecs=opus`), used only as a fallback for the rare case
+ * zaileys hands back a `null` mimetype for an otherwise-valid `ptt` message —
+ * never a guess invented for this codebase, a documented protocol constant.
+ */
+const WHATSAPP_VOICE_NOTE_FALLBACK_MIME_TYPE = "audio/ogg; codecs=opus";
+
+/**
+ * Same "reads the raw, not-zod-parsed context" reasoning as `extractImageMedia`
+ * — `ptt` and `fileSize` are real fields on zaileys' `MediaAttachment`
+ * (verified against `node_modules/zaileys/dist/events/context.d.ts`), not
+ * invented here.
+ */
+function extractVoiceNoteMedia(raw: unknown): {
+  readonly mimetype: string | null;
+  readonly fileSize: number | null;
+  readonly buffer: () => Promise<Buffer>;
+} | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const media = (raw as { media?: unknown }).media;
+  if (typeof media !== "object" || media === null) return null;
+  const candidate = media as {
+    type?: unknown;
+    mimetype?: unknown;
+    fileSize?: unknown;
+    ptt?: unknown;
+    buffer?: unknown;
+  };
+  if (candidate.type !== "audio") return null;
+  if (candidate.ptt !== true) return null;
+  if (typeof candidate.buffer !== "function") return null;
+  if (typeof candidate.mimetype !== "string" && candidate.mimetype !== null) {
+    return null;
+  }
+  return {
+    mimetype: candidate.mimetype,
+    fileSize:
+      typeof candidate.fileSize === "number" ? candidate.fileSize : null,
+    buffer: candidate.buffer.bind(media) as () => Promise<Buffer>,
+  };
+}
+
+/**
+ * `null` whenever the message isn't a `ptt` audio message, or the vendor's
+ * media object doesn't structurally match — degrades safely, never throws,
+ * same convention as `toInboundImage`. Unlike images, there is no mimetype
+ * allowlist: a `null` vendor mimetype falls back to WhatsApp's own known
+ * protocol constant rather than being dropped, since every real WhatsApp
+ * voice note genuinely is that format regardless of what zaileys reports.
+ */
+export function toInboundVoiceNote(
+  chatType: ParsedMessageContext["chatType"],
+  raw: unknown,
+): InboundVoiceNote | null {
+  if (chatType !== "audio") return null;
+  const media = extractVoiceNoteMedia(raw);
+  if (!media) return null;
+  return {
+    mimeType: media.mimetype ?? WHATSAPP_VOICE_NOTE_FALLBACK_MIME_TYPE,
+    sizeBytes: media.fileSize,
+    download: media.buffer,
+  };
 }
 
 const ATTACHMENT_KINDS: ReadonlySet<string> = new Set([
@@ -208,6 +275,7 @@ export function toInboundMessage(
     kind: toMessageKind(ctx.chatType),
     text: ctx.text.length > 0 ? ctx.text : null,
     image: toInboundImage(ctx.chatType, raw),
+    voiceNote: toInboundVoiceNote(ctx.chatType, raw),
     attachment: toInboundAttachment(raw),
     isMentioned: ctx.isTagMe,
     isCommand: ctx.isPrefix,

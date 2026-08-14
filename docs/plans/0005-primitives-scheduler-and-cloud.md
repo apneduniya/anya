@@ -1023,7 +1023,7 @@ dependency ordering between them:
 
 | Item | Why it's real work, not trivial |
 |---|---|
-| Voice-note transcription | Plan 0002 P25-P27: length caps, faithful-transcription-then-persona-language-match, and the same secret-intake path text gets already needing to apply to transcribed audio |
+| Voice-note transcription | Plan 0002 P25-P27: length caps, faithful-transcription-then-persona-language-match, and the same secret-intake path text gets already needing to apply to transcribed audio — **shipped 2026-08-14** |
 | Response chunking/streaming | WhatsApp message-length limits are a real constraint once turns get longer (bash/browser output) — **shipped 2026-08-14** |
 | Mid-turn message queueing | Plan 0002 P28-P29: literally unspecified today — three messages mid-turn is undefined behavior, not a documented policy — **shipped 2026-08-14** |
 | Mid-turn model failover | Boot-time provider resolution exists (ADR 0010); a live failure mid-turn currently has no fallback path — **shipped 2026-08-14** |
@@ -1129,6 +1129,98 @@ is not new code this feature introduces, it's the same multi-provider registrati
 relies on (`[ClaudeCliProvider, ClaudeProvider]`); what's actually new and worth verifying is this
 codebase's own retry *decision* (when to retry, with which provider, preserving which session
 options), which the live test above verifies directly against a real Postgres-backed `runTurn` call.
+
+### ✅ Voice-note transcription shipped 2026-08-14
+
+A new `src/voice/` module (`Transcriber` port, `openai/` real adapter, `fake/` test double — the same
+three-piece shape ADR 0014's `Embedder` already established) plus real transport/turn plumbing:
+`transport/types.ts`'s `InboundVoiceNote` and `InboundMessage.voiceNote`, populated by
+`zaileys/normalise.ts`'s `toInboundVoiceNote` reading zaileys' real `ptt` flag (verified against
+`node_modules/zaileys/dist/events/context.d.ts`) — present only for a genuine push-to-talk recording,
+never a shared audio file, since transcribing a music clip has no value and would spend real
+per-minute cost for nothing. `turn.ts`'s `resolveVoiceNote` transcribes **lazily, only after the
+trigger gate has already decided to run a turn** — the exact same timing `InboundImage.download()`
+already established for images, extended to voice notes for the same reason (no cost spent on a note
+nobody addressed her about).
+
+**Model choice — `whisper-1`, a disclosed tradeoff, not OpenAI's own stated "recommended for general
+transcription" `gpt-4o-transcribe`.** Verified empirically 2026-08-14, calling all three real
+transcription models (`whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`) against a real test
+file: only `whisper-1` reports a real `usage.seconds` duration; the two newer models report only
+token counts, with no duration at all. This codebase needs a real duration both for P25's length-cap
+disclosure and for per-minute cost accounting, so `whisper-1` was chosen for its simpler, verified,
+duration-carrying response shape — relative transcription *accuracy* between the models was not
+independently verified either way (the empirical test used a pure sine tone, not real speech).
+
+**Two real bugs this session's own "verify, don't assume" discipline caught, not invented — both
+found by running real code against the real OpenAI API, not by trusting documentation or a single
+curl reproduction:**
+
+1. OpenAI's own format-support docs list mp3/mp4/mpeg/mpga/m4a/wav/webm and conspicuously omit
+   ogg/opus — WhatsApp's actual voice-note format. Rather than trust that ambiguous omission (or add
+   an `ffmpeg` conversion dependency to work around it pre-emptively), a real ogg/opus file, encoded
+   to match WhatsApp's own mono/48kHz opus settings, was sent to all three real transcription
+   endpoints — all three accepted it with no format-rejection error. No conversion step or new system
+   dependency was needed.
+2. Running `voice/openai/index.ts`'s own real adapter code (not just a curl command) against the real
+   API surfaced a second, genuinely surprising failure: a `400 Unrecognized file format` specifically
+   when the multipart part's Content-Type carried opus's codec parameter — `audio/ogg; codecs=opus`,
+   WhatsApp's actual full mimetype and `InboundVoiceNote.mimeType`'s real value — even though a bare
+   `audio/ogg` on the exact same bytes succeeded. This would have shipped silently broken (every real
+   voice note failing to transcribe) had the *code* not been exercised end to end, since the format
+   itself (ogg/opus) really is accepted — only the extra codec parameter tripped the server's
+   format-sniffing. Fixed with `stripMimeTypeParameters`, which sends OpenAI the base MIME type while
+   every other use of `mimeType` in this codebase keeps the full, accurate value.
+
+**Length cap (P25) is a byte-size proxy, not an exact duration** — `MAX_VOICE_NOTE_BYTES` (~3 MiB,
+sized against a conservative 32kbps mono-opus worst-case estimate for a 10-minute note) — because
+zaileys' own `MediaAttachment` carries no duration field at all (verified against its real type), and
+computing an exact one pre-download would mean either `ffprobe` (a new system-binary dependency this
+codebase otherwise needs nowhere) or a hand-rolled Ogg container parse. Disclosed as approximate, not
+exact. P25 also asks to "transcribe a prefix and say so, never silently truncate" for an over-cap
+note; this ships as a clear, honest **refusal** instead of a labelled partial transcript — safely
+extracting a valid, decodable prefix from a compressed container needs the same `ffmpeg`/parser
+machinery just rejected above, and a refusal satisfies "never silently truncate" just as fully (nothing
+is attempted, and the person is told exactly why) at zero added dependency cost.
+
+**Plan 0002's P27 ("same secret-intake path as text... transcription must not be archived verbatim")
+is stale, not honoured literally — a real doc conflict, resolved by an already-existing, dated
+decision rather than re-litigated here.** `docs/plans/0001-unified-scope-model.md` §4.2 records that
+the operator reversed the credential-extraction guard on 2026-08-13 ("every member knows Anya is in
+the group, so consents to her reading what they post"), and that the two mitigations that would
+actually protect a leaked secret — an in-room redirect, and redaction — remain **unbuilt for typed
+text itself**. Giving a transcribed voice note *more* protection than typed text already gets (no
+special extraction skip, verbatim archival) would be an inconsistency, not a safeguard — so a
+transcript is treated exactly like text everywhere downstream (same extraction, same archival, same
+absence of special secret handling), matching §4.2's already-settled reasoning rather than building a
+second, stricter posture P27 asked for before that reversal existed. `transport/repository.ts`'s new
+`updateMessageBody` is the one place this happens: a voice note is archived with an empty body at
+ingestion (its content isn't known yet), then overwritten with the real transcript once `turn.ts`
+transcribes it — so a later `search_chat_history` read, or `agent/history.ts`'s own recall for a later
+turn, sees the real words instead of the placeholder `"[sent an audio message]"` rendering that would
+otherwise persist forever for a voice note nobody addressed her about at the time.
+
+**Usage/cost integration (Phase 3 reused, not duplicated):** a successful transcription records a
+real `usage_records` row (`kind: "transcription"`, `model: "whisper-1"`, cost computed from OpenAI's
+own reported `usage.seconds` via `usage/pricing.ts`'s new `computeTranscriptionCostUsd` — never
+estimated from file size) into the exact same org-wide pool `checkUsageCap` already gates the main
+turn against. Transcription itself runs before `turn.ts`'s own cap check (it needs the resolved text
+for the pending-confirmation classifier, which the cap check follows) — the same "a cheap-model
+classifier call already runs before the cap gate" precedent `checkPendingConfirmation` itself already
+established, not a new gap introduced for voice notes specifically.
+
+**Live-tested** (`handle-message.live.test.ts`, real Postgres, fake transcriber — five new tests): a
+successfully transcribed voice note produces the same reply a typed equivalent would and archives the
+real transcript, not a placeholder; an over-cap note gets the deterministic refusal with zero
+sessions ever created; a failing transcriber and a `null` (unconfigured) transcriber both degrade to
+the same honest "couldn't transcribe" reply, never a silent drop; and a successful transcription
+records the correct real cost against the org ledger. Full file re-run: 25/25 passed. Unit-tested
+separately: `zaileys/normalise.test.ts`'s new `toInboundVoiceNote` cases (ptt vs. shared-audio
+distinction, null-mimetype fallback, malformed-payload degradation) and `usage/pricing.test.ts`'s new
+`computeTranscriptionCostUsd` cases. `transport/mock/index.ts`'s REPL has no path to simulate a real
+audio buffer from a typed terminal command, so mock:whatsapp end-to-end coverage for this specific
+feature was not attempted — a disclosed gap, covered instead by the live test above and by the two
+real-API verifications described earlier in this section.
 
 ---
 

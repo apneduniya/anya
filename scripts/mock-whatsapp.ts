@@ -61,6 +61,7 @@ import {
   isR2Configured,
 } from "../src/attachments/r2.js";
 import { createOpenAiEmbedder } from "../src/embeddings/index.js";
+import { createOpenAiTranscriber } from "../src/voice/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
 import {
@@ -198,6 +199,13 @@ async function main(): Promise<void> {
       : null;
 
   // Same composition-root construction as `src/index.ts` — see that file's
+  // own comment (plan 0005 Phase 8).
+  const transcriber =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiTranscriber({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
+
+  // Same composition-root construction as `src/index.ts` — see that file's
   // own comment (plan 0005 Phase 6, PR1).
   const pipedreamConfig = config.pipedream.clientId
     ? {
@@ -231,6 +239,7 @@ async function main(): Promise<void> {
     mcpAccountSource,
     defaultCountry: config.phoneDefaultCountry,
     embedder,
+    transcriber,
     mainModel: config.model.main,
     provider,
     fallbackProvider,

@@ -12,5 +12,6 @@ export {
   countMessagesSince,
   loadLastOutboundRun,
   markRetracted,
+  updateMessageBody,
 } from "./repository.js";
 export { createZaileysTransport } from "./zaileys/index.js";

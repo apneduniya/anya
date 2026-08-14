@@ -19,6 +19,10 @@ import { checkPendingConfirmation } from "./confirmation.js";
 import { resolveExecSandbox } from "./exec-sandbox.js";
 import { checkUsageCap, usageWarningLine } from "../usage/cap.js";
 import { recordUsage } from "../usage/repository.js";
+import { computeTranscriptionCostUsd } from "../usage/pricing.js";
+import { WHISPER_1_RATE_PER_MINUTE_USD } from "../voice/index.js";
+import type { Transcriber } from "../voice/index.js";
+import { updateMessageBody } from "../transport/index.js";
 import {
   loadGroupMemberships,
   loadHeldRoleTierIds,
@@ -163,6 +167,12 @@ export interface RunTurnDeps {
    * recall degrades to full-text plus trigram, which is the pre-embedding
    * behaviour, and new rows simply carry no vector. */
   readonly embedder: Embedder | null;
+  /** Plan 0005 Phase 8 (voice-note transcription). `null` disables
+   * transcription entirely — same "absent means degraded, not broken"
+   * posture as `embedder: null` above; see `resolveVoiceNote`'s own doc
+   * comment on what a `null` transcriber (or a real one that fails) means
+   * for a turn carrying a voice note. */
+  readonly transcriber: Transcriber | null;
   /** `config.workspace.{rootDir,quotaBytes}` — plan 0005 Phase 2. Threaded
    * through rather than read from `process.env` here, same reasoning as
    * every other config value in this interface. */
@@ -291,16 +301,155 @@ async function buildSendInput(
   };
 }
 
+/**
+ * Plan 0005 Phase 8, P25 ("a 12-minute voice note arrives — cap transcription
+ * length; transcribe a prefix and say so, never silently truncate"). A
+ * **byte-size**, not a duration, cap — `InboundVoiceNote.sizeBytes` is the
+ * only pre-download signal available (zaileys carries no duration field at
+ * all, verified against its real type). ~3 MiB, sized against a conservative
+ * worst-case 32kbps mono-opus estimate for WhatsApp's own voice-note
+ * encoding (600s × 4,000 bytes/s ≈ 2.3 MiB), rounded up for headroom — this
+ * is a policy backstop against unbounded cost/latency, not a precise
+ * duration measurement, and is disclosed as approximate rather than exact.
+ *
+ * Deliberately **not** "transcribe a prefix" (P25's literal wording): safely
+ * extracting a valid, decodable prefix from a compressed Ogg/Opus container
+ * requires either a real container parse or shelling out to `ffmpeg` — a new
+ * system-binary dependency this codebase does not otherwise need anywhere
+ * else. A clear, honest refusal (`VOICE_NOTE_TOO_LONG_REPLY`) satisfies
+ * "never silently truncate" just as fully as a labelled partial transcript
+ * would (nothing is attempted, and the person is told exactly why) at zero
+ * added dependency cost — a real, disclosed design tradeoff, not an
+ * oversight.
+ */
+const MAX_VOICE_NOTE_BYTES = 3 * 1024 * 1024;
+
+const VOICE_NOTE_TOO_LONG_REPLY =
+  "That voice note's a bit long for me to transcribe right now — could you send a shorter one, or just type it out?";
+
+const VOICE_NOTE_TRANSCRIPTION_FAILED_REPLY =
+  "I couldn't quite transcribe that voice note just now — could you try sending it again, or type it out instead?";
+
+type VoiceNoteOutcome =
+  | { readonly kind: "none" }
+  | { readonly kind: "too_long" }
+  | { readonly kind: "failed" }
+  | {
+      readonly kind: "transcribed";
+      readonly text: string;
+      readonly durationSeconds: number;
+    };
+
+/**
+ * Lazy, same "only after the trigger gate already decided to run a turn"
+ * timing `buildSendInput`'s `image.download()` follows — `runTurn` is only
+ * ever reached once `handle-message.ts`'s trigger gate has already said yes,
+ * so a voice note nobody addressed her about is never downloaded or billed,
+ * exactly like an untriggered image is never described.
+ *
+ * `"failed"` covers both "no transcriber configured" (`deps.transcriber ===
+ * null`, e.g. no `OPENAI_API_KEY`) and a real provider failure — both
+ * degrade to the same honest, deterministic reply rather than distinguishing
+ * "not configured" from "broke just now" for the person on the other end,
+ * who cannot act on that difference either way.
+ */
+async function resolveVoiceNote(
+  transcriber: Transcriber | null,
+  voiceNote: AgentTurnInput["voiceNote"],
+): Promise<VoiceNoteOutcome> {
+  if (!voiceNote) return { kind: "none" };
+  if (!transcriber) return { kind: "failed" };
+  if (
+    voiceNote.sizeBytes !== null &&
+    voiceNote.sizeBytes > MAX_VOICE_NOTE_BYTES
+  ) {
+    return { kind: "too_long" };
+  }
+  const bytes = await voiceNote.download();
+  const result = await transcriber.transcribe(bytes, voiceNote.mimeType);
+  if (!result) return { kind: "failed" };
+  return {
+    kind: "transcribed",
+    text: result.text,
+    durationSeconds: result.durationSeconds,
+  };
+}
+
 export async function runTurn(
   deps: RunTurnDeps,
   input: AgentTurnInput,
 ): Promise<AgentTurnResult> {
+  // Plan 0005 Phase 8 (voice-note transcription) — resolved first, before
+  // even the confirmation check below, because "yes go ahead" said as a
+  // voice note must be classifiable exactly like the typed version, and
+  // every later reference to "the text of this turn" (the confirmation
+  // classifier, recall's embedding, the prompt itself, memory extraction)
+  // needs the same single resolved value. `effectiveText` is what every one
+  // of those now reads — never `input.text` directly — so a voice note is
+  // indistinguishable from typed text everywhere downstream, matching plan
+  // 0001 §4.2's already-settled reasoning that a transcript gets no special
+  // treatment beyond what typed text already gets.
+  const voiceNoteOutcome = await resolveVoiceNote(
+    deps.transcriber,
+    input.voiceNote,
+  );
+  if (voiceNoteOutcome.kind === "too_long") {
+    return {
+      replyText: VOICE_NOTE_TOO_LONG_REPLY,
+      sticker: null,
+      retract: false,
+      isError: false,
+    };
+  }
+  if (voiceNoteOutcome.kind === "failed") {
+    return {
+      replyText: VOICE_NOTE_TRANSCRIPTION_FAILED_REPLY,
+      sticker: null,
+      retract: false,
+      isError: false,
+    };
+  }
+  const effectiveText =
+    voiceNoteOutcome.kind === "transcribed" ? voiceNoteOutcome.text : input.text;
+  if (voiceNoteOutcome.kind === "transcribed") {
+    // Best-effort, same posture as every other archival/ledger write in this
+    // file: a failure here must never fail a turn that otherwise succeeds.
+    if (input.sourceMessageId !== null) {
+      await updateMessageBody(
+        deps.db,
+        input.sourceMessageId,
+        voiceNoteOutcome.text,
+      ).catch((err: unknown) => {
+        deps.log.error(
+          { err, senderJid: input.senderJid },
+          "voice: failed to persist the transcript back onto the archived message row",
+        );
+      });
+    }
+    if (deps.organizationId !== null) {
+      await recordUsage(deps.db, {
+        organizationId: deps.organizationId,
+        kind: "transcription",
+        model: "whisper-1",
+        costUsd: computeTranscriptionCostUsd(
+          voiceNoteOutcome.durationSeconds,
+          WHISPER_1_RATE_PER_MINUTE_USD,
+        ),
+      }).catch((err: unknown) => {
+        deps.log.error(
+          { err, senderJid: input.senderJid },
+          "agent: failed to record this voice note's transcription cost — the reply is unaffected",
+        );
+      });
+    }
+  }
+
   // Classify against any pending write-confirmation BEFORE constructing a
   // session — a PermissionRequest has no access to this chat message's
   // text, only confirmation.ts's pre-session check does (ADR 0011 §5).
   // Skipped entirely for an image-only message with no text — there is
   // nothing to classify a confirmation reply against.
-  if (input.text !== null) {
+  if (effectiveText !== null) {
     await checkPendingConfirmation(
       deps.db,
       deps.clock,
@@ -308,7 +457,7 @@ export async function runTurn(
       { log: deps.log },
       input.senderJid,
       input.chatId,
-      input.text,
+      effectiveText,
     );
   }
 
@@ -813,7 +962,7 @@ export async function runTurn(
     input.providerMessageId,
     input.group,
     input.capabilities,
-    input.text ?? "",
+    effectiveText ?? "",
     turnScope,
     groupJids,
     roleTierIds,
@@ -821,7 +970,7 @@ export async function runTurn(
     // network calls of its own, and recall needs the query vector rather than
     // the text (ADR 0014). `null` on any failure, which recall treats as
     // "keyword signals only".
-    input.text ? await (deps.embedder?.embed(input.text) ?? null) : null,
+    effectiveText ? await (deps.embedder?.embed(effectiveText) ?? null) : null,
     // Same cheap-model credentials the other classifiers use. Reranking only
     // fires when recall returned similarity-only rows, so most turns pay
     // nothing for it.
@@ -831,7 +980,7 @@ export async function runTurn(
       log: deps.log,
     },
   );
-  const prompt = buildTurnPrompt(context, input.text ?? "");
+  const prompt = buildTurnPrompt(context, effectiveText ?? "");
   const sendInput = await buildSendInput(prompt, input.image);
 
   const onPermission = buildPermissionHandler({
@@ -1039,13 +1188,14 @@ export async function runTurn(
 
   // Fired after the reply is already assembled, never before and never
   // gating it — memory.md's write path is explicitly "not latency-
-  // sensitive." `input.text` may be non-null while `sourceMessageId` is
-  // null (recording failed, or this was a redelivered duplicate — see
+  // sensitive." `effectiveText` (typed text, or a successfully transcribed
+  // voice note — plan 0005 Phase 8) may be non-null while `sourceMessageId`
+  // is null (recording failed, or this was a redelivered duplicate — see
   // `recordInboundMessage`'s doc comment); either way there is nothing to
   // extract against, so this is skipped rather than attempted with a
   // placeholder id.
   let memoryNote = "";
-  if (input.text !== null && input.sourceMessageId !== null) {
+  if (effectiveText !== null && input.sourceMessageId !== null) {
     const outcome = await extractMemoriesFromTurn(
       deps.db,
       deps.confirmationClassifier,
@@ -1055,7 +1205,7 @@ export async function runTurn(
         isGroup: input.isGroup,
         chatId: input.chatId,
         sourceMessageId: input.sourceMessageId,
-        messageText: input.text,
+        messageText: effectiveText,
         observedAt: input.sentAt,
         turn: turnScope,
       },

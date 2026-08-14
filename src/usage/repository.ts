@@ -8,7 +8,11 @@ import { and, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { usageRecords } from "../db/schema.js";
 
-export type UsageKind = "main_turn" | "classifier" | "embedding";
+export type UsageKind =
+  | "main_turn"
+  | "classifier"
+  | "embedding"
+  | "transcription";
 
 export interface RecordUsageInput {
   readonly organizationId: string;

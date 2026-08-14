@@ -194,6 +194,27 @@ Application layout — **built** vs *planned*:
   never a zero vector — a zero vector would rank every row as equally similar, which is worse than
   no signal at all; recall degrades to full-text plus trigram when this returns `null` or
   `OPENAI_API_KEY` is unset, never a required credential.
+- **`src/voice/`** (plan 0005 Phase 8, shipped 2026-08-14) - the `Transcriber` port, one method
+  (`transcribe`), same three-piece shape as `embeddings/` (`openai/` real adapter, `fake/` test
+  double). `openai/index.ts` calls `whisper-1` — chosen over OpenAI's own stated "recommended"
+  `gpt-4o-transcribe` specifically because only `whisper-1`'s response reports a real
+  `usage.seconds` duration (the newer models report token counts only), which this codebase needs
+  for both the length-cap disclosure and per-minute cost accounting; relative transcription
+  *accuracy* between the models was not independently verified. Two real bugs were caught by
+  running this file's own code against the live API rather than trusting docs or a single curl
+  check: WhatsApp's real `audio/ogg; codecs=opus` voice-note format is accepted by all three
+  transcription models despite OpenAI's docs omitting ogg/opus from their listed formats, but the
+  API rejects the codec parameter specifically (`400 Unrecognized file format`) — fixed by
+  `stripMimeTypeParameters`, which sends the base MIME type to OpenAI while every other use of
+  `mimeType` in this codebase keeps the full, accurate value. `turn.ts`'s `resolveVoiceNote`
+  transcribes lazily — only once the trigger gate has already decided to run a turn, the same
+  timing `InboundImage.download()` already established — then treats the transcript exactly like
+  typed text for every downstream purpose (the pending-confirmation classifier, the prompt itself,
+  recall's embedding, memory extraction), per `docs/plans/0001-unified-scope-model.md` §4.2's
+  already-settled 2026-08-13 reversal of the credential-extraction guard: a transcript gets no
+  special treatment beyond what typed text already gets. `transport/repository.ts`'s
+  `updateMessageBody` overwrites the archived row's placeholder body with the real transcript after
+  the fact, so a later chat-archive read sees real words, not `"[sent an audio message]"` forever.
 - **`src/attachments/`** - the `AttachmentStore` port: `put`/`get`/`delete` only, deliberately not a
   generic bucket client. `r2.ts` (Cloudflare R2, S3-compatible) is the only file allowed to import
   `@aws-sdk/client-s3` (`.oxlintrc.json`-enforced); `get` returns `null` for an evicted or

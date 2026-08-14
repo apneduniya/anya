@@ -79,3 +79,17 @@ export function computeTokenCostUsd(
 export function computeEmbeddingCostUsd(totalTokens: number): number {
   return (totalTokens / 1_000_000) * OPENAI_EMBEDDING_SMALL_RATE_PER_MTOK;
 }
+
+/** Plan 0005 Phase 8 (voice-note transcription). `ratePerMinute` is passed in
+ * rather than hardcoded here — `voice/openai/index.ts` owns which
+ * transcription model is actually in use and its own sourced rate
+ * (`WHISPER_1_RATE_PER_MINUTE_USD`), the same "the file that knows which
+ * model is calling owns the rate" split `computeTokenCostUsd` already
+ * follows for Haiku vs. Sonnet. `durationSeconds` must be the real figure
+ * the provider's own response reported, never estimated from file size. */
+export function computeTranscriptionCostUsd(
+  durationSeconds: number,
+  ratePerMinute: number,
+): number {
+  return (durationSeconds / 60) * ratePerMinute;
+}

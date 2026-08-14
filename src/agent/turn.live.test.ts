@@ -64,6 +64,11 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     whatsapp: null,
     attachmentStore: null,
     embedder: null,
+    // Not under test here — this file's own live test suite for voice-note
+    // transcription is `handle-message.live.test.ts`. `null` means every
+    // scenario reports transcription as unavailable, but no fixture scenario
+    // sends a voice note, so this never gets read.
+    transcriber: null,
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     // Not under test here — this file's own live test suite is
@@ -93,6 +98,7 @@ function turnInput(
     chatId: senderJid,
     text: "hello anya",
     image: null,
+    voiceNote: null,
     capabilities: new Set(),
     group: null,
     providerMessageId: null,

@@ -22,6 +22,7 @@ import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
 import { createOpenAiEmbedder } from "./embeddings/index.js";
+import { createOpenAiTranscriber } from "./voice/index.js";
 import type { ChapterGroup } from "./identity/groups.js";
 import {
   getChapterGroups,
@@ -277,6 +278,15 @@ async function start({
       ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
       : null;
 
+  // Plan 0005 Phase 8 (voice-note transcription) — same absent-means-
+  // degraded posture as `embedder` above, and the same OpenAI credential:
+  // `null` here means `turn.ts`'s `resolveVoiceNote` reports every voice
+  // note as unable to transcribe rather than failing the whole turn.
+  const transcriber =
+    config.model.openaiApiKey.length > 0
+      ? createOpenAiTranscriber({ apiKey: config.model.openaiApiKey }, { log })
+      : null;
+
   // Plan 0005 Phase 6, PR1: the one place the Pipedream adapter is
   // constructed (AGENTS.md rule 11) — everything downstream of
   // `messageHandlerDeps` reaches it only through the vendor-agnostic
@@ -316,6 +326,7 @@ async function start({
     mcpAccountSource,
     defaultCountry: config.phoneDefaultCountry,
     embedder,
+    transcriber,
     mainModel: config.model.main,
     provider,
     fallbackProvider,

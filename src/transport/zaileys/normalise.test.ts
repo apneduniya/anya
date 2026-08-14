@@ -3,6 +3,7 @@ import {
   toInboundAttachment,
   toInboundImage,
   toInboundMessage,
+  toInboundVoiceNote,
   toMessageKind,
 } from "./normalise.js";
 import type { ParsedMessageContext } from "./schema.js";
@@ -213,6 +214,131 @@ describe("toInboundImage", () => {
       },
     });
     await expect(image?.download()).resolves.toBe(bytes);
+  });
+});
+
+describe("toInboundVoiceNote", () => {
+  const download = async () => Buffer.from("fake-ogg-bytes");
+
+  it("carries a real ptt voice note through", () => {
+    const voiceNote = toInboundVoiceNote("audio", {
+      media: {
+        type: "audio",
+        mimetype: "audio/ogg; codecs=opus",
+        ptt: true,
+        buffer: download,
+      },
+    });
+    expect(voiceNote?.mimeType).toBe("audio/ogg; codecs=opus");
+  });
+
+  it("returns null for a shared (non-ptt) audio file — same kind, different ptt flag", () => {
+    expect(
+      toInboundVoiceNote("audio", {
+        media: {
+          type: "audio",
+          mimetype: "audio/mpeg",
+          ptt: false,
+          buffer: download,
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null for a non-audio chatType, even with ptt: true present", () => {
+    expect(
+      toInboundVoiceNote("text", {
+        media: { type: "audio", mimetype: "audio/ogg", ptt: true, buffer: download },
+      }),
+    ).toBeNull();
+  });
+
+  it("falls back to WhatsApp's own known ptt mimetype when the vendor reports null", () => {
+    const voiceNote = toInboundVoiceNote("audio", {
+      media: { type: "audio", mimetype: null, ptt: true, buffer: download },
+    });
+    expect(voiceNote?.mimeType).toBe("audio/ogg; codecs=opus");
+  });
+
+  it("carries fileSize through as sizeBytes when the vendor provides it", () => {
+    const voiceNote = toInboundVoiceNote("audio", {
+      media: {
+        type: "audio",
+        mimetype: "audio/ogg",
+        ptt: true,
+        fileSize: 54321,
+        buffer: download,
+      },
+    });
+    expect(voiceNote?.sizeBytes).toBe(54321);
+  });
+
+  it("defaults sizeBytes to null when the vendor omits fileSize", () => {
+    const voiceNote = toInboundVoiceNote("audio", {
+      media: { type: "audio", mimetype: "audio/ogg", ptt: true, buffer: download },
+    });
+    expect(voiceNote?.sizeBytes).toBeNull();
+  });
+
+  it("returns null when raw has no media field, or isn't an object, rather than throwing", () => {
+    expect(toInboundVoiceNote("audio", {})).toBeNull();
+    expect(toInboundVoiceNote("audio", null)).toBeNull();
+    expect(toInboundVoiceNote("audio", "not an object")).toBeNull();
+  });
+
+  it("returns null when media has no buffer() function", () => {
+    expect(
+      toInboundVoiceNote("audio", {
+        media: { type: "audio", mimetype: "audio/ogg", ptt: true },
+      }),
+    ).toBeNull();
+  });
+
+  it("the returned download() calls through to the vendor's buffer()", async () => {
+    const bytes = Buffer.from("ogg opus bytes");
+    const voiceNote = toInboundVoiceNote("audio", {
+      media: {
+        type: "audio",
+        mimetype: "audio/ogg",
+        ptt: true,
+        buffer: async () => bytes,
+      },
+    });
+    await expect(voiceNote?.download()).resolves.toBe(bytes);
+  });
+});
+
+describe("toInboundMessage — voiceNote field", () => {
+  it("carries a well-formed ptt voice note through", () => {
+    const message = toInboundMessage(fixture({ chatType: "audio" }), {
+      media: {
+        type: "audio",
+        mimetype: "audio/ogg; codecs=opus",
+        ptt: true,
+        buffer: async () => Buffer.from("ogg bytes"),
+      },
+    });
+    expect(message?.voiceNote?.mimeType).toBe("audio/ogg; codecs=opus");
+    // Still generically archivable through `attachment`, independently:
+    expect(message?.attachment?.kind).toBe("audio");
+  });
+
+  it("is null for a shared (non-ptt) audio file, even though attachment still carries it", () => {
+    const message = toInboundMessage(fixture({ chatType: "audio" }), {
+      media: {
+        type: "audio",
+        mimetype: "audio/mpeg",
+        ptt: false,
+        buffer: async () => Buffer.from("mp3 bytes"),
+      },
+    });
+    expect(message?.voiceNote).toBeNull();
+    expect(message?.attachment?.kind).toBe("audio");
+  });
+
+  it("is null for a text message with no media", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.voiceNote).toBeNull();
   });
 });
 

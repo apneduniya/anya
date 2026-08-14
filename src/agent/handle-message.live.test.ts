@@ -6,7 +6,7 @@
  * (`agent/fake/`) — no real WhatsApp socket, no real `claude` CLI.
  */
 import { randomUUID } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentSession, ProviderId, RockyEvent } from "@rocky-proxy/sdk";
 import type { SessionFactory } from "./rocky/index.js";
@@ -18,6 +18,7 @@ import {
   groupParticipants,
   messages,
   organizations,
+  usageRecords,
 } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { createFakeTransport } from "../transport/fake/index.js";
@@ -32,6 +33,7 @@ import {
 import { createMessageVolumeTracker } from "./message-volume.js";
 import { createChatMessageQueue } from "./message-queue.js";
 import { mentionOrCommandRule } from "./triggers.js";
+import { createFakeTranscriber } from "../voice/index.js";
 import { pipedreamServerName } from "../tools/pipedream/index.js";
 import { createPipedreamAccountSource } from "../tools/pipedream/account-source.js";
 import {
@@ -107,6 +109,9 @@ function baseDeps(
     // `attachment: null`, so `captureAttachment` no-ops regardless.
     attachmentStore: null,
     embedder: null,
+    // Overridable per scenario (`...overrides`) — the voice-note
+    // transcription tests below pass a real `createFakeTranscriber()`.
+    transcriber: null,
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     // Not under test here — this file's own live test suite is
@@ -140,6 +145,7 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     kind: "text",
     text: "@anya hello",
     image: null,
+    voiceNote: null,
     attachment: null,
     isMentioned: true,
     isCommand: false,
@@ -569,6 +575,190 @@ describe("handleIncomingMessage", () => {
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya sees a picture!");
+  });
+
+  describe("voice-note transcription (plan 0005 Phase 8)", () => {
+    function voiceNoteMessage(
+      overrides: Partial<InboundMessage> = {},
+      voiceNoteOverrides: Partial<
+        NonNullable<InboundMessage["voiceNote"]>
+      > = {},
+    ): InboundMessage {
+      return groupMessage({
+        text: null,
+        kind: "audio",
+        voiceNote: {
+          mimeType: "audio/ogg; codecs=opus",
+          sizeBytes: 12_345,
+          download: async () => Buffer.from("fake-ogg-opus-bytes"),
+          ...voiceNoteOverrides,
+        },
+        ...overrides,
+      });
+    }
+
+    it("a successfully transcribed voice note is treated exactly like typed text — same reply, same archived body", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const events: RockyEvent[] = [
+        { type: "text_delta", text: "Got it, I'll add that to the agenda." },
+        { type: "result", subtype: "success", isError: false },
+      ];
+      const { factory } = createFakeRockySession({ events });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          transcriber: createFakeTranscriber({
+            text: "please add the venue change to the agenda",
+            durationSeconds: 8,
+          }),
+        }),
+        voiceNoteMessage(),
+      );
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
+
+      expect(transport.sentMessages).toHaveLength(1);
+      expect(transport.sentMessages[0]?.text).toBe(
+        "Got it, I'll add that to the agenda.",
+      );
+
+      // Archived exactly like typed text — plan 0001 §4.2's already-settled
+      // "a transcript gets no special treatment" reasoning, made concrete:
+      // the row's body carries the real transcript, not the placeholder a
+      // never-transcribed voice note leaves behind.
+      // Matched by body content, not position — other tests in this file
+      // insert their own rows into the same `groupJid` chat, so "the first
+      // (or last) row" is not reliably *this* test's row.
+      const [row] = await handle.db
+        .select({ body: messages.body, kind: messages.kind })
+        .from(messages)
+        .where(
+          eq(messages.body, "please add the venue change to the agenda"),
+        );
+      expect(row?.kind).toBe("audio");
+      expect(row?.body).toBe("please add the venue change to the agenda");
+    });
+
+    it("a voice note over the length cap gets a deterministic refusal — no session is ever created", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory, recorder } = createFakeRockySession({ events: [] });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          transcriber: createFakeTranscriber(),
+        }),
+        voiceNoteMessage(
+          {},
+          // Comfortably over turn.ts's MAX_VOICE_NOTE_BYTES (3 MiB).
+          { sizeBytes: 10 * 1024 * 1024 },
+        ),
+      );
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
+
+      expect(transport.sentMessages).toHaveLength(1);
+      expect(transport.sentMessages[0]?.text).toContain("bit long");
+      // No model session was ever spun up for a note this codebase already
+      // knows it will refuse — the deterministic-refusal path returns before
+      // any session is created, the same posture the usage-cap block above
+      // this one in turn.ts already established.
+      expect(recorder.providerIdsRequested).toEqual([]);
+    });
+
+    it("a voice note the transcriber can't transcribe gets an honest, deterministic reply — never silently dropped", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory, recorder } = createFakeRockySession({ events: [] });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          transcriber: createFakeTranscriber({ failing: true }),
+        }),
+        voiceNoteMessage(),
+      );
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
+
+      expect(transport.sentMessages).toHaveLength(1);
+      expect(transport.sentMessages[0]?.text).toContain("couldn't");
+      expect(recorder.providerIdsRequested).toEqual([]);
+    });
+
+    it("a voice note with no transcriber configured degrades to the same honest reply as a provider failure", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory, recorder } = createFakeRockySession({ events: [] });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, { transcriber: null }),
+        voiceNoteMessage(),
+      );
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
+
+      expect(transport.sentMessages).toHaveLength(1);
+      expect(transport.sentMessages[0]?.text).toContain("couldn't");
+      expect(recorder.providerIdsRequested).toEqual([]);
+    });
+
+    it("records the real transcription cost against the org-wide usage ledger", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const events: RockyEvent[] = [
+        { type: "text_delta", text: "Noted." },
+        { type: "result", subtype: "success", isError: false },
+      ];
+      const { factory } = createFakeRockySession({ events });
+
+      const before = await handle.db
+        .select({ costUsd: usageRecords.costUsd })
+        .from(usageRecords)
+        .where(
+          and(
+            eq(usageRecords.organizationId, organizationId),
+            eq(usageRecords.kind, "transcription"),
+          ),
+        );
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          // `baseDeps`'s own default `organization` already uses this same
+          // `organizationId` — no override needed.
+          transcriber: createFakeTranscriber({ durationSeconds: 60 }),
+        }),
+        voiceNoteMessage(),
+      );
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
+
+      const after = await handle.db
+        .select({ costUsd: usageRecords.costUsd, model: usageRecords.model })
+        .from(usageRecords)
+        .where(
+          and(
+            eq(usageRecords.organizationId, organizationId),
+            eq(usageRecords.kind, "transcription"),
+          ),
+        );
+
+      expect(after.length).toBe(before.length + 1);
+      const newest = after[after.length - 1];
+      expect(newest?.model).toBe("whisper-1");
+      // 60 seconds = 1 minute at $0.006/min.
+      expect(newest?.costUsd).toBeCloseTo(0.006, 6);
+    });
   });
 
   describe("trigger-rule pipeline (ADR 0013)", () => {
