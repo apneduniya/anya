@@ -111,8 +111,15 @@ export {
  * renamed that tool to `"Agent"` at some point, which had silently made the
  * old entry inert. Kept `"Task"` alongside `"Agent"` (a name that no longer
  * exists is a harmless no-op here) and added every other built-in and
- * deferred tool observed on that install. Same staleness risk applies to this
- * list too — it is a point-in-time transcription, not a generated one.
+ * deferred tool observed on that install, **except `"Skill"`** — Phase 6's
+ * own skills loader (`agents/…`, `.claude/skills/`) depends on the model
+ * being able to call it, so blocking it here would silently defeat the
+ * feature it was added alongside. Safe to leave callable: a skill body is
+ * prose, same as a memory or the persona file (core rule 8, and SK3 in plan
+ * 0005's own risk table) — it cannot itself grant a capability, since actual
+ * tool access is still gated by `permittedTools`/`permissions.ts` regardless
+ * of what a skill's text suggests. Same staleness risk applies to the rest
+ * of this list — it is a point-in-time transcription, not a generated one.
  */
 export const DENIED_BUILTIN_TOOLS = [
   "Bash",
