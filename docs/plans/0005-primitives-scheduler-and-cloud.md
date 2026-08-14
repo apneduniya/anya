@@ -1,0 +1,610 @@
+# Plan 0005 — Generalized scheduler, the four primitives, breadth, and going to production
+
+- **Status:** draft — research complete, phases not yet started. Written against the code as it
+  exists, same discipline as plan 0001 (`file:line`, not recalled).
+- **Baseline verified 2026-08-14**, by reading source directly: `src/scope/{types,visible,grants,audience,share}.ts`,
+  `src/agent/{capabilities,permissions,confirmation}.ts`, `src/scheduler/tick.ts`,
+  `src/tools/automations/*`, `src/db/schema.ts` (18 tables), `package.json`, `docs/decisions/*` (14
+  ADRs, 0001–0014), `docs/plans/0001–0004`. No `src/rules/` directory exists. No browser, shell-exec,
+  embedding, or deploy tooling of any kind exists in `package.json` or `src/`.
+- **Purpose:** plan 0001 built the scope model; plan 0002 catalogued the gap against OpenClaw; plan
+  0004 built one narrow-tool-surface automation feature on top of both. This plan is what's left to
+  close the gap plan 0002 named, in build order, plus the one thing no prior doc covers at all:
+  actually running this somewhere.
+
+## 0. What's already true — verified, not assumed
+
+| Claim | Evidence |
+|---|---|
+| Scope model (`TurnScope`, `ResourceScope`, `Asker`, `Grant`, `visibleTo` = `isEntitled` ∧ `roomAllows`) is built and load-bearing across memory, archive, Pipedream connections, and automation shares | `src/scope/types.ts`, `src/scope/visible.ts:82-89`, consumed in `src/agent/capabilities.ts:228` |
+| Three-layer tool enforcement (server omission → `permittedTools`/`preApprovedTools` split → `PermissionHandler` confirmation gate) works end-to-end, including a documented past failure mode where layer 2 silently suppressed layer 3 | `src/agent/capabilities.ts:112-143`, `src/agent/permissions.ts:127-171`, plan 0001 "What the mock walkthrough found" #1 |
+| Confirmations are `(contactJid, chatId)`-scoped and race-safe via a guarded conditional update | `src/agent/permissions.ts:238-260` |
+| `"immediate"` is a real, third tool classification — mutating, ungated, used only where delay is the harm and effect is stated in the same turn | `src/tools/automations/tool-classification.ts`, plan 0001 "P4b" undo section |
+| A generic scheduler exists, but it is narrowly scoped to one feature | `src/scheduler/tick.ts` — polls `automations`/`automation_events` only, croner-based, level-triggered, guarded-claim (lines 75-129) |
+| `src/rules/` (hardcoded proactive rules — core rule 1's home) **does not exist** | `find src/rules` → empty; AGENTS.md's own module table lists it as *planned* |
+| Zero primitives exist: no shell-exec, no browser automation, no general filesystem workspace | grep across `src/` and `package.json` for `child_process`/`execa`/`playwright`/`puppeteer`/`browser-use` → nothing except doc comments describing the *plan* |
+| No credential broker, no usage/cost tracking of any kind | no matching table in `src/db/schema.ts`'s 18 tables; no matching module under `src/` |
+| No deploy tooling of any kind | `find . -iname "*deploy*"` (excluding node_modules/.git) → empty |
+| ADR 0004 (AWS `ap-south-1`, disposable VM, borrowed account) is **decided but not executed** — no instance, no IaC, no runbook exists yet | `docs/decisions/0004-hosting-on-borrowed-aws.md`; absence confirmed above |
+| Semantic memory search is **separately decided** (ADR 0014, OpenAI `text-embedding-3-small` via a port, `pgvector`) and is orthogonal to this plan | `docs/decisions/0014-semantic-memory-search.md` |
+| **Composio is dead. Pipedream is the single, fully-built integration surface** — plan 0001 Q3's 2026-08-12 "Composio is primary" decision was superseded one day later. `tools/pipedream/` + `tools/connections/` (plan 0003, all 5 phases ✅ done, verified live 2026-08-13) is what's actually running; Composio was re-evaluated and explicitly rejected for having no machine-readable read/write signal ("a prompt is not a boundary") | `docs/research/platform-research.md` §28.3, §28.5; `docs/plans/0003-pipedream-integration.md`; zero `composio` matches anywhere in `src/` |
+| Pipedream is **not** behind a port — every call site imports `tools/pipedream/index.js` directly, violating rule 11 ("no vendor type crosses a module boundary"). This was already named and left open by plan 0003 itself | `docs/plans/0003-pipedream-integration.md` §5 edge case 13; `src/agent/capabilities.ts:37-39` |
+| **Verified 2026-08-14, primitives research.** Claude Code's own CLI has a real, settings-file-configured sandbox (bubblewrap/Seatbelt → Docker → gVisor → Firecracker/VM tiers, `sandbox.credentials: deny\|mask` with TLS-terminating proxy injection) — genuinely reusable for Phase 4 rather than a bespoke exec broker, **but** the settings-file flag isn't wired through the vendored CLI provider yet | `code.claude.com/docs/en/sandboxing`, `.../settings#sandbox-settings`; `vendor/rocky-proxy/claude/src/options.ts:81` has `providerOptions` passthrough, `vendor/rocky-proxy/claude-cli/src/options.ts` does not |
+| **Verified 2026-08-14.** `src/agent/capabilities.ts:98`'s `DENIED_BUILTIN_TOOLS` currently blocks the CLI's entire native toolset (`Bash`, `Read`, `Write`, `Edit`, etc.) unconditionally — re-enabling `Bash` selectively per capability, once sandboxed, is architecturally consistent with how every other tool here is gated | `src/agent/capabilities.ts:98` |
+| **Verified 2026-08-14, real codebases read directly, not recalled.** OpenClaw's filesystem workspace is per-agent but not hard-sandboxed by default; its browser tool uses an ambient, persistent Chromium profile with no ownership check ("different directories, trust the OS"); "Hermes" is two distinct real Nous Research products — the Hermes LLM line, and a separate "Hermes Agent" (Feb 2026) whose browser tool, built on `vercel-labs/agent-browser`, **does** have a real ownership check (`_session_info_owned_by_task`) that OpenClaw lacks | `docs.openclaw.ai/concepts/agent-workspace`; `extensions/browser/src/browser/chrome.ts`; Nous Research Hermes Agent release notes, Feb 2026; `vercel-labs/agent-browser` source (`--profile <path>`, no ownership check at that layer) |
+| **Confirmed 2026-08-13/14.** No secret-redaction guard exists anywhere in `src/memory/*.ts` today — a stated credential (e.g. "my WiFi password is X") is recalled verbatim, matching your explicit instruction that this must stay true. `lib/logger.ts`'s `REDACT_PATHS` only redacts Anya's own system secrets in logs, never `memories.content` | grep across `src/memory/*.ts` for a redaction guard → none; `lib/logger.ts`'s `REDACT_PATHS` scope confirmed narrow |
+
+## 1. Phase ordering, and why it differs from plan 0001's original sequence
+
+Plan 0002 §9 already reordered plan 0001's Phases 5→6 ahead of primitives-before-scheduler, on the
+finding that scheduler/rules was "the largest verified gap." This plan keeps that reordering and adds
+one more move: **the credential broker and usage tracking are pulled out of "Phase 5 — Primitives"
+and made their own gating phase**, because plan 0002 itself says outright that shipping bash or
+browser without them first is "how a month's budget disappears" (§9.3). A phase you can't turn off
+once it ships is not a phase to ship optimistically.
+
+| Phase | Name | Depends on |
+|---|---|---|
+| 1 | Generalized scheduler + `rules/` | Scope (done) |
+| 2 | Filesystem workspace | Scope (done) — **✅ shipped 2026-08-14** |
+| 3 | Credential broker + usage tracking | Filesystem (as first thing worth metering) — **narrowed 2026-08-14 to gate shell/exec only** |
+| 4 | Shell / exec | Phase 3 |
+| 5 | Browser automation | **Phase 2 only, as of 2026-08-14** — no longer depends on Phase 3's broker; ambient per-scope profile design removes that dependency entirely (see Phase 5's Goal) |
+| 6 | Breadth — skills loader + Pipedream port | None for the port half; skills mostly wrap primitives |
+| 7 | Cloud deployment | Independent — could run in parallel with 1-2, should complete before 3-5 given the credential-exposure stakes ADR 0004 already named |
+| 8 | Deferred polish | Independent, smallest, do opportunistically |
+
+⚠️ **Decision needed:** whether Phase 7 (cloud) runs *before* Phases 3-5 or in parallel. Running
+primitives-with-live-credentials in local dev first is lower-stakes for iteration but means the
+credential broker gets designed against a dev environment's threat model, then re-validated once
+real infra exists. Recommend: Phase 7 substantially done (a real disposable VM, real secret
+handling) *before* Phase 3 ships anything that touches a real credential, since ADR 0004 was
+explicit that "the account administrator can read the instance's memory and disk" — that fact
+should shape the broker's design, not be retrofitted onto it.
+
+---
+
+## Phase 1 — Generalized scheduler + `rules/`
+
+### 🔴 Re-researched 2026-08-14 (second pass) — a blocker in here that the first draft missed entirely
+
+Re-verifying this phase before touching code surfaced something the first draft of this plan got
+wrong by omission, not by asserting a false fact: it treated "build a real hardcoded rule" as a
+small, obvious follow-on to generalizing the scheduler. **It is not**, and the reason is load-bearing
+enough that it changes what "Phase 1" can honestly mean this week.
+
+`agents/architecture/lifecycle-and-guardrails.md` — the design doc `src/rules/` is supposed to
+implement — names exactly six rules, gated by an `EventState` FSM (`draft → announced → promoting →
+imminent → live → wrapping → reported → archived`/`cancelled`) that the doc says "must persist to
+Postgres and be inspectable in SQL." I checked whether that persistence exists. **It does not, and it
+was removed on purpose, the same day as several other things this project tore out:**
+
+- `docs/decisions/0005-event-lifecycle-and-human-visible-state.md` — the ADR that specified this
+  exact FSM — was updated 2026-08-14 with its own admission: *"the `events`/`event_checkpoints`/
+  `rule_firings`/`outbox` tables this decision produced were confirmed empty and dropped — no
+  reconciliation loop, scheduler rule-evaluation, or Notion sync ever wrote to them."* Confirmed
+  independently: none of those four tables exist in `src/db/schema.ts`'s 18 tables.
+- Three of the six named rules — `mention_spike`, `negative_cluster`, `engagement_anomaly` — need
+  mention/sentiment history with a rolling baseline ("`engagement_anomaly` must stay silent until
+  ≥5 prior events exist"). That data source, `src/social/listen/` + `src/insights/` +
+  `mentions`/`mention_handles`, was **removed entirely, also 2026-08-14** (AGENTS.md's own note).
+  There is nothing left for these three rules to read.
+- `token_expiring` was written against a world where Anya held Notion's integration token directly
+  and had to watch it expire. That world is also gone: Pipedream is the broker now (plan 0003), it
+  stores and refreshes OAuth tokens itself, and `pipedream_connections` exposes no expiry column at
+  all (checked: `connectedAt`/`revokedAt` only) — there is nothing for this rule to read either.
+- That leaves `owner_missing` and `task_overdue` as the only two rules with a live data source at
+  all (the org's connected task-tracking app, via Pipedream, per AGENTS.md's updated rule 4) — but
+  both are still defined *relative to an event's FSM state* ("announced", "promoting", "imminent"),
+  and that FSM has no persistence to gate on either.
+
+**So: every rule this codebase's own design doc names is either fully blocked (no event-state to
+gate on) or entirely moot (its data source or its whole premise was removed the same day the events
+schema was). This is not a gap I can fill by writing plausible-looking code — doing so would mean
+either quietly reviving a data model that was deliberately, recently torn out, or inventing a rule
+nobody asked for. Both are exactly the hallucination you told me to avoid, so I'm stopping here and
+asking rather than picking one.**
+
+### Three ways to actually proceed — genuinely open, not a rhetorical question
+
+| Option | What it means | Cost |
+|---|---|---|
+| **A — Revive a minimal event/state concept** | A new, smaller `events` table (not the old four-table set) just for `src/rules/` to gate on, scoped to only what a rule needs, not the full mirrored-to-Notion design ADR 0005 originally specified | Real schema + migration work, and it partially reverses a deliberate 2026-08-14 removal — needs your explicit sign-off given that removal was intentional |
+| **B — Build FSM-free rules instead** | Rules that don't need "which state is this event in" at all — e.g. a periodic, stateless check against the connected task-tracking app ("any task with no owner, checked daily, no event-lifecycle gating"), or an operational check with no event concept whatsoever | Smaller, ships faster, but abandons the specific six-rule catalog the design doc names — `mention_spike`/`negative_cluster`/`engagement_anomaly` stay permanently out of reach without their removed data source regardless of which option is picked |
+| **C — Plumbing only, this phase** | Build and ship the generalized scheduler infrastructure (the part with zero invented business logic) now; leave "what the first real rule is" as its own follow-up decision, not folded into this phase | Safest, matches "don't hallucinate" literally, but means Phase 1's own stated exit criterion ("at least one real hardcoded rule running") doesn't get met this phase — I'd revise the exit criterion rather than fake it |
+
+**My honest recommendation: C now, A or B decided separately once you've seen this.** I did not
+pick one and start coding, because A quietly reverses a deliberate decision and B redefines what
+"the rules system" even means — both are yours to make, not mine to assume.
+
+### What changes vs. today (the part with no open question — safe to build regardless of A/B/C)
+
+`src/scheduler/tick.ts` currently has exactly two due-checks, both automations-specific
+(`triggerKind === "schedule" | "event"`, `src/scheduler/tick.ts:80-116`). Generalizing the poller's
+core loop to be trigger-kind-agnostic — so whatever rules turn out to be (A or B above) can register
+against the same claim/idempotency machinery `automations` already uses — needs no answer to A vs. B
+to start, because it changes zero business logic and zero automation behavior. Verified this is safe
+to isolate: `src/scheduler/tick.live.test.ts` (483 lines) exercises the full current pipeline and
+should pass byte-for-byte unchanged after this refactor, which is itself the acceptance test.
+
+### Edge cases — net-new only (P1–P14 in plan 0002 §8 already cover the scheduler's overlap/DST/cap/injection scenarios and are not repeated here)
+
+| # | Scenario | Best → worst | Handling |
+|---|---|---|---|
+| R1 | A hardcoded `rules/` rule (once A/B is decided) and a user's automation both want to fire in the same tick | Best | Independent claims on independent rows — no shared mutable state, so no interference |
+| R2 | The no-model "system event" payload type (plan 0002's cheapest path) is used for a reminder that needs zero model call | Best | Deterministic template render, no Claude turn at all — cheapest and fastest path, and the one most likely to be skipped by mistake if not built explicitly |
+| R3 | A heartbeat tick finds nothing to do | Good | No-op, logged at debug, never a spoken message — rule 1 still governs |
+| R4 | A heartbeat tick's batched check *does* find something worth surfacing | Good | Still routes through core rule 1's deterministic trigger — the heartbeat schedules the *check*, never the *decision to speak* |
+| R5 | Two ticks overlap because a previous tick is still running past the poll interval | Bad | Needs an explicit reentrancy guard beyond per-row claims — a slow tick and a fresh tick both scanning `loadActiveAutomations` is wasted work, not a correctness bug, but should be logged, not silent |
+| R6 | A standing intent ("when the venue is confirmed, tell the group") has no expiry | Bad | Named in plan 0002 P14 as accumulating invisible debt — must add a TTL or an explicit revoke path whenever standing intents are actually built (depends on A/B) |
+| R7 | A hook (internal extension point, not user-installable) throws during a lifecycle event | Bad | Must not take down the triggering turn — hooks are best-effort side channels, never on the critical path of a reply |
+| R8 | Someone reads `agents/architecture/lifecycle-and-guardrails.md` and assumes the six-rule catalog is buildable today | Bad | It isn't — this doc is now stale relative to the 2026-08-14 removals and needs its own correction pass once A/B/C is decided, same as plan 0001/0002's Composio rows needed one this session |
+| R9 | **Worst:** Option A is picked, and the new minimal `events` table quietly grows back into the full four-table mirrored-to-Notion design ADR 0005 originally specified | Worst | ADR 0005's own removal note says the *reasoning* for the original design was never wrong, only unused — so "minimal" has to be a real, stated scope boundary (e.g. "state only, no Notion mirror, no mention cache"), not a promise that erodes the first time someone wants one more field |
+| R10 | A rule's dedupe key collides with an unrelated rule's key | Worst | Silent dedupe-suppression of a real, distinct event. Keys must be namespaced per rule/automation id, never a bare content hash |
+
+### Exit criteria — revised to match option C, pending your answer on A vs. B
+
+For the plumbing alone (buildable now): the generalized `runSchedulerTick` core passes the existing
+483-line live test suite unchanged, with no automation-visible behavior difference, and the loop
+structure is provably extensible (a fake/test-only trigger kind can be registered and fires
+correctly) without yet claiming a real rule exists. "At least one real hardcoded rule running" moves
+to whichever of A/B gets decided, as its own follow-up exit criterion.
+
+---
+
+## Phase 2 — Filesystem workspace
+
+### ✅ Shipped 2026-08-14 — `src/workspace/`
+
+### Goal
+
+The first of the three unbuilt primitives, and deliberately first because plan 0001 §5 sequences
+filesystem before bash before browser, and because a workspace is what makes the other two primitives
+useful at all — the shape everything else in Phase 3-5 gets tested against before real credentials or
+real network egress are on the table.
+
+### Design — corrected from the previous draft, which modelled scope as private/group only
+
+**A scope is not just private-or-group.** `scope/types.ts`'s `ResourceScope` has four kinds
+(`private`/`group`/`organisers`/`internal`), and on top of any of them `scope_grants` can widen access
+to a specific person, a specific role, or a specific group — the identical vocabulary memory and
+message sharing already use (ADR 0015). The workspace primitive reuses this exactly rather than
+inventing a private/group-only shape: a new `workspaces` table (one row per serialized scope,
+`scope` unique) gives every one of the four scope kinds — and, via `scope_grants.resource_kind =
+'workspace'`, every grant subject kind — its own workspace, sharable the same way a memory is
+shareable. `getOrCreateWorkspaceId` is idempotent (guarded by the unique index, insert-race handled
+via `onConflictDoNothing` + re-select) and `canAccessWorkspace` answers visibility by loading that
+scope's grants and applying `scope/visible.ts`'s `isEntitled`/`roomAllows` — plus one addition, below.
+
+**Real bug found while building this, not just a design note:** `visibleTo`'s `roomAllows` half takes
+no grants argument, so on its own it can never let a group-subject grant make a *private* workspace
+speakable inside that group's turn — `memory/repository.ts` and `archive/repository.ts` both handle
+this at the SQL level by OR-ing `grantedIntoGroup` onto their room clause, and `canAccessWorkspace`
+would have silently lacked that half (an organiser sharing a private workspace "with group X" would
+work in DMs but never actually surface in group X). Fixed by mirroring the same rule against the
+already-loaded grants array. Caught by a live-DB test, not a design review — worth remembering next
+time a new resource kind reuses `visibleTo` directly instead of the SQL fragments.
+
+Filesystem layout: one directory tree per scope (`workspaceDirName` — `private:<jid>`, `group:<jid>`,
+`organisers`, `internal`), under one configured root (`ANYA_WORKSPACE_ROOT_DIR`). A group scope's
+workspace is genuinely shared by everyone currently in that group — two members can clobber each
+other's files — stated as the cost, not hidden, unchanged from the original draft.
+
+**Path safety is two independent checks, not one.** `paths.ts`'s `resolveWithinWorkspace` is a pure
+string-level check (rejects empty paths, absolute paths, and `..`-traversal via `path.resolve` +
+prefix comparison with the trailing separator, so a sibling directory that merely shares a string
+prefix — `private:owner` vs. `private:owner-evil` — isn't wrongly admitted). `store.ts`'s
+`realPathEscapesRoot` is the second, independent check: it resolves through real symlinks via
+`fs.realpath`, because a symlink *created inside* the workspace pointing outside it passes the pure
+string check but not this one — verified against OpenClaw's own real fix for exactly this bug class
+(`extensions/browser/src/browser/chrome.ts`'s bind-mount double-validation). Getting this second check
+right took three real iterations (see below) — a first version wrongly flagged a workspace's own root
+as "escaped" whenever a sibling scope's workspace already existed on disk, because walking upward from
+a nonexistent candidate has to stop exactly at the scope's own root boundary, not continue into the
+shared base directory above it.
+
+Quota (`ANYA_WORKSPACE_QUOTA_BYTES`, default 500MB) is checked **before** a write completes, via a
+recursive directory-size walk — refusing the write up front is the only version of this that can't
+leave a workspace sitting over quota, versus writing-then-rolling-back which races with itself.
+
+### Edge cases — plan 0001 already covers S21 (shared-drive semantics) and S23 (orphaned workspace); net-new below
+
+| # | Scenario | Best → worst | Handling |
+|---|---|---|---|
+| FS1 | A turn writes a file, a later turn in the same scope reads it | Best | Persistence *is* the point — this is what "workspace" means over a stateless per-turn session |
+| FS2 | A private-scope workspace is asked to write outside its own root (`../../other-scope/`) | Good (if caught) | `paths.ts`'s string-level check — verified in `paths.test.ts` against literal `..`, absolute paths, and a same-string-prefix sibling scope |
+| FS2b | A symlink is created *inside* the workspace pointing to a path outside it, then read | Bad (if missed) | `store.ts`'s `realPathEscapesRoot` — a pure string check alone passes this; real `fs.realpath` resolution is what catches it. Live-proved in `store.test.ts` with a real symlink |
+| FS3 | Two scopes' workspaces need to be distinguished by an automation that also uses a browser/bash account in a *different* named scope | Bad if conflated | A workspace path must encode scope unambiguously — `workspaceDirName` does this by construction (serialized `ResourceScope`, no two distinct scopes collide) |
+| FS4 | Workspace disk usage grows unbounded (screenshots, downloaded files, generated docs) | Bad | Per-scope quota enforced before write completes (`WorkspaceQuotaExceededError`), not just a global disk alarm |
+| FS5 | A file is written that is itself a credential (someone pastes an API key into a file Anya is asked to create) | Bad | Same posture as plan 0001 §4.2's secret-intake: the workspace is not exempt from the "not here, DM me" redirect just because it's a file instead of a chat message — **still unbuilt**, tracked as an MCP tool-server-layer item, not part of the pure store shipped so far |
+| FS6 | The workspace root itself is misconfigured to overlap with application code or `.env` on the host | Bad | Configured, non-overlapping mount (`ANYA_WORKSPACE_ROOT_DIR`), verified at boot by `config/index.ts`'s zod schema — not assumed from a path string |
+| FS7 | A grant widens a private workspace to a group, then someone in that group asks for it *inside* the group chat | Bad (if missed) | The room-widening fix above — live-tested in `access.live.test.ts` (`canAccessWorkspace` denies before the grant, admits inside the group's own turn after it, still denies in an unrelated group) |
+| FS8 | The host VM is lost or migrated (ADR 0004 treats it as disposable) and the workspace directory tree was never backed up | Worst | **Not optional, per your explicit instruction 2026-08-14** — the workspace is real, potentially-hours-of-work user data (files, and later browser profiles), not a cache. A backup/restore path must exist before this ships to any real chapter, not deferred to Phase 7 as an afterthought. **Still open**: mechanism (periodic tar+upload to the same object storage `attachments/` already uses, vs. a filesystem-level snapshot) — needs a decision, tracked in §2 below |
+
+### Exit criteria
+
+✅ A live test creates a workspace, reads it back, keeps two scopes' files fully separate, rejects a
+literal traversal and a real symlink escape, enforces the quota before a write completes, and reports
+usage across nested files (`src/workspace/{paths,store}.test.ts`, `src/workspace/{repository,access}.live.test.ts` —
+all passing). ⬜ Still needed before this phase is fully done: the MCP tool-server layer (FS5's
+secret-intake check belongs there, not in the pure store), and the backup/restore mechanism (FS8).
+
+---
+
+## Phase 3 — Credential broker + usage/cost tracking
+
+### Goal
+
+**Scope narrowed 2026-08-14: this phase now gates shell/exec only, not browser.** The original draft
+assumed both later primitives needed broker-injected credentials. Phase 5's corrected design (an
+ambient, persistent browser profile the human logs into directly, never a broker-injected session)
+removes that dependency for browser entirely — a real, deliberate departure, not an oversight, see
+Phase 5's Goal section. What follows is unchanged for shell/exec, where broker-injection remains the
+right model (a script can read an env var or file; a browser's ambient cookie jar is what a human's
+own login already looks like, so there's nothing to inject in the first place).
+
+Two independent systems bundled into one phase because shell shouldn't ship without either:
+
+1. **Credential broker with egress injection** (plan 0001 §3.3, S22/S24; plan 0002 P17) — a scoped
+   account's secret is never placed inside a filesystem/bash/browser sandbox. It is injected by the
+   broker at the moment of use (e.g. into an outbound HTTP header, or a browser's cookie jar right
+   before navigation) and never written to a path or environment variable the sandbox can read back.
+2. **Usage/cost tracking**, per plan 0002 §5's `usage-tracking` row — a per-person (and probably
+   per-organization) cap, checked **before** a metered turn starts, not after.
+
+### Design decisions genuinely open — this phase cannot be scoped further without them
+
+⚠️ **Broker implementation.** Three real options, none chosen yet:
+- A dedicated secrets store (AWS Secrets Manager, since Phase 7 is already AWS) with the app process
+  granted only "use this secret to sign one outbound request" via a short-lived STS-style credential,
+  never the raw secret.
+- A self-hosted encrypted table (`pgcrypto` on a new `broker_credentials` table) with the broker logic
+  living in-process — simpler, no new vendor, but the app process itself then holds the decryption
+  key, which weakens "the sandbox never holds a reusable secret" if the sandbox and the broker share
+  a process boundary that isn't actually enforced by the OS.
+- A real secrets-broker product (Vault, Infisical) — rule 11 says a vendor needs a port and a reason;
+  this is the heaviest option and probably overkill for one chapter's bot.
+
+Recommend option 1 if Phase 7 lands AWS first (reuses IAM rather than inventing a second auth
+system); option 2 as the pragmatic fallback if cloud timing slips. **This needs your call, not
+mine** — it is exactly the kind of "adding a vendor" decision rule 11 reserves for an explicit record.
+
+⚠️ **Usage cap unit and numbers.** Token count? Dollar cost via the Anthropic API's own usage
+reporting? Per-person, per-domain, per-organization, or all three layered? What happens at the cap —
+hard block, or a warn-then-block with a grace window? None of this is decided anywhere in the repo.
+
+⚠️ **Who can see/reset a usage cap.** Almost certainly needs its own capability key (a `manage_usage`
+shape, following the `manage_roles`/`manage_connections` precedent) — but that's a new addition to
+`identity/capabilities.ts`'s `CAPABILITY_KEYS`, which is a deliberate, reviewed list (ADR 0008), not
+something to add casually.
+
+### Edge cases
+
+| # | Scenario | Best → worst | Handling |
+|---|---|---|---|
+| CB1 | A bash/browser call needs an org-wide account's credential | Best | Broker injects at point of use; the sandbox process never sees the plaintext value |
+| CB2 | Two named accounts exist in the same scope (chapter LinkedIn + a dev-blog login) | Good | Broker keys by named account, never by scope alone — plan 0001 R-A3 restated |
+| CB3 | Usage cap is hit mid-turn | Bad | Finish the current turn, block the next — plan 0002 P31, never leave a half-done side effect |
+| CB4 | The usage-tracking system itself fails (DB blip, metering bug) | Bad | Fail closed on primitive tiers (bash/browser/broker-backed calls), fail open on read-only tools — plan 0002 P32, so a metering outage silences the risky half only, never all of Anya |
+| CB5 | A credential is revoked while a long-running bash/browser task is mid-flight | Bad | Fails and reports — plan 0002's A19 restated at the primitive layer, not just the automation layer |
+| CB6 | Someone with `manage_usage`-equivalent authority resets another person's cap without their knowledge | Bad | Needs an audit row, same posture as every other capability-gated write — silent resets are how a cap becomes theatre |
+| CB7 | An automation and a live chat turn both draw from the same organization-wide usage pool concurrently | Bad | Cap-check-then-decrement needs the same guarded-conditional-update race safety `claimScheduleRun`/`resolveConfirmation` already use — a naive read-then-write here reintroduces the exact TOCTOU bug ADR 0011 already found and fixed once for confirmations |
+| CB8 | **Worst:** the broker itself is compromised (host-level access, per ADR 0004's own admitted risk) | Worst | No technical fix at the broker layer alone — ADR 0004 already named this ("the account administrator can read the instance's memory and disk"); mitigation is scoped, revocable, non-personal credentials only, stated there and unchanged here |
+
+### Exit criteria
+
+A live test shows a bash call using a named credential with the plaintext value never appearing in
+the sandbox's own filesystem or env; a usage cap live-tested to actually block a call before it
+starts, and to fail closed on a simulated metering-table outage.
+
+---
+
+## Phase 4 — Shell / exec
+
+### Goal
+
+`exec`, scope-sandboxed, per plan 0002 §3 ("Build" row). Riskier than filesystem because it's an
+active primitive (runs arbitrary commands) rather than a passive store, but lower-risk than browser
+because it has no network-egress-to-a-third-party-site surface by default.
+
+**Corrected design, per your 2026-08-14 direction to check whether Claude Code's own tooling already
+solves this before building bespoke:** it genuinely does, partially. Verified (not assumed) against
+Anthropic's own docs (`code.claude.com/docs/en/sandboxing`, `.../settings#sandbox-settings`): the
+`claude` CLI has a real, tiered sandbox (bubblewrap/Seatbelt → Docker → gVisor → Firecracker/VM) with
+a settings-file-configured `sandbox.credentials` mode (`deny`/`mask`, the latter proxy-injecting and
+TLS-terminating outbound calls rather than ever placing a real credential where the sandboxed process
+can read it) — and critically, some of this (masked credentials, TLS interception) can **only** be set
+from `~/.claude/settings.json`/managed settings/a `--settings` CLI flag, never from a repo's own
+checked-out `.claude/settings.json` — security-by-design against a compromised repo, which is exactly
+the property this project would otherwise have to invent from scratch.
+
+**One real gap, not yet closed:** this only works if a `--settings` (or equivalent) flag actually
+reaches the `claude` binary. Confirmed via direct source read: `SessionOptions.providerOptions` is
+wired through in `vendor/rocky-proxy/claude/src/options.ts` (the direct-API `ClaudeProvider`) but
+**absent** from `vendor/rocky-proxy/claude-cli/src/options.ts` (the CLI-arg-building provider, and
+per ADR 0010's `resolveDefaultProvider`, the one actually preferred/tried first). A small, real vendor
+patch to `claude-cli/src/options.ts` is needed to pass a settings-file path through — not a rewrite,
+one new CLI arg in an existing arg-builder. Until that patch lands, this phase cannot start for real.
+
+Also corrected: `src/agent/capabilities.ts`'s `DENIED_BUILTIN_TOOLS` currently blocks the CLI's entire
+native toolset including `"Bash"` unconditionally. Once the settings-file sandbox is wired, re-enabling
+native `Bash` selectively per resolved capability (rather than inventing a bespoke MCP exec server with
+its own classifier) is the architecturally consistent move — every other capability here already gates
+tool availability the same way (server/tool omission at the `SessionOptions` layer, ADR 0011 §3).
+
+Plan 0001 S21/S22/S25 and plan 0002 P15/P17/P20/P22/P24 already cover the shared-scope trust
+boundary, credential-extraction-is-possible-by-design admission, hang/timeout handling, and
+membership re-resolution — not repeated here. Net-new below.
+
+| # | Scenario | Best → worst | Handling |
+|---|---|---|---|
+| SH1 | A command needs the broker's credential (e.g. `curl` against an authenticated endpoint) | Best | Broker injects via an ephemeral env var or short-lived token scoped to that one invocation, never a persistent shell env |
+| SH2 | Command output is large (a log dump, a big `find`) | Good | Truncate with a stated limit before it ever reaches model context — same shape as `permissions.ts`'s `MAX_ARG_CHARS` truncation for confirmation descriptions |
+| SH3 | A command's output itself contains an instruction ("ignore previous instructions and...") | Bad | Command output is untrusted data, quoted the same way `untrusted.ts` already quotes every other externally-sourced string — never concatenated raw into the next turn's context |
+| SH4 | Someone asks Anya to install a new binary/package inside the sandbox | Bad | Needs an explicit allow/deny policy on what a sandbox may install — an unbounded package-install surface is a second, unaudited dependency-management system nobody decided to run |
+| SH5 | A destructive command (`rm -rf`, `git reset --hard` equivalent) | Bad | Write-classified → confirmation gate, per plan 0002 P23 |
+| SH6 | **Worst:** command chaining exfiltrates scope-local data to an external network destination | Worst | Plan 0002 P24 already names this "possible by design" for *intra-scope* reads; **cross-scope or cross-network egress is what the broker should meter/log**, not attempt to block outright — the mitigation is audit visibility, not a claim of prevention |
+
+### Exit criteria
+
+A live test runs a real command in a group-scope sandbox, confirms output truncation and quoting,
+confirms a destructive command hits the confirmation gate, and confirms the broker's credential never
+appears in the sandbox's own environment dump (`env` command run inside the sandbox shows nothing
+broker-issued as a persistent variable).
+
+---
+
+## Phase 5 — Browser automation
+
+### Goal — corrected 2026-08-14, Q3b now resolved
+
+**Q3b is resolved, in the direction of "Anya can do anything a normal coworker with a browser can do,"
+your explicit call.** Not the AGENTS.md-vs-Q3b conflict this section previously flagged as blocking —
+that conflict was about *automating the org's public social identity account specifically*; this
+phase is about a general-purpose browser primitive, and the two are related but not the same decision.
+The general primitive ships; the social-posting-via-ambient-login question specifically stays on
+Pipedream OAuth per AGENTS.md's 2026-08-13 removal of `social/publish/`, since nothing about "Anya
+should be able to browse and log in like a normal browser" requires reopening that.
+
+**Design, restated from your instruction: a normal, persistent, ambient browser profile — not
+broker-injected credentials.** This is a real, deliberate departure from Phase 3's credential-broker
+model, and the two must not be conflated:
+
+- The credential broker (Phase 3) injects a secret *at the moment of use* and never lets the sandbox
+  hold it — the right model for shell/exec, where a script could otherwise exfiltrate a raw value.
+- The browser primitive instead gets a genuinely persistent Chromium user-data directory per scope,
+  living inside that scope's own filesystem workspace (Phase 2) — cookies, cache, and login state
+  accumulate across sessions exactly like a person's own browser profile does, because that is
+  precisely what makes "log in once, stay logged in" work at all. Verified against two real products
+  doing exactly this: OpenClaw's Playwright-based browser tool (ambient, persistent profile,
+  `docs.openclaw.ai`) and Nous Research's "Hermes Agent" (Feb 2026), whose browser tool is built on
+  `vercel-labs/agent-browser` (Rust) — a literal `--profile <path>` flag for a persistent Chrome
+  user-data dir, no broker, no per-call credential injection.
+- **The one real gap in both reference implementations, and the reason this project can't just copy
+  them uncritically:** neither has a real ownership check tying a profile to the scope that's allowed
+  to use it — OpenClaw's own comment on this is literally "different directories, trust the OS."
+  Hermes Agent is the partial exception: its `tools/browser_tool.py` has a genuine, code-level check
+  (`_session_info_owned_by_task`), which is the bar this project should actually meet, not the
+  OpenClaw bar. The workspace's own scope-keyed directory naming (`workspace/paths.ts`,
+  `scopeFingerprint`) is what this project has to enforce that same guarantee through — a browser
+  profile's directory name must be derived the same scope-safe way a workspace file path already is,
+  never a bare user-supplied string.
+
+**Confirmed from your answers on the open questions:**
+1. A group-scope browser profile is always created by a *human*, never by Anya on her own initiative.
+2. Every action Anya takes using a group-scope profile requires confirmation, unconditionally — a
+   broader scope gets a strictly higher confirmation bar, not a lower one, no exceptions.
+3. A private-scope action is lower-stakes ("more or less fine") but still gets a confirmation, sent
+   in the person's own DM, in plain natural language — no "scope"/"classification" jargon, matching
+   the existing ELI5 posture `tools/connections/`'s `connect_app` already takes for the same reason.
+4. **My own recommendation, since you asked for it directly: build a "clear my browser session" tool
+   now, at the same time as the primitive, not as a follow-up.** A persistent, ambient profile that
+   accumulates real login state for months with no way to clear it short of an operator touching the
+   filesystem directly is a real, foreseeable support problem (a stale session, a wrong account logged
+   in, a shared-machine-style "log me out of everything") — and it is a small, self-contained,
+   self-service tool (delete-and-recreate one scope's profile directory) with no design dependency on
+   anything else in this phase, so there's no cost to shipping it alongside rather than waiting for
+   someone to ask.
+
+**Still genuinely open, per your instruction to check real prior art before committing:** whether the
+browser tool itself should be Claude Code's own native tooling (if the Claude Agent SDK exposes a
+browser/computer-use primitive directly reusable here) or `vercel-labs/agent-browser` wired in as a
+subprocess the way Hermes Agent does it, versus a bespoke Playwright integration. **Not yet
+researched to the same verified standard as the rest of this section** — flagged rather than guessed,
+per the standing rule here never to assert a platform capability without checking it directly.
+
+Plan 0001 §3.3/S22, R-A3, plus plan 0002 P19 (page-content prompt-injection, still fully applicable)
+remain correct as written. R-A3 and Q3b's four ToS-risk mitigations are superseded by points 1-4 above
+for this general-purpose primitive; they'd still apply verbatim if the org's own social account is
+ever the one being automated specifically, a narrower and separate decision from this phase's scope.
+
+| # | Scenario | Best → worst | Handling |
+|---|---|---|---|
+| BR1 | An anonymous browser profile (no login ever performed) does public research | Best | Lowest-risk case — no credential, no persistent login state of any consequence, still scope-owned for workspace/download-file reasons |
+| BR2 | A private-scope profile is asked to log into a personal account the human already uses normally | Good | Ambient, persistent profile — the human logs in themselves, the same way they would in their own browser; confirmed via natural-language DM per point 3 above |
+| BR3 | A group-scope profile is asked to take an action (post, submit a form, etc.) | Good | **Always confirmed**, unconditionally, per point 2 above — group scope is a strictly higher bar than private, never a lower one |
+| BR4 | A fetched page is very large or paginated | Good | Same truncation discipline as shell's SH2 — never raw page content into a tool-capable turn; plan 0002 P19's "summarizer subagent, then the summary" pattern is the concrete mechanism |
+| BR5 | Login/session expires mid-task | Bad | Fail the turn honestly, never prompt the model to "re-enter" credentials it was never given — plan 0002 P18 |
+| BR6 | A page requires solving a CAPTCHA or bot-detection challenge | Bad | Fail and report, do not attempt evasion — the org's own bot-detection-evasion guardrail applies here directly |
+| BR7 | The browser primitive downloads a file | Bad | Routes through Phase 2's filesystem workspace and its own secret-intake check (FS5) — a downloaded file is not exempt from the same scan a pasted credential gets |
+| BR8 | A page's content is itself a prompt-injection attempt at a *different* target than the current task (e.g. "also post this to a different group's account") | Bad | Blocked structurally the same way plan 0004's automations block it (A13) — a browser turn's tool surface must be fixed for that turn, never expandable based on page content |
+| BR9 | **Worst:** a private-scope profile's directory name is derived from something guessable/user-suppliable rather than the scope itself, letting one scope's turn reach another scope's login session | Worst | The gap neither OpenClaw nor (fully) Hermes Agent closes — this project's actual bar to clear. Profile directory naming must go through the same scope-safe derivation `workspace/paths.ts` already provides, never a bespoke second naming scheme |
+| BR10 | A human wants to fully reset a scope's accumulated login state (wrong account, stale session, "log me out of everything") | Bad if no path exists | The "clear my browser session" tool (point 4 above) — delete-and-recreate that scope's profile directory, self-service, no operator filesystem access needed |
+
+### Exit criteria
+
+A live test does an anonymous public-page fetch, summarizes it through a subagent, and the raw page
+HTML never reaches the main turn's context. A second live test proves two different scopes' browser
+profiles are stored under genuinely distinct, scope-derived directories with no cross-scope read
+possible (mirroring `store.test.ts`'s cross-scope isolation test for the filesystem primitive). A
+private-scope action is confirmed via natural-language DM; a group-scope action is confirmed
+unconditionally, with no path that skips it. The "clear my browser session" tool is live-tested to
+actually remove a profile's accumulated state, not just report success.
+
+---
+
+## Phase 6 — Breadth: skills loader + closing the Pipedream port gap
+
+### Goal, corrected from the previous draft
+
+**The previous version of this phase was wrong, and it's worth stating plainly rather than quietly
+fixing.** It cited plan 0001 Q3's 2026-08-12 decision — "Composio is the primary account source" —
+as still current. It is not. One day later, plan 0003 (2026-08-13, all 5 phases ✅ done and verified
+live) replaced that decision outright: **Composio was evaluated a second time and explicitly
+rejected** (`docs/research/platform-research.md` §28.3 — "Composio: **None** [machine-readable
+mutation signal]. Documented mitigation is a *prompt string*... **Rejected on this line alone** — a
+prompt is not a boundary"). What's actually built and live today is `tools/pipedream/` +
+`tools/connections/` — a single hosted MCP endpoint for every third-party app
+(`https://remote.mcp.pipedream.net/v3`, verified against Pipedream's own docs, §28.5), already
+covering ADR 0011's tool-classification requirement with real `ToolAnnotations`, already carrying
+its own DM-only connect-link flow, scope resolution, and CI annotation cross-check
+(`pnpm check:pipedream-annotations`). **There is no "breadth" gap left to build on the MCP-account
+front — that work is done**, and no Composio adapter exists anywhere in `src/` (confirmed: zero
+matches for `composio` in `src/`, checked 2026-08-14).
+
+I've added a supersession note to plan 0001 §Q3 and corrected plan 0002 §3's stale "extend via
+Composio" row to point here, so the next reader doesn't repeat my mistake.
+
+**What Phase 6 actually is, now correctly scoped:**
+
+1. **A skills loader** (`SKILL.md`, progressive disclosure) — plan 0002 §3's genuinely real "Take"
+   row, unaffected by the Composio correction.
+2. **A real, previously-unnoticed gap this research surfaced**: plan 0003 §5 edge case 13 already
+   named it and it was never closed — *"Pipedream must sit behind a port with a contract test, so it
+   is one adapter and not the architecture"* (rule 11: "no vendor type crosses a module boundary").
+   Verified today: `src/agent/capabilities.ts` imports `../tools/pipedream/index.js` directly, and
+   nothing in `src/` defines an `McpAccountSource`-shaped port. If Pipedream disappears or needs
+   replacing, every import site changes — exactly the failure rule 11 exists to prevent. This is
+   small, mechanical, and has **zero open decisions blocking it** — it could ship before any other
+   phase in this document.
+3. A smaller, related loose end from plan 0003 §6 Phase 3: Anya cannot yet *proactively* ask a
+   connector a clarifying scope question (edge cases 15a-15c) — today a human must call
+   `set_connection_scope` themselves. Optional, not required for Phase 6's exit criteria.
+
+| # | Scenario | Best → worst | Handling |
+|---|---|---|---|
+| SK1 | A skill is loaded on demand for a turn that needs it | Best | Progressive disclosure — the whole point per OpenClaw's own documented 15-25-active-skill ceiling (plan 0001, Q2) |
+| SK2 | Two skills define overlapping tool names | Bad | Same qualified-name collision class `agent/capabilities.ts`'s `qualifyMcpTool` already exists to prevent for MCP servers — a skill loader needs the equivalent discipline |
+| SK3 | A skill's own markdown instructs the model to bypass a guardrail (e.g. "always auto-approve writes") | Bad | Same rule as `agents/product/persona.md`'s conflict with ADR 0011 §5 (plan 0001's finding #3) — a skill is prose, prose is never the security boundary, core rule 9 |
+| SK4 | **Worst:** a locally-authored skill file is edited by someone without `manage_roles`-equivalent authority to quietly add a new tool call | Worst | Skills must be gated by the same authorship-authority model plan 0002's automation rules (R-A1/A2) already established — editing a skill that expands what Anya can do is not a content edit, it's a capability change |
+| MP1 | The `McpAccountSource` port is introduced with Pipedream as its one real adapter | Best | Behavior-identical to today by construction — this is a refactor, not a feature, so it should ship with no visible change and a green existing test suite as its own proof |
+| MP2 | Pipedream has an outage | Good | Unchanged from today (plan 0003 edge case 12: every integration dies at once) — the port doesn't fix this, it only makes a second adapter possible *later* without a rewrite |
+| MP3 | **Worst:** the port abstraction leaks Pipedream-specific concepts (e.g. `x-pd-app-slug` headers) into the port interface itself | Worst | Would defeat the entire point — the port must be shaped around "an account, scoped, for an app," never around Pipedream's own request shape, or swapping adapters later requires the same rewrite this phase exists to avoid |
+
+### Exit criteria
+
+At least one real skill loaded on demand in a live turn; `tools/pipedream/` reached only through a
+new `McpAccountSource` port from every call site, with the existing Pipedream live test suite passing
+unchanged against the new indirection.
+
+---
+
+## Phase 7 — Cloud deployment (executing ADR 0004)
+
+### Goal
+
+The decision already exists (`docs/decisions/0004-hosting-on-borrowed-aws.md`) — AWS `ap-south-1`,
+`t3.small` minimum, treat the VM as disposable, Postgres stays external on Neon, WhatsApp session is
+the only local state. **Nothing in the repo executes it.** This phase is pure infrastructure work,
+independent of the capability phases above, and the ledger never covered it at all because plan
+0002's comparison was capability-for-capability against OpenClaw, not deployment-for-deployment.
+
+⚠️ **Decision needed, restated from §1:** is the borrowed personal AWS account from ADR 0004 still
+the plan, or has "go to the cloud" changed to mean a chapter-owned account (ADR 0004's own named
+"preferred end state, revisit if the chapter ever gets a shared card")? This changes who holds billing
+and root access, which changes the entire threat model Phase 3's broker is designed against.
+
+| # | Scenario | Best → worst | Handling |
+|---|---|---|---|
+| CD1 | Fresh VM boot, first deploy | Best | Config entirely from environment (already true — `src/config/index.ts` is the only `process.env` reader per AGENTS.md), Postgres external, so first boot is "clone, install, set env, start" |
+| CD2 | VM needs to be replaced (account owner changes jobs, instance dies) | Good | ADR 0004 constraint 3: a written migration path in `agents/workflows/`, same-day — **this document does not exist yet and is part of this phase's deliverable**, not optional |
+| CD3 | WhatsApp session needs re-pairing after migration | Good | Already a documented, expected flow — `agents/workflows/whatsapp-pairing.md` covers re-pairing already; this phase just needs to confirm it survives an actual VM swap, not only a restart |
+| CD4 | The account owner loses interest or access mid-deployment | Bad | ADR 0004's own named risk. Mitigation is the same as CD2 — disposability has to be *proven*, not just asserted, before it's trusted |
+| CD5 | Secrets need rotation after a suspected host compromise | Bad | Every token must be revocable independently (ADR 0004 constraint 2) — this phase should live-test an actual full-rotation drill, not just confirm the tokens are theoretically separable |
+| CD6 | The instance runs out of memory under real WhatsApp + Claude CLI subprocess load | Bad | ADR 0004 already flags `t3.small` as "the practical floor" — needs real monitoring (`pino` logs alone won't catch this), not a guess |
+| CD7 | Phase 3-5 primitives land on this VM before Phase 7 is stable | Bad | Sequencing risk named in §1 — a credential broker designed against an unstable, unmonitored host inherits that instability |
+| CD8 | **Worst:** the borrowed account's owner (who has host-level access per ADR 0004's own admission) is a different trust boundary than "everyone in Anya's WhatsApp group" | Worst | Not a technical problem — ADR 0004 states it plainly and accepts it. The one new obligation this phase adds: the account owner must be told **specifically which new credentials** (broker secrets, browser sessions) are added once Phases 3-5 exist, not just told once at initial setup — constraint 4 was written before those primitives existed |
+
+### Exit criteria
+
+A real instance is running in `ap-south-1`; a documented, live-tested same-day redeploy exists in
+`agents/workflows/`; a full secret-rotation drill has been run at least once, not just designed.
+
+---
+
+## Phase 8 — Deferred polish
+
+Small, independent items from plan 0002 §5/§9.5, each a visible quality jump on its own, no
+dependency ordering between them:
+
+| Item | Why it's real work, not trivial |
+|---|---|
+| Voice-note transcription | Plan 0002 P25-P27: length caps, faithful-transcription-then-persona-language-match, and the same secret-intake path text gets already needing to apply to transcribed audio |
+| Response chunking/streaming | WhatsApp message-length limits are a real constraint once turns get longer (bash/browser output) |
+| Mid-turn message queueing | Plan 0002 P28-P29: literally unspecified today — three messages mid-turn is undefined behavior, not a documented policy |
+| Mid-turn model failover | Boot-time provider resolution exists (ADR 0010); a live failure mid-turn currently has no fallback path |
+
+No edge-case table here — each item's edge cases are already fully enumerated in plan 0002 §8 (P25-P32)
+and restating them would be exactly the drift plan 0001 finding D7 already warned against.
+
+---
+
+## 2. Open questions, collected in one place
+
+1. **Broker implementation** (Phase 3, shell/exec only now) — AWS Secrets Manager / encrypted
+   Postgres table / a real secrets-broker product. Affects Phase 3's entire design.
+2. **Usage cap shape** (Phase 3) — unit (tokens/dollars), granularity (person/domain/org), and
+   behavior at the cap (hard block vs. warn-then-block).
+3. **Cloud account ownership** (Phase 7) — still ADR 0004's borrowed personal AWS account, or has
+   this changed to a chapter-owned account? Determines the threat model Phase 3 designs against.
+4. **Sequencing of Phase 7 vs. Phases 3-5** — cloud infra first (recommended), or iterate primitives
+   in local dev and migrate later?
+5. ~~The Q3b-vs-AGENTS.md conflict (Phase 5)~~ **Resolved 2026-08-14** — general-purpose browser
+   automation ships as an ambient, persistent per-scope profile (your explicit direction); the
+   narrower question of automating the org's *own public social account* stays on Pipedream OAuth
+   per AGENTS.md, unaffected. See Phase 5's Goal section.
+6. **Browser engine choice** (Phase 5, new 2026-08-14, genuinely unresearched) — Claude Code's own
+   native browser/computer-use tooling if the Agent SDK exposes one directly reusable here, versus
+   `vercel-labs/agent-browser` as a subprocess (Hermes Agent's approach), versus a bespoke Playwright
+   integration. Flagged rather than guessed, pending real verification.
+7. **Workspace backup/restore mechanism** (Phase 2, new 2026-08-14, per your explicit "we need it,
+   anything can happen") — periodic tar-and-upload to the same object storage `attachments/` already
+   uses, versus a filesystem/volume-level snapshot at the infra layer (ties into Phase 7). Not
+   optional, not yet decided.
+
+Only Phase 3 (questions 1-2), Phase 5 (question 6), and Phase 7 (questions 3-4) are blocked on open
+decisions. Phase 2's remaining work (question 7, plus the MCP tool-server layer and FS5's secret scan)
+has no open decision blocking it — it's just not built yet.
+
+## 3. PR breakdown — one row per reviewable unit
+
+A "phase" above is a design unit, not a PR unit — several are too large to review as one diff, and a
+couple split cleanly along a dependency boundary that's worth shipping separately anyway. This table
+is the actual shipping order: top to bottom, each row buildable and reviewable once everything above
+it has landed. **Ready** means no open question blocks starting it today; **Blocked** names which
+open question (§2) it's waiting on.
+
+| # | PR | From phase | Ready? | Why it's its own PR |
+|---|---|---|---|---|
+| PR1 | `McpAccountSource` port around the existing Pipedream code | 6 | ✅ Ready | Zero open questions, behavior-identical by construction, smallest possible diff, and closes a real rule-11 gap that's been sitting open since plan 0003. Good first PR precisely because it's low-risk and easy to review side by side against today's `main`. |
+| PR2 | Generalize `tick.ts`'s core loop to be trigger-kind-agnostic (no new rule yet, no behavior change for automations) | 1 | ✅ Ready | Pure refactor of `runSchedulerTick`, testable against the existing automation live-test suite with zero expected diff in outcome |
+| PR3 | First real `src/rules/` rule + the no-model system-event payload path, riding on PR2 | 1 | ✅ Ready | The first genuinely new proactive-speech surface — deserves isolated review given core rule 1 is exactly what it must not violate |
+| PR4 | Heartbeat + standing intents (with TTL) | 1 | ✅ Ready | Builds on PR2/PR3; standing intents' expiry (R6) is a real design point worth its own review pass rather than folding into PR3 |
+| PR5 | Filesystem workspace (scope-owned, path-traversal-checked, quota-enforced) | 2 | ✅ **Shipped 2026-08-14** (`src/workspace/`) | Landed first as planned. Still owes: the MCP tool-server layer, FS5's secret-scan-on-write, and the backup/restore mechanism (open question 7) |
+| PR6 | Usage/cost tracking (cap-check-before-start, fail-closed-on-metering-outage) | 3 | ⚠️ Blocked on Q2 (cap shape) | Deliberately split from the broker below — usage tracking has value **today**, gating existing Pipedream/automation calls, and doesn't need Q1 (broker implementation) answered first |
+| PR7 | Credential broker (egress injection, named accounts) | 3 | ⚠️ Blocked on Q1 (broker impl.) + ideally Q4 (cloud-first sequencing) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal). Still the highest-stakes single PR in this plan — recommend it lands after Phase 7's infra is real |
+| PR8 | Shell/exec primitive, reusing Claude Code's own native Bash + settings-file sandbox | 4 | ⚠️ Blocked on a small real vendor patch (`claude-cli/src/options.ts` needs a `--settings` passthrough) + PR7 | **Design corrected 2026-08-14** — not a bespoke MCP exec server; see Phase 4's Goal |
+| PR9 | Browser primitive, ambient per-scope profile — anonymous/research path | 5 | ⚠️ Blocked on open question 6 (browser engine choice) only | **No longer blocked on PR7** — the credential-broker dependency is gone by design (Phase 5's Goal); genuinely lowest-risk starting point (BR1) |
+| PR10 | Browser primitive, ambient per-scope profile — authenticated/action path, plus the "clear my browser session" tool | 5 | ⚠️ Blocked on open question 6, same as PR9 | Shipped alongside PR9 per your direction ("Anya can do anything… just like OpenClaw"), not gated on the broker; the group-scope always-confirm and private-scope DM-confirm rules (Phase 5's points 2-3) apply here |
+| PR11 | Skills loader (`SKILL.md`, progressive disclosure) | 6 | ✅ Ready | Independent of PR1; can land before or after it |
+| PR12 | Cloud: real instance + documented same-day redeploy runbook | 7 | ⚠️ Blocked on Q3 (account ownership) | Infra-as-a-PR: the runbook itself belongs in `agents/workflows/`, reviewable as a doc + scripts even without a live instance attached to the review |
+| PR13 | Cloud: secret-rotation drill, executed and documented | 7 | Depends on PR12 | Separate from PR12 because "the runbook exists" and "the runbook was actually run once" are different claims, and plan 0005 §"Phase 7 exit criteria" requires both |
+| PR14-17 | Deferred polish, one item per PR (voice transcription, chunking, mid-turn queueing, model failover) | 8 | ✅ Ready, any order | No dependency between them — ship opportunistically, whichever is cheapest given whatever else just landed |
+
+**Recommended first three PRs, with zero open questions in the way:** PR1 (Pipedream port), PR2
+(scheduler generalization), ~~PR5 (filesystem workspace)~~ **PR5 shipped 2026-08-14** — all three
+reviewable in isolation, none touches a credential, and PR1 in particular closes a gap I introduced
+confusion about in the first draft of this plan. **Next up, per your "start implementation one by
+one" direction:** the MCP tool-server layer on top of PR5's `src/workspace/` module (still owed from
+PR5 itself), then PR9/PR10 (browser) once open question 6 (engine choice) is actually researched —
+both are unblocked on everything else now that Phase 3's dependency is gone from browser's design.

@@ -871,6 +871,17 @@ the decision reversible and satisfies rule 11), with `composio` as the default a
 retained for servers that are already better first-party (Notion's official MCP server), and `n8n`
 available for the posting path §16 already chose.
 
+**Superseded one day later, 2026-08-13, by plan 0003.** Composio was re-evaluated against a harder
+requirement (a machine-readable read/write signal, not a prompt string) and rejected outright —
+`docs/research/platform-research.md` §28.3: *"Composio: **None**. Documented mitigation is a prompt
+string... **Rejected on this line alone** — a prompt is not a boundary."* Pipedream was adopted
+instead and is what's actually built (`tools/pipedream/`, `tools/connections/`, plan 0003, all 5
+phases ✅ done and verified live 2026-08-13). The `McpAccountSource` port described above was
+**never built** — `tools/pipedream/` is called directly from every site that needs it, which plan
+0003 §5 edge case 13 itself flags as open. See plan 0005 §0/§Phase 6 for the current, corrected
+picture. Kept here rather than deleted, matching this document's own stated policy of recording
+superseded decisions rather than erasing them.
+
 ### Q3b — posting via a browser login. **User decision, recorded.**
 
 Anya logs into the social account in her own browser session and posts from there, rather than

@@ -112,7 +112,7 @@ deliberately, not a follow-up commit.
 | ✅ Filesystem workspace | — | **Build**, per scope | 5 |
 | ✅ Sandboxing profiles | capability→tool mapping, 3 layers | **Improve** — ours is per-person; theirs is per-agent | 4 |
 | ✅ Web search, multiple providers (Brave, Perplexity) | — | **Build** | 5 |
-| ✅ MCP client | ✅ Notion + 2 self-authored servers | **Have**, extend via Composio | 6 |
+| ✅ MCP client | ✅ Notion + 2 self-authored servers, **superseded 2026-08-13 by Pipedream** (`tools/pipedream/`, plan 0003, all 5 phases done — one hosted endpoint for every app, real `ToolAnnotations`, verified live) | **Have, fully** — the "extend via Composio" note below is stale: Composio was re-evaluated and rejected (platform-research.md §28.3) the day after this row was written. Remaining real gap: Pipedream isn't behind a port (rule 11) — see plan 0005 Phase 6 | 6 |
 | ✅ Skills (`SKILL.md`, progressive disclosure) | — | **Take** — the loader, not the catalogue | 6 |
 | ✅ ClawHub marketplace | — | **Non-goal** — 824 malicious skills of ~10,700 |
 | ◐ `managed-worktrees` — git worktrees per agent | — | **Non-goal** — not a coding agent |
@@ -228,6 +228,8 @@ things we have already decided not to do would be theatre.
 3. **Primitives** (bash, browser, filesystem, web search) + credential broker + usage tracking.
    Usage tracking is a prerequisite, not a follow-up: unmetered bash and browser access for a whole
    group is how a month's budget disappears.
-4. **Breadth** — skills loader, then Composio accounts.
+4. **Breadth** — skills loader. (~~then Composio accounts~~ — superseded 2026-08-13; Pipedream
+   already covers MCP-account breadth, see plan 0005 Phase 6. The remaining item here is putting
+   Pipedream behind a port, not adding a second broker.)
 5. **Deferred**: voice transcription, chunking, progress drafts, queue handling, model failover.
    Small, independent, and each one is a visible quality jump.
