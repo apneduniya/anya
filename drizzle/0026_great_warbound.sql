@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "broker_credentials_active_unique_idx" ON "broker_credentials" USING btree ("scope","account_name") WHERE "broker_credentials"."revoked_at" IS NULL;

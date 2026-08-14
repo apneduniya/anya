@@ -25,7 +25,24 @@
  * decrypts back to the exact original plaintext before moving to the next
  * row — so a bad new key (typo, wrong value) fails loudly mid-transaction
  * and rolls back everything, never leaving some rows on the old key and
- * others on the new one.
+ * others on the new one. This now includes revoked/historical rows, not
+ * only active ones — found in review 2026-08-15: an earlier version
+ * filtered to `WHERE revoked_at IS NULL`, which directly contradicted this
+ * script's own operator-facing "the old key now decrypts nothing" message,
+ * since every revoked row stayed under the old key forever. `pgp_sym_encrypt`
+ * produces different ciphertext bytes on every call for the same plaintext
+ * (a random IV each time), and nothing in this schema depends on a revoked
+ * row's specific ciphertext staying unchanged, so rotating them too is safe.
+ *
+ * The whole transaction also takes `LOCK TABLE ... IN EXCLUSIVE MODE` up
+ * front (found missing in the same review): without it, a `storeCredential`
+ * call on a different connection mid-rotation — using its own caller's
+ * still-old-key config, since this script only touches the database, never
+ * any other process's environment — could insert a row this transaction's
+ * own `SELECT` never saw, silently escaping the rotation. `EXCLUSIVE`
+ * blocks any concurrent `INSERT`/`UPDATE` against this table for the
+ * rotation's (brief, rare, operator-triggered) duration while still
+ * permitting `retrieveCredential`'s own plain reads to continue.
  *
  * Usage: `pnpm rotate:broker-key <new-key>`
  *   Reads the *old* key from `BROKER_ENCRYPTION_KEY` in the environment
@@ -65,13 +82,36 @@ async function main(): Promise<void> {
   const { db, close } = connect(config.databaseUrl);
   try {
     const rowCount = await db.transaction(async (tx) => {
+      // Found in review 2026-08-15: this blocked any concurrent
+      // `storeCredential` call (insert/update against this table) for the
+      // rotation's whole duration, without which a credential stored on a
+      // different connection mid-rotation — under the *old* key, since its
+      // caller's own config wasn't touched by this script — would never
+      // be seen by the SELECT below, and would silently stay unrotatable
+      // once the operator follows this script's own next-step advice and
+      // discards the old key everywhere. `EXCLUSIVE`, not `ACCESS
+      // EXCLUSIVE`: conflicts with the `ROW EXCLUSIVE` mode any
+      // INSERT/UPDATE takes, but still permits a plain `SELECT` (
+      // `retrieveCredential`'s own read path) to continue undisturbed
+      // during the (brief, rare, operator-triggered) rotation window.
+      await tx.execute(sql`LOCK TABLE broker_credentials IN EXCLUSIVE MODE`);
+
+      // Every row, not only active ones — found in review 2026-08-15: a
+      // `WHERE revoked_at IS NULL` filter here left every revoked/historical
+      // row encrypted under the *old* key forever, directly contradicting
+      // this script's own operator-facing claim below ("the old key now
+      // decrypts nothing"). `pgp_sym_encrypt` produces different ciphertext
+      // bytes on every call for the same plaintext (a random IV/session key
+      // each time), and no column anywhere in this schema is tied to a
+      // revoked row's specific ciphertext bytes staying unchanged — nothing
+      // depends on a revoked row's encrypted value surviving a rotation
+      // untouched, so rotating all of them is safe as well as necessary.
       const rows = await tx
         .select({
           id: brokerCredentials.id,
           encryptedSecret: brokerCredentials.encryptedSecret,
         })
-        .from(brokerCredentials)
-        .where(sql`${brokerCredentials.revokedAt} IS NULL`);
+        .from(brokerCredentials);
 
       for (const row of rows) {
         const [reencrypted] = await tx.execute<{
@@ -116,7 +156,7 @@ async function main(): Promise<void> {
     });
 
     process.stdout.write(
-      `rotate:broker-key: re-encrypted ${rowCount} active credential(s) under the new key.\n` +
+      `rotate:broker-key: re-encrypted ${rowCount} credential(s) — active and revoked alike — under the new key.\n` +
         `Next: set BROKER_ENCRYPTION_KEY to the new value in every environment that reads it, ` +
         `then restart. The old key now decrypts nothing — do not discard the new key.\n`,
     );

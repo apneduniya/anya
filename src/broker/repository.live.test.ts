@@ -8,12 +8,14 @@
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
+import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
 import { brokerCredentials, contacts } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
 import {
+  BrokerCredentialConflictError,
   listCredentials,
   retrieveCredential,
   revokeCredential,
@@ -243,5 +245,97 @@ describe("credential broker (live)", () => {
     await expect(
       retrieveCredential(handle.db, "", scope, "no-key-test"),
     ).rejects.toThrow(/BROKER_ENCRYPTION_KEY/);
+  });
+
+  /**
+   * Opens a transaction on `client` that revokes any active row for
+   * `(scopeKey, accountName)`, inserts a new active one, then blocks —
+   * uncommitted — until the returned `release()` is called. Returns once
+   * the insert has actually been *issued* (not committed), so a caller can
+   * reliably start a second, colliding attempt only after this one is
+   * genuinely mid-flight, rather than guessing at timing (a first version
+   * of this test started both sides "simultaneously" via `Promise
+   * .allSettled` with no ordering between them, and both silently
+   * fulfilled — the second side's own untouched sequence raced all the way
+   * to a clean commit before the first side's insert even reached the
+   * server, so no real collision ever happened; explicit hold-open-until-
+   * issued sequencing is what makes it deterministic instead).
+   */
+  function beginHeldTransaction(
+    client: postgres.Sql,
+    scopeKey: string,
+    accountName: string,
+    secretMarker: string,
+  ): {
+    readonly insertIssued: Promise<void>;
+    readonly transaction: Promise<unknown>;
+    release(): void;
+  } {
+    let release: () => void = () => {};
+    const releaseSignal = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let resolveInsertIssued: () => void = () => {};
+    const insertIssued = new Promise<void>((resolve) => {
+      resolveInsertIssued = resolve;
+    });
+    const transaction = client.begin(async (tx) => {
+      await tx`update broker_credentials set revoked_at = now()
+               where scope = ${scopeKey} and account_name = ${accountName} and revoked_at is null`;
+      await tx`insert into broker_credentials (scope, account_name, encrypted_secret, created_by_jid)
+               values (${scopeKey}, ${accountName}, ${secretMarker}, ${owner})`;
+      resolveInsertIssued();
+      await releaseSignal; // Held open, uncommitted, until the caller releases it.
+    });
+    return { insertIssued, transaction, release };
+  }
+
+
+  it("storeCredential itself surfaces BrokerCredentialConflictError, not a raw PostgresError, when it collides with an uncommitted concurrent insert", async () => {
+    // Same deterministic collision as above, but the losing side calls
+    // through `storeCredential` itself — proves `isActiveCredentialConflict`'s
+    // real error-shape check (verified empirically against the real
+    // `postgres` driver, not guessed) and the catch/rethrow in
+    // `storeCredential` actually fire end to end, not just that the DB
+    // constraint exists.
+    const scope = { kind: "private" as const, ownerJid: owner };
+    const scopeKey = `private:${owner}`;
+    const accountName = `race-test-b-${randomUUID()}`;
+
+    const clientA = postgres(config.databaseUrl, { max: 1, onnotice: () => {} });
+    try {
+      const a = beginHeldTransaction(clientA, scopeKey, accountName, "irrelevant-a");
+      // storeCredential only starts once A's insert is genuinely issued
+      // (uncommitted) — the same ordering guarantee as the test above,
+      // ensuring storeCredential's own insert is the one forced to block
+      // and then lose, not whichever side happens to race ahead.
+      await a.insertIssued;
+      const bAttempt = storeCredential(
+        handle.db,
+        clockAt(new Date()),
+        ENCRYPTION_KEY,
+        {
+          scope,
+          accountName,
+          secretValue: "value-from-storeCredential",
+          createdByJid: owner,
+        },
+      );
+
+      // Same reasoning as the previous test's delay: `storeCredential`'s
+      // own insert is expected to block on A's uncommitted row, so there's
+      // no signal to await other than giving it real time to reach that
+      // blocked state before A is released.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      a.release();
+      await a.transaction;
+
+      await expect(bAttempt).rejects.toBeInstanceOf(
+        BrokerCredentialConflictError,
+      );
+    } finally {
+      await clientA.end({ timeout: 5 });
+    }
   });
 });

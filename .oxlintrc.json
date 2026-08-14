@@ -50,10 +50,6 @@
           {
             "name": "@aws-sdk/client-s3",
             "message": "@aws-sdk/client-s3 may only be imported inside src/attachments/r2.ts (agents/conventions/vendor-adapters.md rule 1)."
-          },
-          {
-            "name": "@modelcontextprotocol/sdk",
-            "message": "@modelcontextprotocol/sdk may only be imported inside scripts/inspect-mcp-tools.ts (a one-off inspection tool), src/tools/memory/server.ts (whatdoyouknow/forget), or src/tools/archive/server.ts (search_chat_history) (agents/conventions/vendor-adapters.md rule 1)."
           }
         ]
       }
@@ -120,30 +116,6 @@
     {
       "files": [
         "src/memory/rerank.ts"
-      ],
-      "rules": {
-        "no-restricted-imports": "off"
-      }
-    },
-    {
-      "files": [
-        "scripts/inspect-mcp-tools.ts"
-      ],
-      "rules": {
-        "no-restricted-imports": "off"
-      }
-    },
-    {
-      "files": [
-        "src/tools/memory/server.ts"
-      ],
-      "rules": {
-        "no-restricted-imports": "off"
-      }
-    },
-    {
-      "files": [
-        "src/tools/archive/server.ts"
       ],
       "rules": {
         "no-restricted-imports": "off"

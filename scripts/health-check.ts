@@ -18,7 +18,8 @@
  * script itself is broken."
  */
 import { freemem, loadavg, totalmem, cpus } from "node:os";
-import { statfsSync } from "node:fs";
+import { existsSync, statfsSync } from "node:fs";
+import { dirname } from "node:path";
 import { loadConfig } from "../src/config/index.js";
 import { createLogger } from "../src/lib/logger.js";
 
@@ -67,15 +68,40 @@ function checkLoad(): CheckResult {
   };
 }
 
-function checkDisk(path: string): CheckResult {
-  const stats = statfsSync(path);
+/**
+ * Walks up from `path` to the nearest existing ancestor directory. Found in
+ * review 2026-08-15: `config.workspace.rootDir` (`.anya-workspaces` by
+ * default) is created lazily by Anya's own process on first write, so it
+ * doesn't exist yet on a fresh VM before `anya.service` has ever started —
+ * exactly the state `agents/workflows/vm-deployment.md`'s "First start" step
+ * instructs running this script against, and `statfsSync` on a missing path
+ * threw `ENOENT` straight through to `main`'s catch (exit 2, "this script is
+ * broken") instead of the intended exit-1 "unhealthy" signal. A single-disk
+ * VM (ADR 0004, `deploy/anya.service`'s `ReadWritePaths`) never mounts a
+ * separate filesystem under the workspace path, so the nearest existing
+ * ancestor's disk usage is a correct proxy, not a misleading one from a
+ * different filesystem.
+ */
+export function nearestExistingAncestor(path: string): string {
+  let current = path;
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) break; // reached the filesystem root
+    current = parent;
+  }
+  return current;
+}
+
+export function checkDisk(path: string): CheckResult {
+  const resolvedPath = nearestExistingAncestor(path);
+  const stats = statfsSync(resolvedPath);
   const total = stats.blocks * stats.bsize;
   const free = stats.bfree * stats.bsize;
   const usedPercent = Math.round(((total - free) / total) * 100);
   return {
     name: "disk",
     ok: usedPercent < DISK_WARN_PERCENT,
-    detail: { path, usedPercent, totalMb: Math.round(total / 1024 / 1024) },
+    detail: { path: resolvedPath, usedPercent, totalMb: Math.round(total / 1024 / 1024) },
   };
 }
 

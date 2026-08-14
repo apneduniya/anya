@@ -56,11 +56,19 @@ else
   echo "==> Node $(node --version) already present"
 fi
 
-# 3. pnpm via corepack, which ships with Node — pins to the exact version
-#    package.json's own packageManager field names, not "whatever's latest."
+# 3. pnpm via corepack, which ships with Node — pinned version resolved
+#    *after* step 4 updates the checkout (see the "Re-resolve" comment
+#    there), not here. Found in review 2026-08-15: resolving it here, before
+#    the checkout is updated, read whatever pinned version the *previous*
+#    commit happened to have on a rerun against an already-provisioned box —
+#    a real bug (`packageManager` bumped upstream, box re-provisioned,
+#    ends up on the stale pre-reset version) this script's own idempotency
+#    claim didn't actually hold for. Nothing between here and step 4 needs
+#    `PNPM_VERSION`, so there was nothing to lose by moving the one real
+#    resolution point later instead of keeping two (an early one and a
+#    "fallback" that only ever fired on a fresh clone).
 echo "==> Enabling corepack / pnpm"
 corepack enable
-PNPM_VERSION="$(node -p "require('$INSTALL_DIR/package.json').packageManager" 2>/dev/null | cut -d@ -f2 || true)"
 
 # 4. Clone or update the repo.
 if [ -d "$INSTALL_DIR/.git" ]; then
@@ -74,10 +82,12 @@ else
 fi
 chown -R "$DEPLOY_USER":"$DEPLOY_USER" "$INSTALL_DIR"
 
-# Re-resolve pnpm's pinned version now that package.json is actually present.
-if [ -z "${PNPM_VERSION:-}" ]; then
-  PNPM_VERSION="$(node -p "require('$INSTALL_DIR/package.json').packageManager" | cut -d@ -f2)"
-fi
+# Resolve pnpm's pinned version now that package.json is actually present
+# (post-checkout, so a rerun against an already-provisioned box picks up a
+# version bump on `main` instead of whatever was pinned before this run's
+# reset) — the single resolution point, unconditional, no earlier fallback
+# guard needed since nothing sets PNPM_VERSION before this line anymore.
+PNPM_VERSION="$(node -p "require('$INSTALL_DIR/package.json').packageManager" | cut -d@ -f2)"
 corepack prepare "pnpm@${PNPM_VERSION}" --activate
 
 # 5. Install dependencies and build, as the service user (never root — same
