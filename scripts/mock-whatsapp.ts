@@ -51,6 +51,7 @@ import {
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
+import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
@@ -190,6 +191,25 @@ async function main(): Promise<void> {
       ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
       : null;
 
+  // Same composition-root construction as `src/index.ts` — see that file's
+  // own comment (plan 0005 Phase 6, PR1).
+  const pipedreamConfig = config.pipedream.clientId
+    ? {
+        clientId: config.pipedream.clientId,
+        clientSecret: config.pipedream.clientSecret,
+        projectId: config.pipedream.projectId,
+        environment: config.pipedream.environment,
+      }
+    : null;
+  const mcpAccountSource = pipedreamConfig
+    ? createPipedreamAccountSource(
+        pipedreamConfig,
+        mintAccessToken,
+        config.nodeEnv,
+        log,
+      )
+    : null;
+
   const messageHandlerDeps: MessageHandlerDeps = {
     db,
     clock: systemClock,
@@ -200,16 +220,9 @@ async function main(): Promise<void> {
     organization,
     configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
-    pipedream: config.pipedream.clientId
-      ? {
-          clientId: config.pipedream.clientId,
-          clientSecret: config.pipedream.clientSecret,
-          projectId: config.pipedream.projectId,
-          environment: config.pipedream.environment,
-        }
-      : null,
-    nodeEnv: config.nodeEnv,
+    pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
+    mcpAccountSource,
     defaultCountry: config.phoneDefaultCountry,
     embedder,
     mainModel: config.model.main,

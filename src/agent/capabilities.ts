@@ -5,8 +5,19 @@
  *
  * Pure given its inputs — no DB, no I/O — so it's tested directly rather
  * than only indirectly through a full session construction.
+ *
+ * **Deliberately vendor-agnostic (plan 0005 Phase 6, PR1).** This module
+ * used to import Pipedream-specific functions directly
+ * (`classifyPipedreamTool`, `resolveConnectionScope`,
+ * `buildPipedreamMcpServerConfig`) to compute a turn's third-party tool
+ * surface — exactly the "vendor type crosses a module boundary" rule 11
+ * exists to prevent. That logic moved to `tools/pipedream/account-source.ts`,
+ * behind the new `McpAccountSource` port (`tools/accounts/types.ts`); this
+ * file only keeps the low-level, non-business-logic bits every Pipedream
+ * server name still needs to be *recognised* by (`PIPEDREAM_SERVER_PREFIX`,
+ * `connectionIdFromServerName`) — pure string-pattern matching, not a
+ * decision about credentials, scope, or classification.
  */
-import type { McpServerConfig } from "@rocky-proxy/sdk";
 import {
   ARCHIVE_MCP_SERVER_NAME,
   ARCHIVE_TOOL_NAMES,
@@ -41,21 +52,9 @@ import {
 } from "../tools/browser/server.js";
 import {
   connectionIdFromServerName,
-  externalUserIdFor,
-  pipedreamServerName,
   PIPEDREAM_SERVER_PREFIX,
 } from "../tools/pipedream/index.js";
-import type { ConnectionScopeRow } from "../tools/pipedream/scope.js";
-import {
-  isShareableConnectionScope,
-  resolveConnectionScope,
-} from "../tools/pipedream/scope.js";
-import {
-  classifyPipedreamTool,
-  type PipedreamToolAnnotations,
-} from "../tools/pipedream/tool-classification.js";
-import type { Asker, TurnScope } from "../scope/types.js";
-import { visibleTo } from "../scope/visible.js";
+export type { SessionToolConfig } from "../tools/accounts/types.js";
 
 /** The MCP servers this codebase can construct a session with whose *name* is
  * known at compile time — Pipedream servers are runtime data (one per
@@ -121,39 +120,6 @@ export const DENIED_BUILTIN_TOOLS = [
   "AskUserQuestion",
 ] as const;
 
-export interface SessionToolConfig {
-  readonly mcpServers: Record<string, McpServerConfig>;
-  /**
-   * Every tool this session may use *at all* — reads and writes both. This is
-   * ADR 0011 §3 layer 2, and it is what `permissions.ts` re-checks: a tool
-   * absent from here is denied outright, never merely questioned.
-   */
-  readonly permittedTools: readonly string[];
-  /**
-   * The subset handed to the SDK as its own `allowedTools`: **read-classified
-   * tools only**.
-   *
-   * The split is not a refinement, it fixes a hole. `--allowedTools` means
-   * *pre-approved* to the Claude CLI, so a tool listed there never produces a
-   * `can_use_tool` control request (`vendor/rocky-proxy/claude-cli/src/
-   * options.ts:50` builds the flag; `transport.ts:189` is where the handler
-   * would otherwise be invoked). Layer 2 therefore does not compose with layer
-   * 3 — it *suppresses* it. Every write tool listed in `allowedTools` ran with
-   * no confirmation at all.
-   *
-   * Caught by walking a real share through `pnpm mock:whatsapp`: the grant row
-   * landed in `scope_grants` while `pending_confirmations` stayed empty. No test
-   * could have found it — `permissions.live.test.ts` calls the handler directly,
-   * so it proves the handler's logic and says nothing about whether the handler
-   * is ever *reached*.
-   *
-   * So writes are deliberately left out of the SDK's list. With
-   * `permissionMode: "default"` an unlisted tool is neither pre-approved nor
-   * blocked: the CLI asks, `onPermission` answers, and the gate runs.
-   */
-  readonly preApprovedTools: readonly string[];
-}
-
 /** The Agent SDK / Claude CLI convention for an MCP-server tool name in
  * `allowedTools`/`disallowedTools` — verified against Claude Code's own
  * docs, not assumed: `mcp__<server-name>__<tool-name>`. Distinct from the
@@ -163,96 +129,6 @@ export interface SessionToolConfig {
  * server's tool names the same way, after it's actually started one. */
 export function qualifyMcpTool(serverName: string, toolName: string): string {
   return `mcp__${serverName}__${toolName}`;
-}
-
-/** One connection's data, already loaded from the database by the caller
- * (`turn.ts`, alongside `groupJids`/`roleTierIds` — the same fresh-per-turn
- * reasoning applies: a revoked connection or a widened scope must take effect
- * on the very next message). Kept as plain data so
- * {@link resolvePipedreamSessionTools} stays pure and unit-testable without a
- * database, matching this module's own header note. */
-export interface PipedreamConnectionData {
-  readonly connectionId: string;
-  readonly appSlug: string;
-  readonly connectorJid: Asker["jid"];
-  readonly scopes: readonly ConnectionScopeRow[];
-  readonly tools: readonly {
-    readonly toolName: string;
-    readonly annotations: PipedreamToolAnnotations | null;
-  }[];
-}
-
-/**
- * Layer 1 (server omission) + layer 2 (`permittedTools`/`preApprovedTools`
- * restriction), generalised from one hardcoded vendor (Notion) to however
- * many Pipedream connections this organization currently has active.
- *
- * One server is mounted **per connection**, not per app — a member's personal
- * Gmail and the chapter's shared Gmail are two distinct connections of the
- * same `appSlug` and must never collapse into one server name, or whichever
- * connection happened to load last would silently win (plan 0003 §5, edge
- * case 9). Each tool within each connection is independently checked against
- * that connection's own resolved scope for this asker and this room — a
- * connection with zero visible tools is omitted entirely (layer 1), exactly
- * like the Notion server used to be omitted when no capability covered it.
- *
- * `buildServerConfig` is a callback rather than this function importing
- * `tools/pipedream/index.ts`'s config builder directly, so the actual
- * Pipedream client config, minted access token, and `NODE_ENV` resolution —
- * all of them async or environment-reading concerns — stay in `turn.ts`
- * alongside the rest of this turn's setup, and this function stays a pure
- * function of its inputs, testable with a fake builder.
- */
-export function resolvePipedreamSessionTools(
-  connections: readonly PipedreamConnectionData[],
-  asker: Asker,
-  turn: TurnScope,
-  buildServerConfig: (target: {
-    readonly appSlug: string;
-    readonly externalUserId: string;
-  }) => McpServerConfig,
-): SessionToolConfig {
-  const mcpServers: Record<string, McpServerConfig> = {};
-  const permittedTools: string[] = [];
-  const preApprovedTools: string[] = [];
-
-  for (const connection of connections) {
-    const serverName = pipedreamServerName(connection.connectionId);
-    let visibleCount = 0;
-
-    for (const tool of connection.tools) {
-      const classification = classifyPipedreamTool(
-        connection.appSlug,
-        tool.toolName,
-        tool.annotations,
-      );
-      const resolvedScope = resolveConnectionScope(
-        connection.scopes,
-        tool.toolName,
-        classification,
-        connection.connectorJid,
-      );
-      // Defence in depth: scope-setting is meant to refuse `internal`
-      // already (`tools/pipedream/scope.ts`'s `isShareableConnectionScope`),
-      // but re-checking here costs nothing and means a bug in that refusal
-      // cannot turn into a mounted tool.
-      if (!isShareableConnectionScope(resolvedScope)) continue;
-      if (!visibleTo(asker, turn, resolvedScope)) continue;
-
-      const qualified = qualifyMcpTool(serverName, tool.toolName);
-      permittedTools.push(qualified);
-      if (classification === "read") preApprovedTools.push(qualified);
-      visibleCount += 1;
-    }
-
-    if (visibleCount === 0) continue;
-    mcpServers[serverName] = buildServerConfig({
-      appSlug: connection.appSlug,
-      externalUserId: externalUserIdFor(connection.connectionId),
-    });
-  }
-
-  return { mcpServers, permittedTools, preApprovedTools };
 }
 
 /** Which known server a qualified tool name belongs to, or `null` if it

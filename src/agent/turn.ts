@@ -11,11 +11,9 @@
 import type { MessageInput, ProviderId, RockyEvent } from "@rocky-proxy/sdk";
 import {
   qualifyMcpTool,
-  resolvePipedreamSessionTools,
   ARCHIVE_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
   DENIED_BUILTIN_TOOLS,
-  type PipedreamConnectionData,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
 import {
@@ -72,10 +70,7 @@ import {
   startAutomationsToolServer,
 } from "../tools/automations/server.js";
 import { classifyAutomationsTool } from "../tools/automations/tool-classification.js";
-import {
-  buildPipedreamMcpServerConfig,
-  type PipedreamConfig,
-} from "../tools/pipedream/index.js";
+import type { PipedreamConfig } from "../tools/pipedream/index.js";
 import {
   WORKSPACE_MCP_SERVER_NAME,
   WORKSPACE_TOOL_NAMES,
@@ -90,11 +85,7 @@ import {
 import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
 import { ambientWorkspaceScope } from "../workspace/scope.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
-import {
-  loadActiveConnections,
-  loadCachedTools,
-  loadConnectionScopes,
-} from "../tools/pipedream/repository.js";
+import type { McpAccountSource } from "../tools/accounts/types.js";
 import type { WhatsAppTransport } from "../transport/types.js";
 
 export interface RunTurnDeps {
@@ -106,21 +97,28 @@ export interface RunTurnDeps {
    * on why the organiser-DM bypass must still work in that state. */
   readonly organizationId: string | null;
   /** `null` when Pipedream is not configured for this deployment — same
-   * absent-means-disabled posture as `notion`/R2 used to have, and
-   * `resolvePipedreamSessionTools` degrades to an empty tool set rather than
-   * this being a special case callers need to know about. */
+   * absent-means-disabled posture as `notion`/R2 used to have. Still needed
+   * here (not folded into `mcpAccountSource` below) because
+   * `tools/connections/server.ts`'s own connect/revoke/set-scope flow *is*
+   * Pipedream's own connect-flow UI and stays directly Pipedream-aware on
+   * purpose (plan 0005 Phase 6, PR1 — see `tools/accounts/types.ts`'s own
+   * header note on why that half deliberately isn't behind the port). */
   readonly pipedream: PipedreamConfig | null;
-  /** `config.nodeEnv` — threaded through rather than read from `process.env`
-   * here (AGENTS.md: `config/` is the only reader of it), and required so
-   * `buildPipedreamMcpServerConfig`'s environment check cannot be skipped by
-   * a caller forgetting to pass one. */
-  readonly nodeEnv: string;
   /** Injected rather than imported directly — same reasoning as
    * `sessionFactory`: a real network call to Pipedream's own token endpoint
    * has no place running inside a test that only wants to prove the scope
    * and permission logic. `index.ts` wires `client.ts`'s real
-   * `mintAccessToken`; tests substitute a fake token generator. */
+   * `mintAccessToken`; tests substitute a fake token generator. Used here
+   * only for `tools/connections/server.ts`'s own connect flow — session-tool
+   * resolution's own token minting is `mcpAccountSource`'s concern now. */
   readonly mintPipedreamToken: (config: PipedreamConfig) => Promise<string>;
+  /** `null` when no third-party account source is configured for this
+   * deployment (mirrors `pipedream: null` above). Plan 0005 Phase 6, PR1 —
+   * `src/index.ts` (the composition root) constructs the one real adapter
+   * (`tools/pipedream/account-source.ts`'s `createPipedreamAccountSource`)
+   * with whatever config/token-minting it needs already closed over; this
+   * file never sees a `PipedreamConfig`, a bearer token, or `NODE_ENV`. */
+  readonly mcpAccountSource: McpAccountSource | null;
   /** `config.phoneDefaultCountry` — the roles tool server needs it for the
    * same reason `directory/`'s now-removed sync always did: a raw phone
    * number typed in chat has no country code of its own to infer from
@@ -285,77 +283,31 @@ export async function runTurn(
           input.senderJid,
         );
 
-  // Loaded fresh per turn, same reasoning as `groupJids`/`roleTierIds` above:
-  // a revoked connection or a newly widened scope must take effect on the very
-  // next message, not whenever some other cache expires.
-  //
-  // Wrapped the same way the memory/archive servers below are: Pipedream being
-  // unreachable must degrade this turn to no third-party tools, never fail the
-  // whole turn (plan 0003 §5, edge case 13 — "every integration dies at once"
-  // is the accepted cost of the broker, but it must not also take down memory
-  // recall and the reply itself).
-  let pipedreamConnectionData: readonly PipedreamConnectionData[] = [];
-  let mintedPipedreamToken: string | null = null;
-  if (deps.pipedream !== null && deps.organizationId !== null) {
-    try {
-      const activeConnections = await loadActiveConnections(
-        deps.db,
-        deps.organizationId,
-      );
-      if (activeConnections.length > 0) {
-        mintedPipedreamToken = await deps.mintPipedreamToken(deps.pipedream);
-        pipedreamConnectionData = await Promise.all(
-          activeConnections.map(async (connection) => ({
-            connectionId: connection.id,
-            appSlug: connection.appSlug,
-            connectorJid: connection.connectorJid,
-            scopes: await loadConnectionScopes(deps.db, connection.id),
-            tools: (await loadCachedTools(deps.db, connection.appSlug)).map(
-              (t) => ({ toolName: t.toolName, annotations: t.annotations }),
-            ),
-          })),
-        );
-      }
-    } catch (err: unknown) {
-      deps.log.error(
-        { err },
-        "agent: failed to load Pipedream connections for this turn — continuing with none",
-      );
-      pipedreamConnectionData = [];
-      mintedPipedreamToken = null;
-    }
-  }
-
-  const pipedreamConfig = deps.pipedream;
-  const pipedreamToken = mintedPipedreamToken;
+  // Resolved fresh per turn, same reasoning as `groupJids`/`roleTierIds`
+  // above: a revoked connection or a newly widened scope must take effect on
+  // the very next message, not whenever some other cache expires. Plan 0005
+  // Phase 6, PR1: this used to be a connection-loading block plus a call
+  // into `resolvePipedreamSessionTools` living right here in `turn.ts` — now
+  // it's one call through the vendor-agnostic `McpAccountSource` port, with
+  // the loading, token-minting, classification, and scope resolution all
+  // living behind it in `tools/pipedream/account-source.ts`. The port itself
+  // already degrades to an empty `SessionToolConfig` on any failure to reach
+  // the underlying vendor (plan 0003 §5, edge case 13 — a third-party outage
+  // must not take down memory recall and the reply itself).
   const { mcpServers, permittedTools, preApprovedTools } =
-    resolvePipedreamSessionTools(
-      pipedreamToken === null ? [] : pipedreamConnectionData,
-      {
-        jid: input.senderJid,
-        isOrganiser: input.capabilities.has("event_admin"),
-        groupJids,
-        roleTierIds,
-      },
-      turnScope,
-      (target) => {
-        // `pipedreamConfig`/`pipedreamToken` are non-null whenever this
-        // callback is actually invoked — `resolvePipedreamSessionTools` only
-        // calls it for a connection that had at least one visible tool, which
-        // cannot happen when `pipedreamConnectionData` was left empty above.
-        if (pipedreamConfig === null || pipedreamToken === null) {
-          throw new Error(
-            "resolvePipedreamSessionTools: server builder invoked with no Pipedream config or token",
-          );
-        }
-        return buildPipedreamMcpServerConfig(
-          pipedreamConfig,
-          pipedreamToken,
-          target,
-          deps.nodeEnv,
-        );
-      },
-    );
+    deps.mcpAccountSource !== null && deps.organizationId !== null
+      ? await deps.mcpAccountSource.resolveSessionTools(
+          deps.db,
+          deps.organizationId,
+          {
+            jid: input.senderJid,
+            isOrganiser: input.capabilities.has("event_admin"),
+            groupJids,
+            roleTierIds,
+          },
+          turnScope,
+        )
+      : { mcpServers: {}, permittedTools: [], preApprovedTools: [] };
 
   // Started fresh for this turn, closed over `input.senderJid` specifically
   // — see `tools/memory/server.ts`'s doc comment on why this can never be a

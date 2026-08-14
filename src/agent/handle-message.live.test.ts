@@ -31,6 +31,7 @@ import {
 import { createMessageVolumeTracker } from "./message-volume.js";
 import { mentionOrCommandRule } from "./triggers.js";
 import { pipedreamServerName } from "../tools/pipedream/index.js";
+import { createPipedreamAccountSource } from "../tools/pipedream/account-source.js";
 import {
   createConnection,
   replaceToolCache,
@@ -75,11 +76,11 @@ function baseDeps(
     configuredGroups: new Map([[groupJid, testGroup]]),
     configuredOrganiserDmJid: null,
     pipedream: null,
-    nodeEnv: "test",
     mintPipedreamToken: () =>
       Promise.reject(
         new Error("mintPipedreamToken should not be called: pipedream is null"),
       ),
+    mcpAccountSource: null,
     defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
@@ -601,14 +602,25 @@ describe("handleIncomingMessage", () => {
       const permissionRequest = [
         { id: "req-1" as const, kind: "tool" as const, toolName, input: {} },
       ];
+      const fakePipedreamConfig = {
+        clientId: "fake",
+        clientSecret: "fake",
+        projectId: "fake",
+        environment: "development" as const,
+      };
       const pipedreamDeps: Partial<MessageHandlerDeps> = {
-        pipedream: {
-          clientId: "fake",
-          clientSecret: "fake",
-          projectId: "fake",
-          environment: "development",
-        },
+        pipedream: fakePipedreamConfig,
         mintPipedreamToken: () => Promise.resolve("fake-token-for-test"),
+        // The actual session-tool mounting now goes through the port
+        // (plan 0005 Phase 6, PR1) — without a real account source here,
+        // `permittedTools` would stay empty and both assertions below would
+        // see a "tool not available" deny regardless of scope.
+        mcpAccountSource: createPipedreamAccountSource(
+          fakePipedreamConfig,
+          () => Promise.resolve("fake-token-for-test"),
+          "test",
+          log,
+        ),
       };
 
       // From the Web3 group: the connection's group-scoped visibility

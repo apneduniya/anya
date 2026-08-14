@@ -9,6 +9,7 @@ import { handleIncomingMessage } from "./agent/handle-message.js";
 import { runSchedulerTick } from "./scheduler/tick.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
+import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
 import {
   createRockyProxy,
   resolveDefaultProvider,
@@ -268,6 +269,30 @@ async function start({
       ? createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log })
       : null;
 
+  // Plan 0005 Phase 6, PR1: the one place the Pipedream adapter is
+  // constructed (AGENTS.md rule 11) — everything downstream of
+  // `messageHandlerDeps` reaches it only through the vendor-agnostic
+  // `McpAccountSource` port, never a `PipedreamConfig` or a bearer token
+  // directly (except `tools/connections/server.ts`'s own connect flow,
+  // which stays deliberately Pipedream-aware — see `tools/accounts/
+  // types.ts`'s header note).
+  const pipedreamConfig = config.pipedream.clientId
+    ? {
+        clientId: config.pipedream.clientId,
+        clientSecret: config.pipedream.clientSecret,
+        projectId: config.pipedream.projectId,
+        environment: config.pipedream.environment,
+      }
+    : null;
+  const mcpAccountSource = pipedreamConfig
+    ? createPipedreamAccountSource(
+        pipedreamConfig,
+        mintAccessToken,
+        config.nodeEnv,
+        log,
+      )
+    : null;
+
   const messageHandlerDeps = {
     db,
     clock: systemClock,
@@ -278,16 +303,9 @@ async function start({
     organization,
     configuredGroups,
     configuredOrganiserDmJid,
-    pipedream: config.pipedream.clientId
-      ? {
-          clientId: config.pipedream.clientId,
-          clientSecret: config.pipedream.clientSecret,
-          projectId: config.pipedream.projectId,
-          environment: config.pipedream.environment,
-        }
-      : null,
-    nodeEnv: config.nodeEnv,
+    pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
+    mcpAccountSource,
     defaultCountry: config.phoneDefaultCountry,
     embedder,
     mainModel: config.model.main,

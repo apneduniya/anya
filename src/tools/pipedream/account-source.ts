@@ -1,0 +1,209 @@
+/**
+ * The one real `McpAccountSource` adapter (`tools/accounts/types.ts`) —
+ * every Pipedream-specific request shape (`x-pd-app-slug` headers, connect-
+ * token minting) stays entirely inside this file, never leaking into
+ * `agent/capabilities.ts`/`agent/turn.ts`, which only ever see the generic
+ * port after this refactor (plan 0005 Phase 6, PR1).
+ *
+ * `resolvePipedreamSessionTools` is a **pure relocation, not a rewrite** —
+ * byte-for-byte the same classify → resolve-scope → visibility-check →
+ * qualify loop that used to live in `agent/capabilities.ts`, moved here
+ * because classifying a Pipedream tool and resolving a Pipedream
+ * connection's scope are Pipedream-specific business logic, not something
+ * a vendor-agnostic module should call directly (the exact "vendor type
+ * crosses a module boundary" rule 11 exists to prevent). Its own unit
+ * tests moved with it, unchanged, to `account-source.test.ts`.
+ *
+ * `createPipedreamAccountSource` is the actual port implementation: it adds
+ * the DB loading (`loadActiveConnections`/`loadCachedTools`/
+ * `loadConnectionScopes`) and token-minting that used to live inline in
+ * `agent/turn.ts`, so `McpAccountSource.resolveSessionTools` is a single
+ * call from the caller's point of view.
+ */
+import type { McpServerConfig } from "@rocky-proxy/sdk";
+import type { Db } from "../../db/index.js";
+import type { Logger } from "../../lib/logger.js";
+import { qualifyMcpTool } from "../../agent/capabilities.js";
+import type { Asker, TurnScope } from "../../scope/types.js";
+import { visibleTo } from "../../scope/visible.js";
+import type { McpAccountSource, SessionToolConfig } from "../accounts/types.js";
+import {
+  buildPipedreamMcpServerConfig,
+  externalUserIdFor,
+  pipedreamServerName,
+  type PipedreamConfig,
+} from "./index.js";
+import {
+  loadActiveConnections,
+  loadCachedTools,
+  loadConnectionScopes,
+} from "./repository.js";
+import {
+  isShareableConnectionScope,
+  resolveConnectionScope,
+  type ConnectionScopeRow,
+} from "./scope.js";
+import {
+  classifyPipedreamTool,
+  type PipedreamToolAnnotations,
+} from "./tool-classification.js";
+
+/** One connection's data, already loaded from the database by the caller
+ * (`resolveSessionTools` below, alongside `groupJids`/`roleTierIds` — the
+ * same fresh-per-turn reasoning applies: a revoked connection or a widened
+ * scope must take effect on the very next message). Kept as plain data so
+ * {@link resolvePipedreamSessionTools} stays pure and unit-testable without
+ * a database, matching this module's own header note. */
+export interface PipedreamConnectionData {
+  readonly connectionId: string;
+  readonly appSlug: string;
+  readonly connectorJid: Asker["jid"];
+  readonly scopes: readonly ConnectionScopeRow[];
+  readonly tools: readonly {
+    readonly toolName: string;
+    readonly annotations: PipedreamToolAnnotations | null;
+  }[];
+}
+
+/**
+ * Layer 1 (server omission) + layer 2 (`permittedTools`/`preApprovedTools`
+ * restriction), generalised from one hardcoded vendor (Notion) to however
+ * many Pipedream connections this organization currently has active.
+ *
+ * One server is mounted **per connection**, not per app — a member's personal
+ * Gmail and the chapter's shared Gmail are two distinct connections of the
+ * same `appSlug` and must never collapse into one server name, or whichever
+ * connection happened to load last would silently win (plan 0003 §5, edge
+ * case 9). Each tool within each connection is independently checked against
+ * that connection's own resolved scope for this asker and this room — a
+ * connection with zero visible tools is omitted entirely (layer 1), exactly
+ * like the Notion server used to be omitted when no capability covered it.
+ *
+ * `buildServerConfig` is a callback rather than this function importing
+ * `tools/pipedream/index.ts`'s config builder directly, so the actual
+ * Pipedream client config, minted access token, and `NODE_ENV` resolution —
+ * all of them async or environment-reading concerns — stay in
+ * `createPipedreamAccountSource` below, and this function stays a pure
+ * function of its inputs, testable with a fake builder.
+ */
+export function resolvePipedreamSessionTools(
+  connections: readonly PipedreamConnectionData[],
+  asker: Asker,
+  turn: TurnScope,
+  buildServerConfig: (target: {
+    readonly appSlug: string;
+    readonly externalUserId: string;
+  }) => McpServerConfig,
+): SessionToolConfig {
+  const mcpServers: Record<string, McpServerConfig> = {};
+  const permittedTools: string[] = [];
+  const preApprovedTools: string[] = [];
+
+  for (const connection of connections) {
+    const serverName = pipedreamServerName(connection.connectionId);
+    let visibleCount = 0;
+
+    for (const tool of connection.tools) {
+      const classification = classifyPipedreamTool(
+        connection.appSlug,
+        tool.toolName,
+        tool.annotations,
+      );
+      const resolvedScope = resolveConnectionScope(
+        connection.scopes,
+        tool.toolName,
+        classification,
+        connection.connectorJid,
+      );
+      // Defence in depth: scope-setting is meant to refuse `internal`
+      // already (`tools/pipedream/scope.ts`'s `isShareableConnectionScope`),
+      // but re-checking here costs nothing and means a bug in that refusal
+      // cannot turn into a mounted tool.
+      if (!isShareableConnectionScope(resolvedScope)) continue;
+      if (!visibleTo(asker, turn, resolvedScope)) continue;
+
+      const qualified = qualifyMcpTool(serverName, tool.toolName);
+      permittedTools.push(qualified);
+      if (classification === "read") preApprovedTools.push(qualified);
+      visibleCount += 1;
+    }
+
+    if (visibleCount === 0) continue;
+    mcpServers[serverName] = buildServerConfig({
+      appSlug: connection.appSlug,
+      externalUserId: externalUserIdFor(connection.connectionId),
+    });
+  }
+
+  return { mcpServers, permittedTools, preApprovedTools };
+}
+
+const EMPTY_SESSION_TOOLS: SessionToolConfig = {
+  mcpServers: {},
+  permittedTools: [],
+  preApprovedTools: [],
+};
+
+/**
+ * Constructs the one real `McpAccountSource` — called once, at the
+ * composition root (`src/index.ts`), with whatever config/secrets it needs
+ * closed over. Nothing downstream of this ever sees a `PipedreamConfig`,
+ * a bearer token, or `NODE_ENV`.
+ */
+export function createPipedreamAccountSource(
+  config: PipedreamConfig,
+  mintToken: (config: PipedreamConfig) => Promise<string>,
+  nodeEnv: string,
+  log: Logger,
+): McpAccountSource {
+  return {
+    async resolveSessionTools(
+      db: Db,
+      organizationId: string,
+      asker: Asker,
+      turn: TurnScope,
+    ): Promise<SessionToolConfig> {
+      // Wrapped the same way every other optional server in `agent/turn.ts`
+      // is: Pipedream being unreachable must degrade this turn to no
+      // third-party tools, never fail the whole turn (plan 0003 §5, edge
+      // case 13 — "every integration dies at once" is the accepted cost of
+      // the broker, but it must not also take down memory recall and the
+      // reply itself).
+      let connections: readonly PipedreamConnectionData[] = [];
+      let token: string | null = null;
+      try {
+        const activeConnections = await loadActiveConnections(
+          db,
+          organizationId,
+        );
+        if (activeConnections.length > 0) {
+          token = await mintToken(config);
+          connections = await Promise.all(
+            activeConnections.map(async (connection) => ({
+              connectionId: connection.id,
+              appSlug: connection.appSlug,
+              connectorJid: connection.connectorJid,
+              scopes: await loadConnectionScopes(db, connection.id),
+              tools: (await loadCachedTools(db, connection.appSlug)).map(
+                (t) => ({ toolName: t.toolName, annotations: t.annotations }),
+              ),
+            })),
+          );
+        }
+      } catch (err: unknown) {
+        log.error(
+          { err },
+          "pipedream account source: failed to load connections for this turn — continuing with none",
+        );
+        return EMPTY_SESSION_TOOLS;
+      }
+
+      if (token === null) return EMPTY_SESSION_TOOLS;
+      const mintedToken = token;
+
+      return resolvePipedreamSessionTools(connections, asker, turn, (target) =>
+        buildPipedreamMcpServerConfig(config, mintedToken, target, nodeEnv),
+      );
+    },
+  };
+}

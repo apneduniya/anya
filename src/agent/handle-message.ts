@@ -70,8 +70,8 @@ export interface MessageHandlerDeps {
   readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
   readonly pipedream: PipedreamConfig | null;
-  readonly nodeEnv: string;
   readonly mintPipedreamToken: RunTurnDeps["mintPipedreamToken"];
+  readonly mcpAccountSource: RunTurnDeps["mcpAccountSource"];
   readonly defaultCountry: RunTurnDeps["defaultCountry"];
   /** ADR 0014 — see `RunTurnDeps.embedder`. Passed straight through. */
   readonly embedder: Embedder | null;
@@ -398,8 +398,8 @@ export function handleIncomingMessage(
         sessionFactory: deps.sessionFactory,
         organizationId: deps.organization?.id ?? null,
         pipedream: deps.pipedream,
-        nodeEnv: deps.nodeEnv,
         mintPipedreamToken: deps.mintPipedreamToken,
+        mcpAccountSource: deps.mcpAccountSource,
         defaultCountry: deps.defaultCountry,
         embedder: deps.embedder,
         mainModel: deps.mainModel,

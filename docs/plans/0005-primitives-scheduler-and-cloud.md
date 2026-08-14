@@ -729,15 +729,48 @@ Composio" row to point here, so the next reader doesn't repeat my mistake.
 | SK2 | Two skills define overlapping tool names | Bad | Same qualified-name collision class `agent/capabilities.ts`'s `qualifyMcpTool` already exists to prevent for MCP servers — a skill loader needs the equivalent discipline |
 | SK3 | A skill's own markdown instructs the model to bypass a guardrail (e.g. "always auto-approve writes") | Bad | Same rule as `agents/product/persona.md`'s conflict with ADR 0011 §5 (plan 0001's finding #3) — a skill is prose, prose is never the security boundary, core rule 9 |
 | SK4 | **Worst:** a locally-authored skill file is edited by someone without `manage_roles`-equivalent authority to quietly add a new tool call | Worst | Skills must be gated by the same authorship-authority model plan 0002's automation rules (R-A1/A2) already established — editing a skill that expands what Anya can do is not a content edit, it's a capability change |
-| MP1 | The `McpAccountSource` port is introduced with Pipedream as its one real adapter | Best | Behavior-identical to today by construction — this is a refactor, not a feature, so it should ship with no visible change and a green existing test suite as its own proof |
+| MP1 | The `McpAccountSource` port is introduced with Pipedream as its one real adapter | Best — **shipped** | Behavior-identical: local suite stayed at exactly 415 tests before/after (6 relocated, 0 net change), and every discovered Pipedream-touching test file passed unchanged |
 | MP2 | Pipedream has an outage | Good | Unchanged from today (plan 0003 edge case 12: every integration dies at once) — the port doesn't fix this, it only makes a second adapter possible *later* without a rewrite |
-| MP3 | **Worst:** the port abstraction leaks Pipedream-specific concepts (e.g. `x-pd-app-slug` headers) into the port interface itself | Worst | Would defeat the entire point — the port must be shaped around "an account, scoped, for an app," never around Pipedream's own request shape, or swapping adapters later requires the same rewrite this phase exists to avoid |
+| MP3 | **Worst:** the port abstraction leaks Pipedream-specific concepts (e.g. `x-pd-app-slug` headers) into the port interface itself | Worst — **closed** | `tools/accounts/types.ts`'s `McpAccountSource` carries none of that vocabulary — verified directly, not just asserted: its one method takes `(db, organizationId, asker, turn)` and returns a generic `SessionToolConfig`, nothing Pipedream-shaped |
+
+### ✅ Pipedream port shipped 2026-08-14 — `src/tools/accounts/`, `tools/pipedream/account-source.ts`
+
+**Scope, stated precisely — the read side only, on purpose.** `agent/capabilities.ts`'s own
+`resolvePipedreamSessionTools` (classify → resolve-scope → visibility-check → qualify) was Pipedream-
+specific business logic living inside an otherwise vendor-agnostic module — exactly rule 11's
+violation. It relocated, unchanged, to `tools/pipedream/account-source.ts`; `agent/turn.ts` now calls
+one port method, `McpAccountSource.resolveSessionTools(db, organizationId, asker, turn)`, with all
+DB-loading, token-minting, classification, and scope-resolution living behind it. `src/index.ts` (the
+composition root) is the only place `createPipedreamAccountSource(...)` is ever called.
+
+`tools/connections/server.ts`'s own connect/list/revoke/set-scope flow **deliberately stays outside
+the port** — it *is* Pipedream's own connect-flow UI (minting real connect tokens, DMing real links),
+the same way `tools/pipedream/client.ts` is already allowed to know real Pipedream API shapes.
+Abstracting that too would be a rewrite in search of a problem nobody has yet: a genuinely different
+second MCP-account vendor would still need its own connect-flow tool server regardless of this port's
+existence. `RunTurnDeps.pipedream`/`mintPipedreamToken` stay, unchanged, for that server's own
+construction; `mcpAccountSource` is additive, not a full replacement of the Pipedream-aware surface.
+
+`RunTurnDeps.nodeEnv` — used only for the now-relocated `buildPipedreamMcpServerConfig` call — became
+genuinely unused and was removed entirely, simplifying the deps shape rather than leaving dead weight.
+
+**Real fix, not just a type change, caught while updating the test fixtures**: `handle-message.live
+.test.ts`'s one real Pipedream-connection test (the domain-threading scenario) constructed a
+`pipedream`/`mintPipedreamToken` pair but no `mcpAccountSource` — after the refactor, that would have
+left `permittedTools` empty and both its assertions (allow *and* deny) would have silently passed for
+the wrong reason (both denied as "tool not available," not because of the actual scope check the test
+exists to prove). Fixed by constructing a real `createPipedreamAccountSource` in that fixture; verified
+live afterward, both branches passing for the right reason.
 
 ### Exit criteria
 
-At least one real skill loaded on demand in a live turn; `tools/pipedream/` reached only through a
-new `McpAccountSource` port from every call site, with the existing Pipedream live test suite passing
-unchanged against the new indirection.
+✅ **Port half met, 2026-08-14** — `tools/pipedream/` reached only through `McpAccountSource` from
+`agent/capabilities.ts`/`agent/turn.ts`; the full local suite (415 tests) and every discovered
+Pipedream-touching live test (`connections/server.live.test.ts`, `permissions.live.test.ts`,
+`turn.live.test.ts`, and `handle-message.live.test.ts`'s domain-threading scenario specifically) pass.
+
+⬜ **Skills-loader half not yet met** — "at least one real skill loaded on demand in a live turn" is
+still to build.
 
 ---
 
@@ -842,7 +875,7 @@ open question (§2) it's waiting on.
 
 | # | PR | From phase | Ready? | Why it's its own PR |
 |---|---|---|---|---|
-| PR1 | `McpAccountSource` port around the existing Pipedream code | 6 | ✅ Ready | Zero open questions, behavior-identical by construction, smallest possible diff, and closes a real rule-11 gap that's been sitting open since plan 0003. Good first PR precisely because it's low-risk and easy to review side by side against today's `main`. |
+| PR1 | `McpAccountSource` port around the existing Pipedream code | 6 | ✅ **Shipped 2026-08-14** (`src/tools/accounts/`, `tools/pipedream/account-source.ts`) | Closed the real rule-11 gap that had sat open since plan 0003 — verified behavior-identical (415 tests before/after, every Pipedream-touching live test passing) |
 | PR2 | Generalize `tick.ts`'s core loop to be trigger-kind-agnostic (no new rule yet, no behavior change for automations) | 1 | ✅ **Shipped 2026-08-14** (`src/scheduler/tick.ts`'s `TickSource`/`DueItem`) | Pure refactor of `runSchedulerTick` — existing 483-line live suite passes byte-for-byte unchanged; extensibility itself proved by a new 5-test `tick.test.ts` |
 | PR3 | First real `src/rules/` rule + the no-model system-event payload path, riding on PR2 | 1 | ⚠️ Blocked on A vs. B (option C was chosen for now — plumbing only) | The first genuinely new proactive-speech surface — deserves isolated review given core rule 1 is exactly what it must not violate. Still not started, by your own choice, not an oversight |
 | PR4 | Heartbeat + standing intents (with TTL) | 1 | ⚠️ Blocked on PR3 (transitively, on A vs. B) | Builds on PR2 (shipped)/PR3 (blocked); standing intents' expiry (R6) is a real design point worth its own review pass rather than folding into PR3 |

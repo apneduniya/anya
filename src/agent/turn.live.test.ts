@@ -39,12 +39,14 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     sessionFactory,
     organizationId,
     pipedream: null, // no third-party app tools exercised in these scenarios
-    nodeEnv: "test",
     mintPipedreamToken: () => {
       throw new Error(
         "mintPipedreamToken should never be called: pipedream is null",
       );
     },
+    // Not under test here — mcpAccountSource's own construction and
+    // behavior are covered by `tools/pipedream/account-source.test.ts`.
+    mcpAccountSource: null,
     defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
     provider: "claude-cli",
