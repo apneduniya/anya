@@ -76,6 +76,12 @@ import {
   buildPipedreamMcpServerConfig,
   type PipedreamConfig,
 } from "../tools/pipedream/index.js";
+import {
+  WORKSPACE_MCP_SERVER_NAME,
+  WORKSPACE_TOOL_NAMES,
+  startWorkspaceToolServer,
+} from "../tools/workspace/server.js";
+import { classifyWorkspaceTool } from "../tools/workspace/tool-classification.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
 import {
   loadActiveConnections,
@@ -141,6 +147,11 @@ export interface RunTurnDeps {
    * recall degrades to full-text plus trigram, which is the pre-embedding
    * behaviour, and new rows simply carry no vector. */
   readonly embedder: Embedder | null;
+  /** `config.workspace.{rootDir,quotaBytes}` — plan 0005 Phase 2. Threaded
+   * through rather than read from `process.env` here, same reasoning as
+   * every other config value in this interface. */
+  readonly workspaceBaseDir: string;
+  readonly workspaceQuotaBytes: number;
 }
 
 /**
@@ -499,6 +510,38 @@ export async function runTurn(
     }
   }
 
+  // Mounted for everyone, no capability gate — plan 0005 Phase 2's own
+  // model, matching `tools/connections/server.ts`'s "anyone may use this
+  // for their own scope" posture: a workspace is a general productivity
+  // primitive, not something a specific tier unlocks. What varies per
+  // person is *which* scope's workspace they can reach, enforced inside the
+  // server itself (`canAccessWorkspace`, checked per call, per target
+  // scope), not whether the tool exists at all.
+  let workspaceServer: Awaited<
+    ReturnType<typeof startWorkspaceToolServer>
+  > | null = null;
+  try {
+    workspaceServer = await startWorkspaceToolServer({
+      db: deps.db,
+      callerJid: input.senderJid,
+      asker: {
+        jid: input.senderJid,
+        isOrganiser: input.capabilities.has("event_admin"),
+        groupJids,
+        roleTierIds,
+      },
+      organizationId: deps.organizationId,
+      turn: turnScope,
+      workspaceBaseDir: deps.workspaceBaseDir,
+      workspaceQuotaBytes: deps.workspaceQuotaBytes,
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, senderJid: input.senderJid },
+      "agent: failed to start the per-turn workspace tool server — continuing without it",
+    );
+  }
+
   const fullMcpServers = {
     ...mcpServers,
     ...(memoryServer
@@ -538,6 +581,14 @@ export async function runTurn(
           [AUTOMATIONS_MCP_SERVER_NAME]: {
             type: "http" as const,
             url: automationsServer.url,
+          },
+        }
+      : {}),
+    ...(workspaceServer
+      ? {
+          [WORKSPACE_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: workspaceServer.url,
           },
         }
       : {}),
@@ -581,12 +632,19 @@ export async function runTurn(
         classification: classifyAutomationsTool(name),
       }))
     : [];
+  const workspaceTools = workspaceServer
+    ? WORKSPACE_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(WORKSPACE_MCP_SERVER_NAME, name),
+        classification: classifyWorkspaceTool(name),
+      }))
+    : [];
   const selfHostedTools = [
     ...memoryTools,
     ...archiveTools,
     ...rolesTools,
     ...connectionsTools,
     ...automationsTools,
+    ...workspaceTools,
   ];
 
   const fullPermittedTools = [
@@ -725,6 +783,12 @@ export async function runTurn(
       deps.log.error(
         { err, senderJid: input.senderJid },
         "agent: failed to close the per-turn automations tool server",
+      );
+    });
+    await workspaceServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn workspace tool server",
       );
     });
   }

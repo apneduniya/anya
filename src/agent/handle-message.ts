@@ -104,6 +104,8 @@ export interface MessageHandlerDeps {
   /** `null` when R2 isn't configured (`attachments/r2.ts`'s `isR2Configured`)
    * — the feature simply doesn't activate, same posture as `notion` above. */
   readonly attachmentStore: AttachmentStore | null;
+  readonly workspaceBaseDir: RunTurnDeps["workspaceBaseDir"];
+  readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
 }
 
 /**
@@ -405,6 +407,8 @@ export function handleIncomingMessage(
         dryRun: deps.dryRun,
         whatsapp: deps.transport,
         attachmentStore: deps.attachmentStore,
+        workspaceBaseDir: deps.workspaceBaseDir,
+        workspaceQuotaBytes: deps.workspaceQuotaBytes,
       },
       {
         senderJid: message.senderJid,

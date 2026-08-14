@@ -37,6 +37,8 @@ import {
   classifyAutomationOutputTool,
   classifyAutomationsTool,
 } from "../tools/automations/tool-classification.js";
+import { WORKSPACE_MCP_SERVER_NAME } from "../tools/workspace/server.js";
+import { classifyWorkspaceTool } from "../tools/workspace/tool-classification.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
@@ -210,11 +212,13 @@ async function decide(
                 ? classifyAutomationsTool(bareToolName)
                 : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
                   ? classifyAutomationOutputTool(bareToolName)
-                  : await classifyPipedreamRequest(
-                      deps.db,
-                      request.toolName,
-                      bareToolName,
-                    );
+                  : serverName === WORKSPACE_MCP_SERVER_NAME
+                    ? classifyWorkspaceTool(bareToolName)
+                    : await classifyPipedreamRequest(
+                        deps.db,
+                        request.toolName,
+                        bareToolName,
+                      );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through

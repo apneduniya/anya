@@ -19,3 +19,4 @@ export {
 } from "./store.js";
 export { getOrCreateWorkspaceId } from "./repository.js";
 export { canAccessWorkspace } from "./access.js";
+export { ambientWorkspaceScope } from "./scope.js";

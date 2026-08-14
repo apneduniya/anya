@@ -100,6 +100,8 @@ function baseDeps(
     // `attachment: null`, so `captureAttachment` no-ops regardless.
     attachmentStore: null,
     embedder: null,
+    workspaceBaseDir: config.workspace.rootDir,
+    workspaceQuotaBytes: config.workspace.quotaBytes,
     ...overrides,
   };
 }

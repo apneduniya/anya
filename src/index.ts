@@ -305,6 +305,8 @@ async function start({
     maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
     attachmentStore,
+    workspaceBaseDir: config.workspace.rootDir,
+    workspaceQuotaBytes: config.workspace.quotaBytes,
   };
 
   transport.onMessage((message) => {

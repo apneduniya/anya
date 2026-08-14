@@ -216,7 +216,7 @@ leave a workspace sitting over quota, versus writing-then-rolling-back which rac
 | FS2b | A symlink is created *inside* the workspace pointing to a path outside it, then read | Bad (if missed) | `store.ts`'s `realPathEscapesRoot` — a pure string check alone passes this; real `fs.realpath` resolution is what catches it. Live-proved in `store.test.ts` with a real symlink |
 | FS3 | Two scopes' workspaces need to be distinguished by an automation that also uses a browser/bash account in a *different* named scope | Bad if conflated | A workspace path must encode scope unambiguously — `workspaceDirName` does this by construction (serialized `ResourceScope`, no two distinct scopes collide) |
 | FS4 | Workspace disk usage grows unbounded (screenshots, downloaded files, generated docs) | Bad | Per-scope quota enforced before write completes (`WorkspaceQuotaExceededError`), not just a global disk alarm |
-| FS5 | A file is written that is itself a credential (someone pastes an API key into a file Anya is asked to create) | Bad | Same posture as plan 0001 §4.2's secret-intake: the workspace is not exempt from the "not here, DM me" redirect just because it's a file instead of a chat message — **still unbuilt**, tracked as an MCP tool-server-layer item, not part of the pure store shipped so far |
+| FS5 | A file is written that is itself a credential (someone pastes an API key into a file Anya is asked to create) | Fine, by explicit decision | **Corrected 2026-08-14** — this row previously proposed a secret-scan-on-write gate "same posture as plan 0001 §4.2's secret-intake." That guard doesn't exist to be consistent with: it was removed end-to-end on 2026-08-13 (commit `37165b6`), operator decision, on the reasoning that every member knows Anya is present and consents to her reading what they post, and that a blunt word-match guard was silently dropping legitimate content. A file write gets no special content-based treatment either — same posture memory extraction now takes, applied consistently rather than re-invented per primitive. The workspace's actual protection is the same one everything else here already has: scope isolation (nobody outside the scope's own entitlement can read the file at all) |
 | FS6 | The workspace root itself is misconfigured to overlap with application code or `.env` on the host | Bad | Configured, non-overlapping mount (`ANYA_WORKSPACE_ROOT_DIR`), verified at boot by `config/index.ts`'s zod schema — not assumed from a path string |
 | FS7 | A grant widens a private workspace to a group, then someone in that group asks for it *inside* the group chat | Bad (if missed) | The room-widening fix above — live-tested in `access.live.test.ts` (`canAccessWorkspace` denies before the grant, admits inside the group's own turn after it, still denies in an unrelated group) |
 | FS8 | The host VM is lost or migrated (ADR 0004 treats it as disposable) and the workspace directory tree was never backed up | Worst | **Not optional, per your explicit instruction 2026-08-14** — the workspace is real, potentially-hours-of-work user data (files, and later browser profiles), not a cache. A backup/restore path must exist before this ships to any real chapter, not deferred to Phase 7 as an afterthought. **Still open**: mechanism (periodic tar+upload to the same object storage `attachments/` already uses, vs. a filesystem-level snapshot) — needs a decision, tracked in §2 below |
@@ -226,8 +226,18 @@ leave a workspace sitting over quota, versus writing-then-rolling-back which rac
 ✅ A live test creates a workspace, reads it back, keeps two scopes' files fully separate, rejects a
 literal traversal and a real symlink escape, enforces the quota before a write completes, and reports
 usage across nested files (`src/workspace/{paths,store}.test.ts`, `src/workspace/{repository,access}.live.test.ts` —
-all passing). ⬜ Still needed before this phase is fully done: the MCP tool-server layer (FS5's
-secret-intake check belongs there, not in the pure store), and the backup/restore mechanism (FS8).
+all passing). ✅ **MCP tool-server layer shipped 2026-08-14** — `src/tools/workspace/server.ts`
+(`list_files`/`read_file` read, `write_file`/`delete_file` write-confirmation-gated), mounted
+unconditionally like `tools/memory/`, defaulting to the turn's own ambient scope
+(`workspace/scope.ts`'s `ambientWorkspaceScope`) with an optional `scope` selector
+(private/group-by-label/organisers, mirroring `tools/connections/server.ts`'s vocabulary) to reach a
+workspace shared into a different scope — every call, ambient or explicit, re-checked against
+`canAccessWorkspace`. No content-based check on `write_file`, per FS5's correction. Live-tested over
+the real MCP wire protocol (`src/tools/workspace/server.live.test.ts`, 7 tests): cross-scope
+isolation, group-by-label resolution, group-membership refusal, organiser-only refusal, and the same
+"no parameter through which to name someone else's private scope" structural proof
+`tools/memory/server.live.test.ts` established for `forget`. ⬜ Still needed before this phase is
+fully done: the backup/restore mechanism (FS8, open question 7).
 
 ---
 
@@ -426,7 +436,7 @@ ever the one being automated specifically, a narrower and separate decision from
 | BR4 | A fetched page is very large or paginated | Good | Same truncation discipline as shell's SH2 — never raw page content into a tool-capable turn; plan 0002 P19's "summarizer subagent, then the summary" pattern is the concrete mechanism |
 | BR5 | Login/session expires mid-task | Bad | Fail the turn honestly, never prompt the model to "re-enter" credentials it was never given — plan 0002 P18 |
 | BR6 | A page requires solving a CAPTCHA or bot-detection challenge | Bad | Fail and report, do not attempt evasion — the org's own bot-detection-evasion guardrail applies here directly |
-| BR7 | The browser primitive downloads a file | Bad | Routes through Phase 2's filesystem workspace and its own secret-intake check (FS5) — a downloaded file is not exempt from the same scan a pasted credential gets |
+| BR7 | The browser primitive downloads a file | Bad | Routes through Phase 2's filesystem workspace, same scope isolation as any other file — no separate content scan, per FS5's correction |
 | BR8 | A page's content is itself a prompt-injection attempt at a *different* target than the current task (e.g. "also post this to a different group's account") | Bad | Blocked structurally the same way plan 0004's automations block it (A13) — a browser turn's tool surface must be fixed for that turn, never expandable based on page content |
 | BR9 | **Worst:** a private-scope profile's directory name is derived from something guessable/user-suppliable rather than the scope itself, letting one scope's turn reach another scope's login session | Worst | The gap neither OpenClaw nor (fully) Hermes Agent closes — this project's actual bar to clear. Profile directory naming must go through the same scope-safe derivation `workspace/paths.ts` already provides, never a bespoke second naming scheme |
 | BR10 | A human wants to fully reset a scope's accumulated login state (wrong account, stale session, "log me out of everything") | Bad if no path exists | The "clear my browser session" tool (point 4 above) — delete-and-recreate that scope's profile directory, self-service, no operator filesystem access needed |
@@ -573,7 +583,7 @@ and restating them would be exactly the drift plan 0001 finding D7 already warne
    optional, not yet decided.
 
 Only Phase 3 (questions 1-2), Phase 5 (question 6), and Phase 7 (questions 3-4) are blocked on open
-decisions. Phase 2's remaining work (question 7, plus the MCP tool-server layer and FS5's secret scan)
+decisions. Phase 2's remaining work (question 7, plus the MCP tool-server layer)
 has no open decision blocking it — it's just not built yet.
 
 ## 3. PR breakdown — one row per reviewable unit
@@ -590,7 +600,7 @@ open question (§2) it's waiting on.
 | PR2 | Generalize `tick.ts`'s core loop to be trigger-kind-agnostic (no new rule yet, no behavior change for automations) | 1 | ✅ Ready | Pure refactor of `runSchedulerTick`, testable against the existing automation live-test suite with zero expected diff in outcome |
 | PR3 | First real `src/rules/` rule + the no-model system-event payload path, riding on PR2 | 1 | ✅ Ready | The first genuinely new proactive-speech surface — deserves isolated review given core rule 1 is exactly what it must not violate |
 | PR4 | Heartbeat + standing intents (with TTL) | 1 | ✅ Ready | Builds on PR2/PR3; standing intents' expiry (R6) is a real design point worth its own review pass rather than folding into PR3 |
-| PR5 | Filesystem workspace (scope-owned, path-traversal-checked, quota-enforced) | 2 | ✅ **Shipped 2026-08-14** (`src/workspace/`) | Landed first as planned. Still owes: the MCP tool-server layer, FS5's secret-scan-on-write, and the backup/restore mechanism (open question 7) |
+| PR5 | Filesystem workspace (scope-owned, path-traversal-checked, quota-enforced) + its MCP tool-server layer | 2 | ✅ **Shipped 2026-08-14** (`src/workspace/`, `src/tools/workspace/`) | Landed first as planned. Still owes: the backup/restore mechanism (open question 7) |
 | PR6 | Usage/cost tracking (cap-check-before-start, fail-closed-on-metering-outage) | 3 | ⚠️ Blocked on Q2 (cap shape) | Deliberately split from the broker below — usage tracking has value **today**, gating existing Pipedream/automation calls, and doesn't need Q1 (broker implementation) answered first |
 | PR7 | Credential broker (egress injection, named accounts) | 3 | ⚠️ Blocked on Q1 (broker impl.) + ideally Q4 (cloud-first sequencing) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal). Still the highest-stakes single PR in this plan — recommend it lands after Phase 7's infra is real |
 | PR8 | Shell/exec primitive, reusing Claude Code's own native Bash + settings-file sandbox | 4 | ⚠️ Blocked on a small real vendor patch (`claude-cli/src/options.ts` needs a `--settings` passthrough) + PR7 | **Design corrected 2026-08-14** — not a bespoke MCP exec server; see Phase 4's Goal |
@@ -602,9 +612,10 @@ open question (§2) it's waiting on.
 | PR14-17 | Deferred polish, one item per PR (voice transcription, chunking, mid-turn queueing, model failover) | 8 | ✅ Ready, any order | No dependency between them — ship opportunistically, whichever is cheapest given whatever else just landed |
 
 **Recommended first three PRs, with zero open questions in the way:** PR1 (Pipedream port), PR2
-(scheduler generalization), ~~PR5 (filesystem workspace)~~ **PR5 shipped 2026-08-14** — all three
-reviewable in isolation, none touches a credential, and PR1 in particular closes a gap I introduced
-confusion about in the first draft of this plan. **Next up, per your "start implementation one by
-one" direction:** the MCP tool-server layer on top of PR5's `src/workspace/` module (still owed from
-PR5 itself), then PR9/PR10 (browser) once open question 6 (engine choice) is actually researched —
-both are unblocked on everything else now that Phase 3's dependency is gone from browser's design.
+(scheduler generalization), ~~PR5 (filesystem workspace)~~ **PR5 shipped 2026-08-14, including its
+MCP tool-server layer** — all three reviewable in isolation, none touches a credential, and PR1 in
+particular closes a gap I introduced confusion about in the first draft of this plan. **Next up, per
+your "start implementation one by one" direction:** open question 7 (workspace backup/restore
+mechanism) to actually close out Phase 2, then PR9/PR10 (browser) once open question 6 (engine
+choice) is actually researched — both are unblocked on everything else now that Phase 3's dependency
+is gone from browser's design.

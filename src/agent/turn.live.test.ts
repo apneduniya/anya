@@ -58,6 +58,8 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     whatsapp: null,
     attachmentStore: null,
     embedder: null,
+    workspaceBaseDir: config.workspace.rootDir,
+    workspaceQuotaBytes: config.workspace.quotaBytes,
   };
 }
 
