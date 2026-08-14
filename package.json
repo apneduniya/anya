@@ -34,7 +34,9 @@
     "backfill:embeddings": "tsx --env-file=.env scripts/backfill-embeddings.ts",
     "seed:retrieval-corpus": "tsx --env-file=.env scripts/seed-retrieval-corpus.ts",
     "backup:workspaces": "tsx --env-file=.env scripts/backup-workspaces.ts",
-    "restore:workspace": "tsx --env-file=.env scripts/restore-workspace.ts"
+    "restore:workspace": "tsx --env-file=.env scripts/restore-workspace.ts",
+    "health-check": "tsx --env-file=.env scripts/health-check.ts",
+    "rotate:broker-key": "tsx --env-file=.env scripts/rotate-broker-key.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",

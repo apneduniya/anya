@@ -838,26 +838,46 @@ the only local state. **Nothing in the repo executes it.** This phase is pure in
 independent of the capability phases above, and the ledger never covered it at all because plan
 0002's comparison was capability-for-capability against OpenClaw, not deployment-for-deployment.
 
-⚠️ **Decision needed, restated from §1:** is the borrowed personal AWS account from ADR 0004 still
-the plan, or has "go to the cloud" changed to mean a chapter-owned account (ADR 0004's own named
-"preferred end state, revisit if the chapter ever gets a shared card")? This changes who holds billing
-and root access, which changes the entire threat model Phase 3's broker is designed against.
+**Decision on account ownership, 2026-08-14: still not decided — building assuming borrowed,
+flagged clearly rather than blocking on it** (your explicit direction). Every runbook below is
+written against ADR 0004's current borrowed-personal-account assumption; nothing in the tooling
+itself is AWS-specific enough that a later chapter-owned-account decision would require a rewrite
+— see `agents/workflows/vm-deployment.md`'s own closing note.
+
+**Scope of what actually shipped 2026-08-14, stated precisely**: code and tooling only, deliberately
+— your explicit choice, since provisioning a real instance needs real credentials and incurs real
+cost, and that step deserves its own separate go-ahead once the tooling is reviewed. Also: not
+locked to AWS specifically as the only implementation target — the provisioning script itself is
+plain bash against a plain Debian-family Linux box (`scripts/provision-vm.sh`), not AWS-CLI
+automation, so it applies equally to ADR 0004's AWS target, ADR 0003's Hetzner fallback, or a future
+chapter-owned box, per your "it can be any infra" direction.
 
 | # | Scenario | Best → worst | Handling |
 |---|---|---|---|
-| CD1 | Fresh VM boot, first deploy | Best | Config entirely from environment (already true — `src/config/index.ts` is the only `process.env` reader per AGENTS.md), Postgres external, so first boot is "clone, install, set env, start" |
-| CD2 | VM needs to be replaced (account owner changes jobs, instance dies) | Good | ADR 0004 constraint 3: a written migration path in `agents/workflows/`, same-day — **this document does not exist yet and is part of this phase's deliverable**, not optional |
-| CD3 | WhatsApp session needs re-pairing after migration | Good | Already a documented, expected flow — `agents/workflows/whatsapp-pairing.md` covers re-pairing already; this phase just needs to confirm it survives an actual VM swap, not only a restart |
-| CD4 | The account owner loses interest or access mid-deployment | Bad | ADR 0004's own named risk. Mitigation is the same as CD2 — disposability has to be *proven*, not just asserted, before it's trusted |
-| CD5 | Secrets need rotation after a suspected host compromise | Bad | Every token must be revocable independently (ADR 0004 constraint 2) — this phase should live-test an actual full-rotation drill, not just confirm the tokens are theoretically separable |
-| CD6 | The instance runs out of memory under real WhatsApp + Claude CLI subprocess load | Bad | ADR 0004 already flags `t3.small` as "the practical floor" — needs real monitoring (`pino` logs alone won't catch this), not a guess |
-| CD7 | Phase 3-5 primitives land on this VM before Phase 7 is stable | Bad | Sequencing risk named in §1 — a credential broker designed against an unstable, unmonitored host inherits that instability |
-| CD8 | **Worst:** the borrowed account's owner (who has host-level access per ADR 0004's own admission) is a different trust boundary than "everyone in Anya's WhatsApp group" | Worst | Not a technical problem — ADR 0004 states it plainly and accepts it. The one new obligation this phase adds: the account owner must be told **specifically which new credentials** (broker secrets, browser sessions) are added once Phases 3-5 exist, not just told once at initial setup — constraint 4 was written before those primitives existed |
+| CD1 | Fresh VM boot, first deploy | Best — **tooling shipped, live instance not yet run** | Config entirely from environment (already true — `src/config/index.ts` is the only `process.env` reader per AGENTS.md), Postgres external, so first boot is "clone, install, set env, start" — `scripts/provision-vm.sh` + `agents/workflows/vm-deployment.md` now do exactly that; the first real run of the runbook against a real box is itself the remaining verification |
+| CD2 | VM needs to be replaced (account owner changes jobs, instance dies) | Good — **shipped and the workspace half live-tested** | `agents/workflows/vm-migration.md` is the written, same-day migration path ADR 0004 constraint 3 requires. Verified live (real Postgres, real R2): wrote a real file into a scope's workspace, backed it up, deleted the local directory to simulate VM loss, restored it, confirmed byte-for-byte match. The other rows in that runbook's table (Postgres/R2/Pipedream) don't need their own live test — they follow directly from already being external, not from new code this phase added |
+| CD3 | WhatsApp session needs re-pairing after migration | Good | Unchanged — `agents/workflows/whatsapp-pairing.md` already covers this; `vm-migration.md` cross-links it directly rather than duplicating it |
+| CD4 | The account owner loses interest or access mid-deployment | Bad | Unchanged from ADR 0004's own named risk — mitigated by CD2 now being real, tested tooling rather than an assertion |
+| CD5 | Secrets need rotation after a suspected host compromise | Bad — **shipped and one credential's rotation live-tested** | `agents/workflows/secret-rotation.md` covers every credential this codebase holds. The broker's own encryption key — the one rotation that isn't "generate a new value at the source and swap it in" — was actually run against real Postgres/pgcrypto: a real test credential was rotated from one throwaway key to another, and directly confirmed afterward that the *old* key now fails to decrypt while the *new* key recovers the exact original plaintext. That script (`pnpm rotate:broker-key`) also documents plainly what it does *not* fix — a host compromise that already captured a decrypted value in memory isn't undone by rotating the key alone |
+| CD6 | The instance runs out of memory under real WhatsApp + Claude CLI subprocess load | Bad — **shipped and run** | `scripts/health-check.ts` (`pnpm health-check`) checks real memory/load/disk via `node:os`/`node:fs`, no new dependency, wired into a systemd timer (`deploy/anya-health-check.timer`) at a 5-minute cadence. Run live on this dev machine — real numbers, correctly flagged memory and disk as over-threshold on a busy dev box, correctly reported load as fine, exited non-zero. No alerting integration was built on top of it (no vendor decided for that; see the script's own doc comment) — the non-zero exit code is the hook, left for whatever wraps it on the real deployment |
+| CD7 | Phase 3-5 primitives land on this VM before Phase 7 is stable | Bad | Unchanged — still a real sequencing risk if a live instance is provisioned before this tooling has actually been run against one |
+| CD8 | **Worst:** the borrowed account's owner (who has host-level access per ADR 0004's own admission) is a different trust boundary than "everyone in Anya's WhatsApp group" | Worst | Unchanged, not a technical problem — ADR 0004 states it plainly and accepts it. `scripts/provision-vm.sh` does add one concrete mitigation not previously in any runbook: a dedicated unprivileged service user (never root) and a systemd unit hardened with `ProtectSystem=strict`/`NoNewPrivileges=true`/a real `MemoryMax` — smaller blast radius for anything that *does* go wrong on the process side, though it does nothing about the account owner's own host-level access, which CD8 is fundamentally about |
 
 ### Exit criteria
 
-A real instance is running in `ap-south-1`; a documented, live-tested same-day redeploy exists in
-`agents/workflows/`; a full secret-rotation drill has been run at least once, not just designed.
+⬜ **Not yet met — by design, per your explicit choice this round.** A real instance running in
+`ap-south-1` (or wherever) has deliberately not been provisioned yet; that was the one thing held
+back pending review of the tooling below. Everything else is real and done:
+
+✅ Complete, reviewable deployment tooling exists: `scripts/provision-vm.sh` (idempotent, provider-
+agnostic), `deploy/anya.service` + `deploy/anya-health-check.{service,timer}` (systemd units,
+hardened), `scripts/health-check.ts` (CD6, run live), `scripts/rotate-broker-key.ts` (CD5's
+hardest rotation, run live against real Postgres), and three runbooks in `agents/workflows/`
+(`vm-deployment.md`, `vm-migration.md` — CD2's workspace half run live — `secret-rotation.md`).
+
+**Next, explicit step**: provision a real instance against `vm-deployment.md` once reviewed —
+that single remaining action is what turns the rest of this phase's exit criteria from "tooling
+proven correct in isolation" to "actually running in `ap-south-1`."
 
 ---
 
@@ -888,13 +908,17 @@ and restating them would be exactly the drift plan 0001 finding D7 already warne
 2. **Usage cap shape** (Phase 3) — still genuinely open: unit (tokens/dollars), granularity (person/
    domain/org), and behavior at the cap (hard block vs. warn-then-block). Not asked yet in the same
    round as question 1 — needs its own answer before PR6 (usage tracking) can start.
-3. **Cloud account ownership** (Phase 7) — **explicitly on hold, 2026-08-14**: not decided yet, and
-   you said to hold Phase 7 rather than guess. Determines the threat model a *cloud-hosted* broker
-   would design against — moot for now since the chosen broker (question 1) doesn't need cloud infra
-   to exist at all.
-4. **Sequencing of Phase 7 vs. Phases 3-5** — **answered 2026-08-14: cloud infra first, in
-   principle** — but since question 3 itself is on hold, this preference doesn't currently unblock
-   anything; Phase 7 simply isn't starting this round.
+3. **Cloud account ownership** (Phase 7) — **re-raised and re-answered 2026-08-14: still not
+   decided, build assuming borrowed (ADR 0004's current assumption), flag it clearly** — your
+   explicit direction on the second pass, rather than continuing to hold the whole phase on it.
+   Determines the threat model a cloud-hosted broker would design against long-term, but doesn't
+   block the tooling itself: every runbook shipped this round is written to need no rewrite if this
+   decision later moves to a chapter-owned account (see `vm-deployment.md`'s closing note).
+4. **Sequencing of Phase 7 vs. Phases 3-5** — **acted on 2026-08-14**: Phase 7's code/tooling
+   shipped (deployment scripts, systemd units, health-check, secret rotation, migration runbook) —
+   your explicit go-ahead once question 3 was re-answered as "build anyway, don't block." **Actually
+   provisioning a live instance was deliberately held back as a separate, explicit next step** (your
+   choice) given the real cost/credential implications — see Phase 7's own exit-criteria section.
 5. ~~The Q3b-vs-AGENTS.md conflict (Phase 5)~~ **Resolved 2026-08-14** — general-purpose browser
    automation ships as an ambient, persistent per-scope profile (your explicit direction); the
    narrower question of automating the org's *own public social account* stays on Pipedream OAuth

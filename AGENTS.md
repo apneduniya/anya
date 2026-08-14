@@ -57,8 +57,23 @@ Repo root:
   `tool-classification.ts`'s hand-reviewed overrides against Pipedream's live `tools/list`;
   `pnpm backfill:embeddings` — ADR 0014, backfills `memories.embedding` for rows written before
   embeddings existed; `pnpm evict:attachments` — chat archive retention job;
-  `pnpm seed:retrieval-corpus` — seeds fixed memory rows for exercising recall by hand) —
-  outside `src/`'s module boundaries since none run as part of the live process.
+  `pnpm seed:retrieval-corpus` — seeds fixed memory rows for exercising recall by hand;
+  `pnpm backup:workspaces`/`restore:workspace` — plan 0005 Phase 2's per-scope workspace
+  backup/restore against R2, since a workspace's files live only on the disposable host VM) —
+  outside `src/`'s module boundaries since none run as part of the live process. **Added
+  2026-08-14, plan 0005 Phase 7:** `provision-vm.sh` (idempotent, provider-agnostic VM
+  provisioning — plain bash against a plain Debian-family box, not AWS-specific IaC, so it applies
+  to ADR 0004's AWS target, ADR 0003's Hetzner fallback, or a later chapter-owned box unchanged);
+  `health-check.ts` (`pnpm health-check` — real memory/load/disk via `node:os`/`node:fs`, no new
+  dependency, CD6); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
+  `broker_credentials` row under a new key inside one transaction with a per-row round-trip check,
+  CD5's hardest rotation, live-verified against real Postgres).
+- `deploy/` - **Added 2026-08-14, plan 0005 Phase 7.** systemd unit templates
+  (`__INSTALL_DIR__`/`__DEPLOY_USER__` placeholders filled in by `scripts/provision-vm.sh`, never
+  hand-edited post-install): `anya.service` (the main process — `ProtectSystem=strict`,
+  `NoNewPrivileges=true`, a real `MemoryMax`, runs as a dedicated unprivileged service user rather
+  than root) and `anya-health-check.{service,timer}` (a 5-minute periodic run of
+  `scripts/health-check.ts`).
 - `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
   (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
   independently-buildable copy rather than depending on the sibling `rocky` repo existing.
@@ -567,6 +582,9 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/conventions/typescript.md` - code standards and the PR checklist
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
 - `agents/workflows/whatsapp-pairing.md` - pairing, re-pairing, `auth-exhausted` recovery, restart policy
+- `agents/workflows/vm-deployment.md` - first-boot provisioning (plan 0005 Phase 7)
+- `agents/workflows/vm-migration.md` - same-day redeploy to a replacement VM (ADR 0004 constraint 3)
+- `agents/workflows/secret-rotation.md` - rotating every credential Anya holds, ordered so nothing goes dark mid-rotation
 - ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer
   exists (plan 0003 removed `directory/` and the script). Membership/role onboarding is now
   chat-driven — see `tools/roles/server.ts`'s `add_or_update_member`/`grant_role`.

@@ -1,0 +1,47 @@
+[Unit]
+# systemd unit for Anya's own process (plan 0005 Phase 7, ADR 0004). Installed
+# and templated by scripts/provision-vm.sh — __INSTALL_DIR__/__DEPLOY_USER__
+# are placeholders that script fills in, never hand-edit those two directly
+# here; edit this file instead and re-run provisioning to pick up the change.
+Description=Anya (GDG chapter WhatsApp agent)
+# Node needs real DNS/network for Postgres (Neon), Pipedream, R2, the model
+# API, and the WhatsApp websocket — nothing here works offline at boot.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__DEPLOY_USER__
+WorkingDirectory=__INSTALL_DIR__
+# Same entry point `pnpm start` uses locally (node --env-file=.env
+# dist/index.js) — no separate "production launcher," on purpose. ADR 0004
+# constraint 1: config is entirely environment-driven, so there is nothing
+# else for a deploy-specific launcher to differ on.
+ExecStart=/usr/bin/node --env-file=__INSTALL_DIR__/.env __INSTALL_DIR__/dist/index.js
+
+# Restart on crash, but not in a tight loop that masks a real boot failure
+# (e.g. a bad .env) as "still starting up" forever in `systemctl status`.
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+# The WhatsApp auth session (.wa-session/, ADR 0007) is the *only* state that
+# doesn't already live off-box (Postgres external, R2 external) — see
+# agents/workflows/vm-migration.md for what a VM swap actually needs to
+# carry vs re-pair. No other filesystem access is expected, but this
+# codebase's own shell/exec primitive (plan 0005 Phase 4) does not exist yet,
+# so no sandboxing assumption below should be read as "already relied upon
+# by a built feature" — it is deliberate headroom for when it lands.
+ProtectSystem=strict
+ReadWritePaths=__INSTALL_DIR__/.wa-session __INSTALL_DIR__/.anya-workspaces __INSTALL_DIR__/.anya-claude-config
+NoNewPrivileges=true
+
+# Real memory ceiling, not just ADR 0004's "t3.small is the practical floor"
+# left as prose — a runaway subprocess should be killed and restarted rather
+# than let swap the whole box to a crawl. Comfortably under t3.small's 2 GB,
+# leaving headroom for the OS and any spawned `claude` CLI subprocess.
+MemoryMax=1536M
+
+[Install]
+WantedBy=multi-user.target
