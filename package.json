@@ -32,7 +32,9 @@
     "check:pipedream-annotations": "tsx --env-file=.env scripts/check-pipedream-annotations.ts",
     "mock:whatsapp": "tsx --env-file=.env scripts/mock-whatsapp.ts",
     "backfill:embeddings": "tsx --env-file=.env scripts/backfill-embeddings.ts",
-    "seed:retrieval-corpus": "tsx --env-file=.env scripts/seed-retrieval-corpus.ts"
+    "seed:retrieval-corpus": "tsx --env-file=.env scripts/seed-retrieval-corpus.ts",
+    "backup:workspaces": "tsx --env-file=.env scripts/backup-workspaces.ts",
+    "restore:workspace": "tsx --env-file=.env scripts/restore-workspace.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",

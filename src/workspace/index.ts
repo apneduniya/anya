@@ -17,6 +17,12 @@ export {
   WorkspaceQuotaExceededError,
   type WorkspaceStore,
 } from "./store.js";
-export { getOrCreateWorkspaceId } from "./repository.js";
+export {
+  findWorkspaceId,
+  getOrCreateWorkspaceId,
+  listAllWorkspaces,
+  type WorkspaceRow,
+} from "./repository.js";
 export { canAccessWorkspace } from "./access.js";
 export { ambientWorkspaceScope } from "./scope.js";
+export { buildWorkspaceSnapshot, restoreWorkspaceSnapshot } from "./backup.js";

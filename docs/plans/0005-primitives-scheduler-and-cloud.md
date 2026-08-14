@@ -236,8 +236,33 @@ workspace shared into a different scope — every call, ambient or explicit, re-
 the real MCP wire protocol (`src/tools/workspace/server.live.test.ts`, 7 tests): cross-scope
 isolation, group-by-label resolution, group-membership refusal, organiser-only refusal, and the same
 "no parameter through which to name someone else's private scope" structural proof
-`tools/memory/server.live.test.ts` established for `forget`. ⬜ Still needed before this phase is
-fully done: the backup/restore mechanism (FS8, open question 7).
+`tools/memory/server.live.test.ts` established for `forget`.
+
+✅ **Backup/restore shipped 2026-08-14** (FS8, open question 7 — closed) — `src/workspace/backup.ts`'s
+`buildWorkspaceSnapshot`/`restoreWorkspaceSnapshot`: a gzipped JSON manifest of every file under a
+scope's root, deliberately **not** a real `.tar` and **no new dependency** (`tar`/`archiver`) — nothing
+outside this codebase's own restore path ever opens the blob, so Node's built-in `zlib` is genuinely
+sufficient. `scripts/backup-workspaces.ts` enumerates every row in `workspaces` (a new
+`listAllWorkspaces`) and uploads one snapshot per scope to the *same* R2 bucket `attachments/` already
+uses, under a `workspace-backups/` key prefix — reusing the existing bucket/credentials rather than a
+second vendor surface, since nothing about this needs a separate trust boundary. Each run **overwrites**
+the previous snapshot (one rolling "latest" per scope, not a version history) — proportionate to the
+actual risk (VM loss/migration per ADR 0004), not point-in-time corruption recovery, which nobody has
+asked for. `scripts/restore-workspace.ts` takes a scope string and restores it; restore is **additive**,
+never deleting a file the snapshot didn't capture. Both are standalone operational scripts
+(`pnpm backup:workspaces`, `pnpm restore:workspace`), invoked by system cron or by hand — same posture
+as `scripts/evict-attachments.ts` — not a new `src/scheduler/` job.
+
+**Verified genuinely end-to-end, not just unit-tested**: wrote a real file into a real scope's
+workspace, ran `pnpm backup:workspaces` for real (uploaded to the actual configured R2 bucket),
+deleted the local workspace directory to simulate VM loss, ran `pnpm restore:workspace` for real, and
+confirmed the restored file's content was byte-identical to the original. All test artifacts (the R2
+object, the `workspaces` row, the local directory) were cleaned up afterward. 6 new unit tests
+(`src/workspace/backup.test.ts`) cover the round-trip in isolation: flat files, nested directories,
+binary content, a scope with no workspace directory yet (valid empty snapshot), restore's additive
+behaviour, and multiple files across multiple directories.
+
+Phase 2 is now **fully done** — nothing left owing.
 
 ---
 
@@ -577,14 +602,14 @@ and restating them would be exactly the drift plan 0001 finding D7 already warne
    native browser/computer-use tooling if the Agent SDK exposes one directly reusable here, versus
    `vercel-labs/agent-browser` as a subprocess (Hermes Agent's approach), versus a bespoke Playwright
    integration. Flagged rather than guessed, pending real verification.
-7. **Workspace backup/restore mechanism** (Phase 2, new 2026-08-14, per your explicit "we need it,
-   anything can happen") — periodic tar-and-upload to the same object storage `attachments/` already
-   uses, versus a filesystem/volume-level snapshot at the infra layer (ties into Phase 7). Not
-   optional, not yet decided.
+7. ~~Workspace backup/restore mechanism (Phase 2)~~ **Resolved and shipped 2026-08-14** — a gzipped
+   JSON snapshot per scope, uploaded to the same R2 bucket `attachments/` already uses
+   (`scripts/backup-workspaces.ts`/`scripts/restore-workspace.ts`), one rolling "latest" per scope
+   rather than a version history. See Phase 2's own section for the full design and the real,
+   verified end-to-end proof.
 
 Only Phase 3 (questions 1-2), Phase 5 (question 6), and Phase 7 (questions 3-4) are blocked on open
-decisions. Phase 2's remaining work (question 7, plus the MCP tool-server layer)
-has no open decision blocking it — it's just not built yet.
+decisions. Phase 2 is now fully done.
 
 ## 3. PR breakdown — one row per reviewable unit
 
@@ -600,7 +625,7 @@ open question (§2) it's waiting on.
 | PR2 | Generalize `tick.ts`'s core loop to be trigger-kind-agnostic (no new rule yet, no behavior change for automations) | 1 | ✅ Ready | Pure refactor of `runSchedulerTick`, testable against the existing automation live-test suite with zero expected diff in outcome |
 | PR3 | First real `src/rules/` rule + the no-model system-event payload path, riding on PR2 | 1 | ✅ Ready | The first genuinely new proactive-speech surface — deserves isolated review given core rule 1 is exactly what it must not violate |
 | PR4 | Heartbeat + standing intents (with TTL) | 1 | ✅ Ready | Builds on PR2/PR3; standing intents' expiry (R6) is a real design point worth its own review pass rather than folding into PR3 |
-| PR5 | Filesystem workspace (scope-owned, path-traversal-checked, quota-enforced) + its MCP tool-server layer | 2 | ✅ **Shipped 2026-08-14** (`src/workspace/`, `src/tools/workspace/`) | Landed first as planned. Still owes: the backup/restore mechanism (open question 7) |
+| PR5 | Filesystem workspace (scope-owned, path-traversal-checked, quota-enforced), its MCP tool-server layer, and backup/restore | 2 | ✅ **Shipped 2026-08-14, fully** (`src/workspace/`, `src/tools/workspace/`, `scripts/{backup-workspaces,restore-workspace}.ts`) | Landed first as planned. Nothing left owing in this phase |
 | PR6 | Usage/cost tracking (cap-check-before-start, fail-closed-on-metering-outage) | 3 | ⚠️ Blocked on Q2 (cap shape) | Deliberately split from the broker below — usage tracking has value **today**, gating existing Pipedream/automation calls, and doesn't need Q1 (broker implementation) answered first |
 | PR7 | Credential broker (egress injection, named accounts) | 3 | ⚠️ Blocked on Q1 (broker impl.) + ideally Q4 (cloud-first sequencing) | **Narrowed 2026-08-14: gates shell/exec only, not browser** (Phase 3's Goal). Still the highest-stakes single PR in this plan — recommend it lands after Phase 7's infra is real |
 | PR8 | Shell/exec primitive, reusing Claude Code's own native Bash + settings-file sandbox | 4 | ⚠️ Blocked on a small real vendor patch (`claude-cli/src/options.ts` needs a `--settings` passthrough) + PR7 | **Design corrected 2026-08-14** — not a bespoke MCP exec server; see Phase 4's Goal |
@@ -612,10 +637,9 @@ open question (§2) it's waiting on.
 | PR14-17 | Deferred polish, one item per PR (voice transcription, chunking, mid-turn queueing, model failover) | 8 | ✅ Ready, any order | No dependency between them — ship opportunistically, whichever is cheapest given whatever else just landed |
 
 **Recommended first three PRs, with zero open questions in the way:** PR1 (Pipedream port), PR2
-(scheduler generalization), ~~PR5 (filesystem workspace)~~ **PR5 shipped 2026-08-14, including its
-MCP tool-server layer** — all three reviewable in isolation, none touches a credential, and PR1 in
-particular closes a gap I introduced confusion about in the first draft of this plan. **Next up, per
-your "start implementation one by one" direction:** open question 7 (workspace backup/restore
-mechanism) to actually close out Phase 2, then PR9/PR10 (browser) once open question 6 (engine
-choice) is actually researched — both are unblocked on everything else now that Phase 3's dependency
-is gone from browser's design.
+(scheduler generalization), ~~PR5 (filesystem workspace)~~ **PR5 shipped 2026-08-14, fully — including
+its MCP tool-server layer and backup/restore** — all three reviewable in isolation, none touches a
+credential, and PR1 in particular closes a gap I introduced confusion about in the first draft of
+this plan. **Next up, per your "start implementation one by one" direction:** PR9/PR10 (browser) once
+open question 6 (engine choice) is actually researched — unblocked on everything else now that
+Phase 3's dependency is gone from browser's design.
