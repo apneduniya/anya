@@ -85,16 +85,19 @@ Full text and rationale: [`AGENTS.md`](AGENTS.md).
 | [0002](docs/decisions/0002-whatsapp-library.md) | `zaileys`, consumed only through `transport/` |
 | ~~[0003](docs/decisions/0003-hosting.md)~~ | ~~Hetzner CX23~~ — superseded by 0004, kept as the fallback |
 | [0004](docs/decisions/0004-hosting-on-borrowed-aws.md) | Third-party AWS (`ap-south-1`); VM kept disposable |
-| [0005](docs/decisions/0005-event-lifecycle-and-human-visible-state.md) | Events local, keyed to Notion; state mirrored for humans, who edit *intent* not state |
-| [0006](docs/decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct |
+| ~~[0005](docs/decisions/0005-event-lifecycle-and-human-visible-state.md)~~ | ~~Events local, keyed to Notion; state mirrored for humans, who edit *intent* not state~~ - schema removed 2026-08-14, never wired to a writer |
+| [0006](docs/decisions/0006-publishing-via-vendor-shared-app.md) | Publish via the vendor's shared platform apps (Model A); X stays direct (mechanism now Pipedream) |
 | [0007](docs/decisions/0007-whatsapp-session-storage.md) | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 | [0008](docs/decisions/0008-organizations-and-role-tiers.md) | Self-deploy per organization; fully custom domains and role tiers, mapped onto a fixed capability catalog |
-| [0009](docs/decisions/0009-directory-sync.md) | External people-directory sync (Google Sheets today, port-based); LLM used only for fuzzy domain/role matching against real slugs; synced grants tagged so manual grants are never touched |
+| ~~[0009](docs/decisions/0009-directory-sync.md)~~ | ~~External people-directory sync (Google Sheets today, port-based)~~ - superseded 2026-08-13; `directory/` removed, membership/roles are chat-driven now |
 | [0010](docs/decisions/0010-vendoring-rocky-proxy.md) | `@rocky-proxy/*` vendored in full into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex vendored but never registered (no per-session tool-scoping field) |
-| [0011](docs/decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn rocky-proxy sessions; capability→tool mapping in three layers; a generalized write-confirmation gate required before Notion task writes could ship via chat |
+| [0011](docs/decisions/0011-agent-runtime-and-notion-mcp.md) | Stateless per-turn rocky-proxy sessions; capability→tool mapping in three layers; a generalized write-confirmation gate required before Notion task writes could ship via chat (Notion-specific MCP wiring since superseded by Pipedream, plan 0003) |
 | [0012](docs/decisions/0012-stickers-images-and-the-mock-testing-environment.md) | Sticker sending via an enum-constrained text marker, not an MCP tool; lazy-download inbound images; a mock WhatsApp environment for real end-to-end testing with no phone |
 | [0013](docs/decisions/0013-multi-group-support-and-the-trigger-rule-pipeline.md) | `chapter_groups` replaces a single group JID, domain-scoped per group; an ordered, extensible trigger-rule pipeline (mention/command, free name-keyword, opt-in cheap-model relevance classifier) with cooldown + volume-based cost control |
 | [0014](docs/decisions/0014-semantic-memory-search.md) | Vector embeddings for memory recall (OpenAI `text-embedding-3-small`, 512 dimensions); degrades to full-text + trigram when unset, never required |
+| [0015](docs/decisions/0015-unified-scope-and-grants-model.md) | One visibility vocabulary (`src/scope/`) for every resource, replacing three hand-written, already-drifted copies of the same predicate |
+| [0016](docs/decisions/0016-pipedream-as-the-integration-broker.md) | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers |
+| [0017](docs/decisions/0017-standing-automations.md) | Standing automations — one confirmed creation, then unattended forever; output audience fixed at creation, never re-derived from a firing's own output |
 
 ## Repository layout
 
@@ -106,7 +109,7 @@ anya/
 │   ├── architecture.md        module boundaries, data flows, failure modes, build order
 │   ├── research/
 │   │   └── platform-research.md   27 sections of verified external research, sourced
-│   └── decisions/             ADRs 0001–0013 + template
+│   └── decisions/             ADRs 0001–0017 + template
 ├── agents/                    agent-facing repo guidance
 │   ├── product/persona.md                       character file format, four style surfaces
 │   ├── architecture/lifecycle-and-guardrails.md  lifecycle FSM + five guardrail layers
@@ -125,13 +128,15 @@ anya/
 │   2026-08-13; membership/roles are chat-driven now, tools/roles/)
 ├── scripts/                   seed-organization.ts, vendor-rocky-proxy.sh, inspect-mcp-tools.ts,
 │                              mock-whatsapp.ts, check-pipedream-annotations.ts,
-│                              backfill-embeddings.ts, evict-attachments.ts
+│                              backfill-embeddings.ts, evict-attachments.ts,
+│                              seed-retrieval-corpus.ts
 ├── vendor/rocky-proxy/        @rocky-proxy/* vendored in full (ADR 0010) — no sibling-repo dependency
 └── src/                       application (see AGENTS.md's own layout — this file predates
                                 Pipedream/automations and is kept only as a rough map) — config/,
-                                lib/, db/, transport/, identity/, agent/, tools/{pipedream,
-                                connections,roles,memory,archive,automations}/, scheduler/ built;
-                                scheduler/'s rule-evaluation half and rules/ still planned
+                                lib/, db/, transport/, identity/, scope/, embeddings/, attachments/,
+                                agent/, tools/{pipedream,connections,roles,memory,archive,
+                                automations}/, scheduler/ built; scheduler/'s rule-evaluation half
+                                and rules/ still planned
 ```
 
 ## Module boundaries

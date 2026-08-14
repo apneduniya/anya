@@ -76,8 +76,19 @@ document: get it wrong and Anya becomes a gossip channel.
 **Sharing is an explicit act, never a default.** New memories default to the narrowest scope
 consistent with where they were said — something said in the group starts at `group`, something said
 in a DM starts at `private`. Promotion happens when the subject asks, or an organiser promotes it —
-and **the promotion is itself a memory row** with its own provenance, so "who made this visible?" is
-answerable.
+via `share` (`tools/memory/server.ts`), gated by the `memory_promote` capability through the
+ordinary write-confirmation flow.
+
+**A share is a `scope_grants` row, not a new memory.** This is a later refinement (plan 0001 §3) of
+what this page originally said — a share is layered *on top of* a resource's base scope, in
+`src/scope/grants.ts`'s `insertGrant`, never a fact about the world. `scope_grants.subjectKind` is
+`person` | `role` | `group` (`GrantSubject`, `scope/types.ts`), so "share this with the Design
+group" or "share this with anyone holding `core`" are both first-class, not just per-person shares
+— a role-subject grant tracks a tier's membership automatically as people join or leave it, which
+an enumerated list of JIDs cannot. The same table's `resourceKind` (`memory` | `message`) means this
+mechanism also governs *message* visibility, not memory alone — one grants model, not two. "Who made
+this visible, and why" is answerable from the grant row's own `grantedByJid`/`reason`, the same
+provenance discipline as everything else on this page.
 
 ## Consent, in a group anyone can be added to
 
@@ -89,6 +100,11 @@ The chapter group contains real people who did not sign up to be profiled. Non-n
 - **`forget <id>`** — same server, same natural-language invocation; tombstones a memory
   (`valid_to = now`, reason recorded). Tombstone rather than hard-delete so an audit still shows
   something was removed and by whom.
+- **`share`** — widens a memory's audience via `insertGrant` (above), gated by `memory_promote`.
+- **`who_can_see`** — answers "who can currently see this memory," the read-side counterpart to
+  `share` — a person can audit their own record's audience, not just its content.
+- **`undo_last_change`** — reverses the most recent grant/scope change on a memory, for when a
+  share was a mistake.
 - **No inferred sensitive attributes, with one narrow, deliberate exception (below).** Store what
   people said, not conclusions drawn about them. `kind` stays a closed enum for exactly this
   reason.

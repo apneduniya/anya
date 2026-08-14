@@ -1,5 +1,8 @@
 # Plan 0003 — Pipedream as the single integration surface
 
+**Formalized as [ADR 0016](../decisions/0016-pipedream-as-the-integration-broker.md), 2026-08-14** —
+the concise decision record; this plan remains the full research and edge-case trail behind it.
+
 **Status:** ✅ all 5 phases done and verified live, 2026-08-13 (§6); an ELI5 scope-clarification
 nudge added the same day (§3). A `manage_connections` admin-override capability was also added
 2026-08-13 and then removed 2026-08-14 (§8 item 3) — operator decision: connections are strictly

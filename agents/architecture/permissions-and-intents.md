@@ -39,7 +39,7 @@ catalog instead — `src/identity/capabilities.ts`'s `CapabilityKey`:
 | `event_admin` | Change event dates, cancel, override a proactive rule |
 | `memory_promote` | Widen a memory's scope |
 | `ask_rapport_memory` | Query a `rapport`-kind memory about someone *else* — never gates self-inspection |
-| `manage_roles` | Create/rank role tiers, grant or revoke them (chat-driven, `tools/roles/`) — bounded by `role_tiers.rank`, never just this key alone |
+| `manage_roles` | Grant or revoke an *existing* role tier (chat-driven, `tools/roles/`'s `grant_role`/`revoke_role`/`add_or_update_member`) — bounded by `role_tiers.rank`, never just this key alone. Does **not** cover creating or re-ranking a tier itself — that remains `pnpm seed:org`-only (a deliberate scope limit: minting a new capability set is riskier than assigning a reviewed one) |
 | `ask_chat_history` | Search the raw chat/attachment archive (`tools/archive/`) — universally granted; the real protection is inside the query, not this key |
 
 **Which tier holds which key is organization data**, not code — `role_tiers.capabilities` (jsonb),

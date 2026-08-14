@@ -1,5 +1,8 @@
 # Plan 0004 — Standing automations: preprocessing, processing, post-processing
 
+**Formalized as [ADR 0017](../decisions/0017-standing-automations.md), 2026-08-14** — the concise
+decision record; this plan remains the full research and edge-case trail behind it.
+
 **Status:** ✅ built and verified live, 2026-08-14 (via `pnpm mock:whatsapp`, a real `create_automation`
 confirmation, a real scheduler tick, a real Claude turn, and a real `scope_grants` row inspected
 directly in Postgres). `post_to_group` added the same day (§3, §5) — a fixed-destination tool

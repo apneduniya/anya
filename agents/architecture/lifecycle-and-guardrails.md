@@ -1,5 +1,18 @@
 # Event Lifecycle FSM and Proactive-Message Guardrails
 
+> **Historical, 2026-08-14 — none of this was ever built.** The `events`/`event_checkpoints`/
+> `rule_firings`/`outbox` schema this design depends on (the FSM's persisted state, the rule
+> dedupe ledger, the outbox) was built once, never wired to any writer, confirmed empty, and
+> dropped — see `docs/decisions/0005-event-lifecycle-and-human-visible-state.md`'s own added note
+> and `agents/architecture/reconciliation.md`, which describes the same removal. `src/rules/`
+> does not exist; there is no `speak()` function; nothing in `src/` implements a lifecycle FSM.
+> Today, proactive behavior is entirely `tools/automations/` — a human creates a standing
+> automation (schedule or external event trigger) with fixed instructions and a fixed audience,
+> approved once, with no lifecycle/FSM/dedupe machinery underneath it. **Kept below for the
+> design reasoning** (the FSM-gates-what's-possible pattern, the speak-budget shape, "why not let
+> the model decide") **in case a real rule engine is ever built** — not as a description of
+> anything current.
+
 How Anya decides she is allowed to speak. Five layers, each doing one job. Conflating any two of
 them is the bug this document exists to prevent.
 

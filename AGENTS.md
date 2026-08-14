@@ -40,12 +40,15 @@ Repo root:
 - `CLAUDE.md` - Pointer to `AGENTS.md`.
 - `README.md` - Human entry point: principles, ADR index, module table.
 - `docs/` - Human docs. `architecture.md`, `research/platform-research.md` (27 sections, sourced),
-  `decisions/` (ADRs 0001-0012 + template).
+  `decisions/` (ADRs 0001-0017 + template).
 - `agents/` - Agent-facing guidance, one page per topic. See `agents/README.md` for the contract.
 - `src/` - Application. Module boundaries in `docs/architecture.md` §3.
 - `scripts/` - Standalone operational scripts (`pnpm seed:org`, `pnpm vendor:rocky-proxy`,
   `pnpm check:pipedream-annotations` — plan 0003 §7's CI cross-check, diffing
-  `tool-classification.ts`'s hand-reviewed overrides against Pipedream's live `tools/list`) —
+  `tool-classification.ts`'s hand-reviewed overrides against Pipedream's live `tools/list`;
+  `pnpm backfill:embeddings` — ADR 0014, backfills `memories.embedding` for rows written before
+  embeddings existed; `pnpm evict:attachments` — chat archive retention job;
+  `pnpm seed:retrieval-corpus` — seeds fixed memory rows for exercising recall by hand) —
   outside `src/`'s module boundaries since none run as part of the live process.
 - `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
   (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
@@ -97,6 +100,35 @@ Application layout — **built** vs *planned*:
   deterministic E.164 normalisation (`libphonenumber-js`, no LLM — ADR 0009's own reasoning for
   keeping phone parsing away from the model applies exactly as much to a chat-typed number as it did
   to a spreadsheet row), and it depended on nothing else in the removed module.
+- **`src/scope/`** (plan 0001 Phase 1-3) - the one shared visibility vocabulary `memory/`,
+  `archive/`, `tools/pipedream/`, and `tools/automations/` all reason about, instead of each
+  hand-writing its own predicate (they had already drifted from each other before this existed —
+  an organiser saw only `private`-scope memories but an entirely unfiltered archive). `types.ts`
+  defines `TurnScope` (where a message arrived — dm/group, `deriveTurnScope`'s the only
+  constructor), `ResourceScope` (a row's audience — private/group/organisers/internal),
+  `GrantSubject` (who a share names — person/role/group), and the serialized column form;
+  `visible.ts`'s `visibleTo`/`isEntitled`/`roomAllows` is the one predicate every scoped read now
+  calls; `grants.ts`'s `insertGrant` is the one function every share now writes through
+  (`scope_grants`, polymorphic over `resourceKind: "memory" | "message"`), enforcing the
+  widen-to-a-group-you're-not-in attenuation rule reused by `tools/connections/` and
+  `tools/automations/` alike; `share.ts`'s `shareMemory` is memory's own entry point into it;
+  `audience.ts` describes a resource's current audience back to a person in plain language. A
+  barrel (`index.ts`) is the only import surface — nothing outside this module reaches into
+  `types.ts`/`derive.ts`/`visible.ts` directly.
+- **`src/embeddings/`** (ADR 0014) - the `Embedder` port, one method (`embed`), 512 dimensions
+  (`EMBEDDING_DIMENSIONS`, chosen over the model's 1,536 default to bound Neon's free-tier storage
+  cost — changing it invalidates every stored vector). `openai/` is the only real adapter
+  (`text-embedding-3-small`); `fake/` backs tests. Returns `null` on any failure, never a throw and
+  never a zero vector — a zero vector would rank every row as equally similar, which is worse than
+  no signal at all; recall degrades to full-text plus trigram when this returns `null` or
+  `OPENAI_API_KEY` is unset, never a required credential.
+- **`src/attachments/`** - the `AttachmentStore` port: `put`/`get`/`delete` only, deliberately not a
+  generic bucket client. `r2.ts` (Cloudflare R2, S3-compatible) is the only file allowed to import
+  `@aws-sdk/client-s3` (`.oxlintrc.json`-enforced); `get` returns `null` for an evicted or
+  never-stored key rather than throwing, since a missing attachment is ordinary, expected state,
+  not a failure — the chat archive's own "honestly I can't find it" answer depends on that
+  distinction. `repository.ts` is the `attachments` table read/write surface backing the chat
+  archive's captured media.
 - **`src/agent/`** - `turn.ts` (`runTurn` — one fresh rocky-proxy session per turn, never resumed,
   ADR 0011 §1); `rocky/` constructs `RockyProxy` with `[ClaudeCliProvider, ClaudeProvider]`, never
   `CodexProvider` (ADR 0010), and resolves which one a turn actually uses once at boot
@@ -160,6 +192,21 @@ Application layout — **built** vs *planned*:
   mounts **one server per connection**, never per app — two connections of the same app (a
   member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
   name, or whichever loaded last would silently win.
+- **`src/tools/memory/`** (plan 0001) - `whatdoyouknow`/`forget`/`share`/`who_can_see`/
+  `undo_last_change`, all natural-language-invocable (the model calls these as tools; there is no
+  slash command to type). `share` is `scope/grants.ts`'s `insertGrant` gated by `memory_promote`;
+  `who_can_see` is its read-side counterpart (audit a memory's current audience); `undo_last_change`
+  reverses the most recent grant/scope change. Started fresh per turn, closed over the real asker's
+  identity — `whatdoyouknow`/`forget` can only ever reach the caller's own rows by construction, not
+  by permission check. Mounted for everyone, no capability gate: self-inspection is a right, not a
+  privilege (`agents/architecture/memory.md` — "if a person cannot inspect their own record, the
+  record should not exist").
+- **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
+  `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
+  only to its own participant or an asker holding `event_admin`, enforced regardless of the
+  `ask_chat_history` capability (which gates whether the tool exists at all, universally granted by
+  default). `send_attachment` retrieves through `attachments/`'s `AttachmentStore` port and re-sends
+  via the injected `whatsapp` transport.
 - **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
   `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all
   for someone without it, on top of the layer-3 gate every write already has). Every target — a
@@ -276,15 +323,19 @@ revisit trigger.
 | 0002 | `zaileys` as the WhatsApp transport, consumed only through `transport/` |
 | ~~0003~~ | ~~Hetzner CX23~~ - superseded by 0004, retained as the fallback |
 | 0004 | Third-party AWS (`ap-south-1`); VM treated as disposable |
-| 0005 | Events local, keyed by `notion_page_id`; state mirrored to Notion, humans edit *intent* |
-| 0006 | Publish via the vendor's shared platform apps (Model A); X stays direct |
+| ~~0005~~ | ~~Events local, keyed by `notion_page_id`; state mirrored to Notion, humans edit *intent*~~ - its schema removed 2026-08-14, never wired to a writer |
+| 0006 | Publish via the vendor's shared platform apps (Model A); X stays direct (mechanism now Pipedream, not Upload-Post — see the ADR's own added note) |
 | 0007 | File-based WhatsApp session storage; Postgres-backed is the named revisit path |
 | 0008 | Self-deploy one Anya per organization; domains and role tiers are fully custom per-org data, mapped onto a fixed `CapabilityKey` catalog |
-| 0009 | Directory sync from an external people-identity source (Google Sheets today, port-based so Notion is a one-adapter swap); LLM used only for fuzzy domain/role matching against real, schema-constrained slugs; `role_grants.source` tags every synced grant so a `manual` grant can never be touched by the sync |
+| ~~0009~~ | ~~Directory sync from an external people-identity source (Google Sheets today, port-based)~~ - superseded 2026-08-13 by plan 0003; `directory/` removed entirely, membership/roles are chat-driven now (`tools/roles/`) |
 | 0010 | `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full (source + build) into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex is vendored but never registered — its session protocol has no per-session tool-scoping field, so capability-gating would silently no-op on it |
-| 0011 | `agent/`: one fresh rocky-proxy session per turn, never resumed; capability→tool mapping in three independent layers (server omission, `allowedTools`, `PermissionHandler`); a generalized write-confirmation gate (`pending_confirmations`) required before Notion task writes could ship via chat, reusing the same mechanism the future promote/demote command needs |
-| 0012 | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker in the reply, not an MCP tool call — validated against `agent/persona/stickers/manifest.ts`'s own keys, never free text; lazy-download inbound images (`InboundMessage.image`), mapped onto a closed MIME-type union, never a blind cast; `src/transport/mock/` + `scripts/mock-whatsapp.ts`, a real end-to-end testing environment (real Claude, real Notion, real DB, mocked WhatsApp only) |
+| 0011 | `agent/`: one fresh rocky-proxy session per turn, never resumed; capability→tool mapping in three independent layers (server omission, `allowedTools`, `PermissionHandler`); a generalized write-confirmation gate (`pending_confirmations`) required before Notion task writes could ship via chat, reusing the same mechanism chat-driven role granting (`tools/roles/`, built) now uses too. Its Notion-specific MCP wiring was superseded by plan 0003 the same reasoning applies to any connected app now — see the ADR's own added note |
+| 0012 | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker in the reply, not an MCP tool call — validated against `agent/persona/stickers/manifest.ts`'s own keys, never free text; lazy-download inbound images (`InboundMessage.image`), mapped onto a closed MIME-type union, never a blind cast; `src/transport/mock/` + `scripts/mock-whatsapp.ts`, a real end-to-end testing environment (real Claude, real Pipedream connections, real DB, mocked WhatsApp only) |
 | 0013 | `chapter_groups` replaces a single `WHATSAPP_GROUP_JID` — one row per WhatsApp group, each optionally domain-scoped, threaded into `identity/access.ts`'s existing domain parameter; an ordered, extensible trigger-rule pipeline (`agent/triggers.ts`) beyond mention/command — a free name-keyword rule, then an opt-in cheap-model relevance classifier gated by both a per-chat cooldown and a message-volume cap, so a busy conversation can't run up classifier cost |
+| 0014 | Vector embeddings for memory recall (`src/embeddings/`, OpenAI `text-embedding-3-small`, 512 dimensions via a dedicated `Embedder` port with a `fake` adapter) — degrades to full-text + trigram when unset, never a required credential |
+| 0015 | One visibility vocabulary (`src/scope/`) for every resource — `TurnScope`/`ResourceScope`/`GrantSubject`, `visibleTo` as the one predicate every scoped read now calls, `insertGrant`/`canShare` as the one share path — replacing three hand-written, already-drifted copies of the same rule (formalizes plan 0001) |
+| 0016 | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it (formalizes plan 0003) |
+| 0017 | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output (formalizes plan 0004) |
 
 ## Core Architectural Rules
 
@@ -425,7 +476,11 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/README.md` - directory contract and reading order
 - `agents/quickstart.md` - orientation for a new agent session
 - `agents/product/persona.md` - character file format and the four style surfaces
-- `agents/architecture/lifecycle-and-guardrails.md` - lifecycle FSM and the five guardrail layers
+- ~~`agents/architecture/lifecycle-and-guardrails.md`~~ - **historical**: describes an event
+  lifecycle FSM, `src/rules/`, and a `speak()` choke point, none of which were ever built (the
+  schema behind them was removed 2026-08-14, same as `reconciliation.md`). Today's proactive
+  behavior is entirely `tools/automations/`. Worth reading for the guardrail *reasoning*, not as a
+  description of anything current.
 - ~~`agents/architecture/reconciliation.md`~~ - **historical**: describes the Postgres/Notion
   event-lifecycle sync and its `events`/`event_checkpoints`/`rule_firings`/`outbox` schema, removed
   2026-08-14 (never wired to a writer). Worth reading for the two-way-sync *pattern*, not as a

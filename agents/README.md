@@ -13,7 +13,8 @@ For product work:
 
 For infrastructure work:
 1. `quickstart.md`
-2. `architecture/overview.md`
+2. `architecture/agent-runtime.md` — session lifecycle, capability→tool mapping (no dedicated
+   `overview.md` exists; this is the closest thing to one)
 3. the task-specific page for the area you are changing
 
 ## Directory Layout
@@ -21,16 +22,22 @@ For infrastructure work:
 - `product/`
   - what Anya does and why: persona, proactive-behaviour rules, insight definitions
 - `architecture/`
-  - system structure and module ownership boundaries
+  - system structure and module ownership boundaries. Two files here are historical, not current —
+    `lifecycle-and-guardrails.md` and `reconciliation.md` both describe a schema removed 2026-08-14,
+    never wired to a writer; `directory-sync.md` describes a sync pipeline removed 2026-08-13. Each
+    carries its own note saying so.
 - `workflows/`
   - task-oriented procedures: testing, local run, credential setup
 - `integrations/`
-  - per-service guidance: rocky-proxy, Notion MCP, publish and listen adapters
-- `risky-areas/`
-  - places where an incorrect change is expensive: WhatsApp session state, account
-    credentials, the speak gate, token expiry
+  - per-service guidance: rocky-proxy, MCP (batch sync vs. live tool access — Notion goes through
+    the generic Pipedream broker, not a dedicated server)
 - `conventions/`
   - coding contracts and repo rules
+
+There is no `risky-areas/` directory yet — an earlier version of this page described one (WhatsApp
+session state, account credentials, the speak gate, token expiry). That guidance currently lives
+inside `workflows/whatsapp-pairing.md` and the relevant `architecture/*.md` pages instead of a
+dedicated directory; worth creating if risky-area guidance outgrows those pages.
 
 ## Maintenance Rules
 
