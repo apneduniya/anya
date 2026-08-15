@@ -201,10 +201,12 @@ rather than assumed from the user's description alone, per two independent, real
   consistency with a stated persona bio, a different concern this codebase's own verbatim-data
   rule (`style.all`) already handles well, not about linguistic register-matching at all.
 - **Real, current evidence the gap exists**: pulled an actual user's real conversation with Anya
-  directly from `messages` rather than trusting a description of it. Every one of their own
-  messages was lowercase, loosely punctuated, short ("whats today??", "gotcha, what model are you
-  using internally?? Who are you??"); every one of Anya's replies was fully composed, proper-case
-  prose. A measurable, reproducible mismatch, not a hypothetical one.
+  directly from `messages` rather than trusting a description of it (checked live, not quoted here
+  — a real person's own chat text doesn't belong copied verbatim into a source-controlled doc).
+  Every one of their own messages was lowercase, loosely punctuated, and short — the shape of it
+  close to "whats up??" or "who r u lol", the register a person actually types on a phone; every
+  one of Anya's replies was fully composed, proper-case prose. A measurable, reproducible mismatch,
+  not a hypothetical one.
 
 **The fix is adaptive, not a fixed lowercase rule** — this is the one place the user's own framing
 ("I also want the same... lowercase") needed correcting before implementing it literally: a
