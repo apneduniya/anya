@@ -757,7 +757,53 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/workflows/local-docker.md` - running Anya locally via `Dockerfile`/`docker-compose.yml`
   (added 2026-08-15) — local-dev convenience only, does not change or replace the systemd VM path
   above; covers the double-linked-device WhatsApp risk when both a local container and the VM hold
-  the dedicated SIM's session at once
+  the dedicated SIM's session at once. **Same day**: `scripts/start.sh` (`Makefile`'s `make
+  start`/`stop`/`status`/`logs`/`restart`) is the one environment-aware entry point — Docker Compose
+  locally, `systemctl`/`journalctl` on a provisioned VM (detected via `/etc/systemd/system
+  /anya.service`'s presence) — same command, genuinely different mechanism underneath, never
+  blurring the two. Also closed a real, disclosed gap the same day: `WHATSAPP_AUTH_METHOD=qr`
+  previously never actually rendered a scannable QR anywhere (only a "QR ready" log line — `client
+  .ts`'s `qrTerminal: false` disables zaileys' own built-in printer specifically so it doesn't
+  bypass this codebase's logging, but nothing replaced it for the QR case, unlike pairing-code which
+  was already logged in full). `transport/zaileys/index.ts`'s `qr` handler now renders it via
+  `qrcode-terminal` (added as a direct dependency — previously only present transitively through
+  zaileys' own tree) straight to stdout, bypassing pino, same "human-facing terminal artifact, not
+  structured log data" reasoning already used for the pairing-code log line. Verified directly:
+  `qrcode-terminal` resolves inside the built image and produces a real, correctly-scannable ASCII
+  block against a real test payload; not yet verified against a real WhatsApp QR string end-to-end,
+  since that step needs an actual device. **Same day**: `Dockerfile`'s runtime stage now also
+  installs a real, Linux-native Claude Code CLI (`npm install -g @anthropic-ai/claude-code` — the
+  host's own `claude` binary is a native macOS executable and cannot run inside this container at
+  all, confirmed by checking its Mach-O header directly), so `resolveDefaultProvider` can use the
+  real subscription (`claude-cli`) instead of falling back to `ANTHROPIC_API_KEY` inside Docker too.
+  Deliberately wired to a *dedicated* `ANYA_CLAUDE_CONFIG_DIR` (`./.anya-claude-config`, already
+  bind-mounted by `docker-compose.yml`), never an operator's own personal/work `CLAUDE_CONFIG_DIR`
+  — that directory holds that person's entire Claude Code history across every project, not just
+  Anya, and mounting it into a WhatsApp-facing container would expose all of it to Anya's own
+  process (and to `Bash`, if `use_shell` is ever granted). A relative path in `.env`
+  (`./.anya-claude-config`, not `/app/...`) resolves correctly in both the container and on the
+  host, verified directly: the spawned CLI subprocess never gets an explicit `cwd` override
+  (`vendor/rocky-proxy/claude-cli/src/session.ts`/`transport.ts`), so it inherits its parent Node
+  process's own cwd — `/app` in the container, the repo root on the host — the same relative path
+  resolving to the same bind-mounted directory either way. `scripts/start.sh` also gained
+  `ANYA_LOCAL_MODE=host` (`make start MODE=host`): a fully-supported bare-metal alternative to
+  Docker for local runs, plus `make pros-cons` printing an honest comparison rather than a default
+  opinion baked in silently — bare-metal needs no separate `claude-cli` login and has no build
+  step; Docker's one concrete advantage is containing `Bash` to bind-mounted paths if `use_shell`
+  is ever granted to a role tier (nobody has it today). **Also found the same day**:
+  `src/lib/logger.ts`'s `pretty` option had never actually worked — it used `pino/file` (a
+  different *write mechanism* for the same raw JSON pino always produces), not `pino-pretty` (not
+  even a dependency), so "pretty" logs looked byte-for-byte identical to plain ones. Fixed by
+  wiring the real `pino-pretty` transport (colorized, human-timestamped, `pid`/`hostname`
+  suppressed) and, in the same pass, **decoupling it from `NODE_ENV`** into its own `LOG_PRETTY`
+  config field — `nodeEnv === "development"` was the previous condition, but `nodeEnv` also gates a
+  real safety check (`tools/pipedream/index.ts`'s `resolveEnvironment`, refusing to build a server
+  config when `PIPEDREAM_ENVIRONMENT` doesn't match `NODE_ENV`), so flipping it just for readable
+  logs would have risked breaking that unrelated check — "I want readable terminal output" and
+  "this is a production deployment" are orthogonal, and a real `NODE_ENV=production` run on your
+  own machine is exactly the case that needs both at once. Verified live: real ANSI color codes in
+  the raw output bytes, confirmed only after realizing a stale `dist/index.js` (built before this
+  fix) was masking it on the first attempt.
 - `agents/workflows/vm-migration.md` - same-day redeploy to a replacement VM (ADR 0004 constraint 3)
 - `agents/workflows/secret-rotation.md` - rotating every credential Anya holds, ordered so nothing goes dark mid-rotation
 - ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer

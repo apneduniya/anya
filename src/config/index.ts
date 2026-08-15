@@ -58,6 +58,19 @@ const schema = z.object({
   logLevel: z
     .enum(["trace", "debug", "info", "warn", "error", "fatal"])
     .default("info"),
+  /**
+   * Human-readable, colorized log output (`pino-pretty`) instead of raw
+   * JSON lines. Deliberately its own setting, not derived from `nodeEnv`
+   * (found in review 2026-08-15 to be the previous, broken behaviour) —
+   * `nodeEnv` also gates a real safety check
+   * (`tools/pipedream/index.ts`'s `resolveEnvironment`, refusing to build a
+   * server config when `PIPEDREAM_ENVIRONMENT` doesn't match `NODE_ENV`), so
+   * flipping it just to get readable logs would risk breaking that
+   * unrelated check. "I want readable terminal output" and "this is a
+   * production deployment" are orthogonal — a real `NODE_ENV=production`
+   * run on your own machine is exactly the case that needs both at once.
+   */
+  logPretty: bool.default(false),
 
   /**
    * All human-facing date arithmetic happens in this zone, never UTC. "T-1 day"
@@ -395,6 +408,7 @@ function read(env: NodeJS.ProcessEnv) {
   return {
     nodeEnv: env.NODE_ENV,
     logLevel: env.LOG_LEVEL,
+    logPretty: env.LOG_PRETTY,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
     organizationSlug: env.ORGANIZATION_SLUG,

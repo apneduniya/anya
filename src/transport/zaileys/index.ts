@@ -10,6 +10,7 @@
  * reasoning: a rule the model doesn't get a vote in — repeated corrupted-creds
  * disconnects call for a clean stop, not another retry).
  */
+import qrcodeTerminal from "qrcode-terminal";
 import type { Logger } from "../../lib/logger.js";
 import { toJid } from "../jid.js";
 import type {
@@ -83,6 +84,20 @@ export function createZaileysTransport(
   client.on("qr", ({ qrString }) => {
     // Should never fire under authType: "pairing" — logged in case config drifts.
     log.info("transport: QR ready, scan to pair");
+    // Rendered straight to stdout, bypassing pino, same reasoning
+    // `client.ts`'s own `qrTerminal: false` comment already gives for the
+    // pairing-code log line: an ASCII QR block is a human-facing terminal
+    // artifact for a person to scan with a phone camera, not structured log
+    // data — there is nothing meaningful for a JSON log line to carry here
+    // beyond the fact that it happened (already logged above).
+    // `qrcode-terminal`'s own default behaviour (no callback) is to print via
+    // `console.log` itself; passing a callback here keeps that print funneled
+    // through this codebase's own `process.stdout.write` convention instead
+    // (`scripts/mock-whatsapp.ts`/`scripts/inspect-mcp-tools.ts`; `no-console`
+    // blocks `console.*`, not this).
+    qrcodeTerminal.generate(qrString, { small: true }, (rendered) => {
+      process.stdout.write(`\n${rendered}\n`);
+    });
     setState({ status: "awaiting_auth", method: "qr", qr: qrString });
   });
 
