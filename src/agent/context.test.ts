@@ -171,13 +171,13 @@ describe("assembleContext", () => {
       "search old chat history: no",
     );
     expect(context.capabilitySummaryBlock).toContain(
-      "create or edit tasks on the task board: no",
-    );
-    expect(context.capabilitySummaryBlock).toContain(
       "grant or revoke someone's role: no",
     );
     expect(context.capabilitySummaryBlock).toContain(
       "run a real shell command: no",
+    );
+    expect(context.capabilitySummaryBlock).toContain(
+      "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list",
     );
   });
 
@@ -200,9 +200,6 @@ describe("assembleContext", () => {
     );
     expect(context.capabilitySummaryBlock).toContain(
       "run a real shell command: no",
-    );
-    expect(context.capabilitySummaryBlock).toContain(
-      "create or edit tasks on the task board: no",
     );
   });
 

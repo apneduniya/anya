@@ -423,6 +423,23 @@ function buildChatContextBlock(group: ChapterGroup | null): string {
  * self-inspection is unconditional, "a right, not a privilege") — including
  * it here as a real yes/no would misrepresent a key that's vestigial in
  * practice, the opposite of what this block exists to prevent.
+ *
+ * **Also excludes `ask_status`, `notion_write`, `publish_social`,
+ * `ask_insight_summary`, `ask_insight_full`** (Greptile P1, this PR's own
+ * review, verified real): grepping the whole codebase turns up zero real
+ * gating on any of the five outside this file and the catalog itself.
+ * `ask_insight_summary`/`ask_insight_full` named a feature (`insights/`)
+ * that was deleted entirely on 2026-08-14 — nothing backs them at all now.
+ * `ask_status`/`notion_write`/`publish_social` named per-vendor MCP servers
+ * from before ADR 0016; task-board/social-platform access today is decided
+ * per Pipedream connection (`tools/pipedream/scope.ts`), which this sender's
+ * own capability grants never influence — connecting an app is self-service
+ * and ungated (`tools/connections/`). A yes/no here would tell the model it
+ * may deny a connected-app action the sender actually has a live connection
+ * for, or claim one for which no tool is mounted at all — exactly the
+ * failure mode this block exists to prevent. What replaces them below is a
+ * pointer at the truth that actually governs that access: this turn's own
+ * mounted tool list.
  */
 function buildCapabilitySummaryBlock(
   capabilities: ReadonlySet<CapabilityKey>,
@@ -431,17 +448,13 @@ function buildCapabilitySummaryBlock(
     capabilities.has(key) ? "yes" : "no";
   return [
     "[What you can actually do for THIS specific person, right now — computed by the system, never a guess. Your own bio/topics describe your job across the whole chapter in general terms; real access varies per person and per turn, and this list is what's actually true here:",
-    `- look up task/status info: ${yn("ask_status")}`,
-    `- create or edit tasks on the task board: ${yn("notion_write")}`,
     `- search old chat history: ${yn("ask_chat_history")}`,
     `- grant or revoke someone's role: ${yn("manage_roles")}`,
     `- widen who can see a memory: ${yn("memory_promote")}`,
     `- look up saved notes about OTHER people (not their own): ${yn("ask_rapport_memory")}`,
-    `- post directly to social platforms: ${yn("publish_social")}`,
     `- change event dates, cancel one, or override a proactive rule: ${yn("event_admin")}`,
-    `- pull event analytics/aggregates: ${yn("ask_insight_summary")}`,
-    `- pull event analytics with per-person detail: ${yn("ask_insight_full")}`,
     `- run a real shell command: ${yn("use_shell")}`,
+    "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list — they depend entirely on which apps this specific person has connected (visible to you as actual mounted tools this turn, if any). Never say yes or no to those from general knowledge of your own job; if no tool for it is mounted, you don't have it right now, and if one is mounted, you do, regardless of anything above.",
     'Never describe yourself as able to do something marked "no" above, even though it\'s true for other people — say plainly you don\'t have it for them here, rather than reciting your general job description as if it always applies to whoever you\'re talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]',
   ].join("\n");
 }
