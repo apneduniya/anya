@@ -176,13 +176,14 @@ export async function startConnectionsToolServer(
         "Always sends the link through this tool's own delivery, never inline in your own reply " +
         "text — the link is capability-bearing and must never appear in anything you compose " +
         "yourself, even if this conversation is already the requester's own DM and the link would " +
-        'technically land in this same chat either way. Phrase your own confirmation to match ' +
-        'reality, not a fixed script: if this chat already IS the requester\'s own DM, say the ' +
-        'link is coming right here (never "to your DM", which reads as somewhere else when it ' +
-        "isn't); only describe it as going to their DM when you're actually somewhere else (a " +
-        "group, or someone else's chat) and it truly is a different destination. The new " +
-        "connection starts visible to nobody but the person who connected it; use " +
-        "set_connection_scope afterwards to widen it.",
+        "technically land in this same chat either way. Phrase your own confirmation to match " +
+        "reality, not a fixed script — and don't guess this from how the conversation feels: the " +
+        "chat-context note earlier in your prompt always states plainly whether you're in a " +
+        'private DM or a named group. If it says a private DM, say the link is coming right here ' +
+        '(never "to your DM", which reads as somewhere else when it isn\'t). If it names a group, ' +
+        "describe it as going to their own DM instead — there, it genuinely is a different " +
+        "destination. The new connection starts visible to nobody but the person who connected " +
+        "it; use set_connection_scope afterwards to widen it.",
       inputSchema: {
         appSlug: z
           .string()
