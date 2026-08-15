@@ -371,12 +371,27 @@ Application layout — **built** vs *planned*:
   acted on before "wait, no, don't" was even recorded. Verified against real, primary-source prior
   art before building anything (OpenClaw's own shipped `messages.inbound.debounceMs`, WhatsApp
   default 5000ms; Hermes Agent's identical proposal citing OpenClaw; a real, running n8n community
-  implementation that itself flags having no max-wait cap): `DEBOUNCE_MS` (5000, resets on every new
-  message) matches OpenClaw's own real WhatsApp default; `MAX_WAIT_MS` (25000) is this codebase's
-  own addition on top of every source found, closing the exact gap the n8n writeup admits it
-  doesn't solve — a continuous run of messages still gets a reply within a bounded time rather than
-  the debounce timer resetting forever. An image or voice note bypasses batching and flushes
-  immediately (matches OpenClaw's own real, documented choice — a distinct, complete thought,
+  implementation that itself flags having no max-wait cap): launched at `DEBOUNCE_MS=5000` (resets
+  on every new message, matching OpenClaw's own real WhatsApp default) / `MAX_WAIT_MS=25000` (this
+  codebase's own addition on top of every source found, closing the exact gap the n8n writeup
+  admits it doesn't solve — a continuous run of messages still gets a reply within a bounded time
+  rather than the debounce timer resetting forever). **Lowered the same day** to
+  `config.messageBatching` (`ANYA_MESSAGE_DEBOUNCE_MS`/`ANYA_MESSAGE_MAX_WAIT_MS`, no longer
+  hardcoded constants) — a real user report, "Anya is too slow," was correct: every single message,
+  burst or not, paid the full debounce delay before a turn even started, and live testing across
+  four separate mock-whatsapp sessions never showed a genuine self-correction burst with a gap over
+  ~1.3 seconds, meaning 5000ms was defending against a shape that never actually occurred while
+  taxing the far more common single-message case. New defaults 2000/10000 (same 5:1 ratio). Checked
+  whether WhatsApp's own inbound typing-presence signal (`zaileys` does forward Baileys'
+  `presence.update` as its own `composing`/`paused` event) could replace the timer entirely —
+  verified it can't on its own: WhatsApp requires an explicit `presenceSubscribe(jid)` call per DM
+  before it ever pushes those updates, which `zaileys` doesn't expose anywhere in its public API,
+  and even where available the indicator itself isn't a reliable substitute for a hard timer
+  (drops after ~10-25s of inactivity regardless of real intent). Left as a disclosed, real follow-up
+  idea, not built — it would only ever supplement the timer, never replace it, and needs new
+  subscribe-handling code with an unverified per-account payoff (privacy settings can block it
+  outright). An image or voice note bypasses batching and flushes immediately (matches OpenClaw's
+  own real, documented choice — a distinct, complete thought,
   unlike a rapid-fire run of short text corrections). `mergeBatchMessages` collapses a batch into
   one synthetic `InboundMessage` for the trigger gate and `runTurn` (identity fields — id, image,
   voiceNote, etc. — from the *last* bubble, same "most recent message for reply threading"

@@ -137,6 +137,16 @@ describe("a blanked variable means 'use the default', never a degenerate value",
       (c: ReturnType<typeof loadConfig>) => c.multiBubble.delayMultiplier,
       1,
     ],
+    [
+      "ANYA_MESSAGE_DEBOUNCE_MS",
+      (c: ReturnType<typeof loadConfig>) => c.messageBatching.debounceMs,
+      2000,
+    ],
+    [
+      "ANYA_MESSAGE_MAX_WAIT_MS",
+      (c: ReturnType<typeof loadConfig>) => c.messageBatching.maxWaitMs,
+      10000,
+    ],
   ])("%s", (key, read, expected) => {
     expect(read(loadConfig({ ...minimal, [key]: "" }))).toBe(expected);
   });
@@ -227,5 +237,32 @@ describe("multiBubble config defaults", () => {
       loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0.5" })
         .multiBubble.delayMultiplier,
     ).toBe(0.5);
+  });
+});
+
+describe("messageBatching config defaults", () => {
+  it("defaults debounceMs to 2000 and maxWaitMs to 10000 (lowered from 5000/25000 after a real 'too slow' report)", () => {
+    const config = loadConfig(minimal);
+    expect(config.messageBatching.debounceMs).toBe(2000);
+    expect(config.messageBatching.maxWaitMs).toBe(10000);
+  });
+
+  it("accepts an operator override of either value", () => {
+    const config = loadConfig({
+      ...minimal,
+      ANYA_MESSAGE_DEBOUNCE_MS: "3000",
+      ANYA_MESSAGE_MAX_WAIT_MS: "15000",
+    });
+    expect(config.messageBatching.debounceMs).toBe(3000);
+    expect(config.messageBatching.maxWaitMs).toBe(15000);
+  });
+
+  it("rejects 0 — a zero-length debounce/max-wait is a config mistake, not a legitimate value", () => {
+    expect(() =>
+      loadConfig({ ...minimal, ANYA_MESSAGE_DEBOUNCE_MS: "0" }),
+    ).toThrow();
+    expect(() =>
+      loadConfig({ ...minimal, ANYA_MESSAGE_MAX_WAIT_MS: "0" }),
+    ).toThrow();
   });
 });

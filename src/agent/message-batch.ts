@@ -28,12 +28,21 @@
  *   so someone typing continuously with gaps just under the window would
  *   never get a reply at all.
  *
- * `DEBOUNCE_MS`/`MAX_WAIT_MS` below reflect an operator decision made with
- * that research in hand: 5000ms matches OpenClaw's own real, shipped
- * WhatsApp-specific default (the platform most comparable to this one, and
- * more tuned to it than Discord/Slack's snappier defaults); `MAX_WAIT_MS`
- * is this codebase's own addition on top of every source above, closing the
- * exact gap the n8n writeup admits it doesn't solve.
+ * The debounce/max-wait window is now `config.messageBatching`
+ * (`ANYA_MESSAGE_DEBOUNCE_MS`/`ANYA_MESSAGE_MAX_WAIT_MS`), not a hardcoded
+ * constant — see the two defaults' own doc comments in `config/index.ts` for
+ * the full sizing history. Original launch defaults (5000ms/25000ms) matched
+ * OpenClaw's own real, shipped WhatsApp-specific default at face value; a
+ * real, live-tested user report the same day ("Anya is too slow") made that
+ * 5000ms figure the actual, measured complaint — every single message, burst
+ * or not, was paying a flat 5-second tax before a turn even started. Live
+ * observation across four separate mock-whatsapp sessions never showed a
+ * genuine self-correction burst with an inter-bubble gap over ~1.3 seconds,
+ * so 5000ms was defending against a burst shape that never actually
+ * occurred in practice while taxing the overwhelmingly more common single-
+ * message case. Lowered to 2000ms/10000ms (same 5:1 ratio as the original)
+ * — comfortable headroom above every observed real gap, well under half the
+ * previous added latency.
  *
  * Keyed per **(chatId, senderJid)**, not chatId alone — every source found
  * was a 1:1 chat example, where that distinction is moot. It is not moot in
@@ -85,14 +94,6 @@ import type {
   RepliedToAccessor,
   RepliedToMessage,
 } from "../transport/types.js";
-
-/** OpenClaw's own real, shipped WhatsApp default — see this file's header. */
-export const DEBOUNCE_MS = 5000;
-/** This codebase's own addition: a hard ceiling on top of the debounce
- * window above, so a continuous run of messages (each arriving before the
- * previous one's debounce window closes) still gets a reply within a bounded
- * time, rather than the timer resetting forever. */
-export const MAX_WAIT_MS = 25000;
 
 export interface BatchedMessage {
   readonly message: InboundMessage;
