@@ -25,11 +25,13 @@ const cliUnusable = async () => false;
 
 describe("resolveDefaultProvider", () => {
   it("prefers the CLI when the device has a usable one", async () => {
-    expect(await resolveDefaultProvider("", log, cliUsable)).toBe("claude-cli");
+    expect(await resolveDefaultProvider("", log, null, cliUsable)).toBe(
+      "claude-cli",
+    );
   });
 
   it("still prefers the CLI when an API key is also configured", async () => {
-    expect(await resolveDefaultProvider("sk-key", log, cliUsable)).toBe(
+    expect(await resolveDefaultProvider("sk-key", log, null, cliUsable)).toBe(
       "claude-cli",
     );
   });
@@ -38,14 +40,14 @@ describe("resolveDefaultProvider", () => {
   // exists: a valid key and no usable CLI must reach the direct-API provider,
   // not try to spawn a binary that isn't there.
   it("falls back to the direct API provider when the CLI is unusable but a key is set", async () => {
-    expect(await resolveDefaultProvider("sk-key", log, cliUnusable)).toBe(
-      "claude",
-    );
+    expect(
+      await resolveDefaultProvider("sk-key", log, null, cliUnusable),
+    ).toBe("claude");
   });
 
   it("fails loudly at boot when neither path is available", async () => {
     await expect(
-      resolveDefaultProvider("", log, cliUnusable),
+      resolveDefaultProvider("", log, null, cliUnusable),
     ).rejects.toBeInstanceOf(NoUsableClaudeProviderError);
   });
 });

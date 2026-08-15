@@ -158,6 +158,7 @@ async function main(): Promise<void> {
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
+    config.model.claudeConfigDir ?? null,
   );
 
   const { db, close } = connect(config.databaseUrl);
