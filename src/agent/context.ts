@@ -49,6 +49,13 @@ export interface TurnContext {
    * capabilities are still resolved from the sender's own `role_grants`
    * regardless of what this says. */
   readonly chatContextBlock: string;
+  /** Always present, same non-null posture as `chatContextBlock` and for the
+   * same reason — a real, deterministic per-turn fact the model needs
+   * stated plainly rather than left to infer (or, worse, fall back to the
+   * generic `bio`/`topics` job description for). See
+   * `buildCapabilitySummaryBlock`'s own doc comment for the real gap this
+   * closes. */
+  readonly capabilitySummaryBlock: string;
   /** `null` only when this chat has no recorded messages yet — see
    * `history.ts`. Quoted context, never instruction. */
   readonly recentHistoryBlock: string | null;
@@ -132,6 +139,7 @@ export async function assembleContext(
       directoryProfileBlock: null,
       creatorNoteBlock: null,
       chatContextBlock: buildChatContextBlock(group),
+      capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
       recentHistoryBlock,
       memoryBlock: null,
       orgIdentityBlock: null,
@@ -225,6 +233,7 @@ export async function assembleContext(
     directoryProfileBlock,
     creatorNoteBlock,
     chatContextBlock: buildChatContextBlock(group),
+      capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
     recentHistoryBlock,
     memoryBlock,
     orgIdentityBlock,
@@ -390,6 +399,66 @@ function buildChatContextBlock(group: ChapterGroup | null): string {
   return `[You're replying in the "${quoted(group.label)}" group.${audience} This is tone context only — never restrict or expand what you'll actually do based on it; that's decided by the sender's own permissions.]`;
 }
 
+/**
+ * A real, live gap this closes, found investigating a user report ("why
+ * can't she use automations/skills/everything"): `bio`/`topics` describe
+ * Anya's job in general, always-injected prose ("she knows who's who, what's
+ * on the task board, and what's coming up") with no per-turn grounding —
+ * nothing told the model which of those are actually true for *this*
+ * specific asker. Checked directly against a real production contact with
+ * zero `role_grants` (a configured "Creator" contact who was never formally
+ * onboarded with a role tier — being a Creator is presentation-only, never a
+ * capability, per `identity/context.ts`'s own note): `resolveCapabilities`
+ * correctly returned an empty set for them, yet an earlier real reply to
+ * that same person described "digs up old chat stuff" and "checks the task
+ * board" — capabilities `archiveServer`/`rolesServer`'s own server-omission
+ * gate would never have mounted for them at all. The gate itself was never
+ * wrong; nothing told the model's own *prose* about itself to stay grounded
+ * in it. This block is the fix: a real, deterministic, per-turn "yes/no" for
+ * every gated key in the catalog, so a description of her own abilities can
+ * be checked against fact instead of falling back to the generic bio.
+ *
+ * Deliberately excludes `ask_own_memory`: `turn.ts`'s own memory-server
+ * mounting comment already establishes it no longer gates anything (memory
+ * self-inspection is unconditional, "a right, not a privilege") — including
+ * it here as a real yes/no would misrepresent a key that's vestigial in
+ * practice, the opposite of what this block exists to prevent.
+ *
+ * **Also excludes `ask_status`, `notion_write`, `publish_social`,
+ * `ask_insight_summary`, `ask_insight_full`** (Greptile P1, this PR's own
+ * review, verified real): grepping the whole codebase turns up zero real
+ * gating on any of the five outside this file and the catalog itself.
+ * `ask_insight_summary`/`ask_insight_full` named a feature (`insights/`)
+ * that was deleted entirely on 2026-08-14 — nothing backs them at all now.
+ * `ask_status`/`notion_write`/`publish_social` named per-vendor MCP servers
+ * from before ADR 0016; task-board/social-platform access today is decided
+ * per Pipedream connection (`tools/pipedream/scope.ts`), which this sender's
+ * own capability grants never influence — connecting an app is self-service
+ * and ungated (`tools/connections/`). A yes/no here would tell the model it
+ * may deny a connected-app action the sender actually has a live connection
+ * for, or claim one for which no tool is mounted at all — exactly the
+ * failure mode this block exists to prevent. What replaces them below is a
+ * pointer at the truth that actually governs that access: this turn's own
+ * mounted tool list.
+ */
+function buildCapabilitySummaryBlock(
+  capabilities: ReadonlySet<CapabilityKey>,
+): string {
+  const yn = (key: CapabilityKey): string =>
+    capabilities.has(key) ? "yes" : "no";
+  return [
+    "[What you can actually do for THIS specific person, right now — computed by the system, never a guess. Your own bio/topics describe your job across the whole chapter in general terms; real access varies per person and per turn, and this list is what's actually true here:",
+    `- search old chat history: ${yn("ask_chat_history")}`,
+    `- grant or revoke someone's role: ${yn("manage_roles")}`,
+    `- widen who can see a memory: ${yn("memory_promote")}`,
+    `- look up saved notes about OTHER people (not their own): ${yn("ask_rapport_memory")}`,
+    `- change event dates, cancel one, or override a proactive rule: ${yn("event_admin")}`,
+    `- run a real shell command: ${yn("use_shell")}`,
+    "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list — they depend entirely on which apps this specific person has connected (visible to you as actual mounted tools this turn, if any). Never say yes or no to those from general knowledge of your own job; if no tool for it is mounted, you don't have it right now, and if one is mounted, you do, regardless of anything above.",
+    'Never describe yourself as able to do something marked "no" above, even though it\'s true for other people — say plainly you don\'t have it for them here, rather than reciting your general job description as if it always applies to whoever you\'re talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]',
+  ].join("\n");
+}
+
 /** The live message is always labeled with who's sending it and explicitly
  * marked as "current," never appended as bare text — `recentHistoryBlock`
  * already labels every *past* message with its sender, and an unlabeled
@@ -429,6 +498,7 @@ export function buildTurnPrompt(
     context.directoryProfileBlock,
     context.creatorNoteBlock,
     context.chatContextBlock,
+    context.capabilitySummaryBlock,
     context.memoryBlock,
     context.recentHistoryBlock,
   ].filter((block): block is string => block !== null);
