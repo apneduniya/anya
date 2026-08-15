@@ -79,7 +79,12 @@
  * a shared store for a future multi-instance one.
  */
 import type { Clock } from "../lib/time.js";
-import type { InboundMessage, Jid } from "../transport/types.js";
+import type {
+  InboundMessage,
+  Jid,
+  RepliedToAccessor,
+  RepliedToMessage,
+} from "../transport/types.js";
 
 /** OpenClaw's own real, shipped WhatsApp default — see this file's header. */
 export const DEBOUNCE_MS = 5000;
@@ -164,13 +169,24 @@ export interface MessageBatcher {
  * should count for the merged turn, not only if it happened to land in the
  * final bubble.
  *
- * `repliedTo` is the **first** non-null one found in the group, not the
- * last (Greptile P1, PR #20's own review, verified real): someone replying
- * to one of Anya's messages, then sending an unquoted follow-up a moment
- * later, would otherwise merge into a message whose `repliedTo` came from
- * that plain follow-up — `null` — silently erasing the exact reply-quote
- * `triggers.ts`'s `createReplyToAnyaRule` needs to fire at all, even though
- * the reply-quote genuinely happened, earlier in this same burst.
+ * `repliedTo` needs more than "pick one bubble's accessor" (Greptile P1
+ * twice over, PR #20's own review, both verified real): the first attempt
+ * here used the first non-null `repliedTo` in the group, which fixed
+ * "an Anya reply-quote followed by a plain follow-up" but broke a
+ * different, equally real case — a sender who quotes some *other*
+ * participant first, then genuinely quotes Anya in a later bubble within
+ * the same debounce window. `createReplyToAnyaRule` checks
+ * `replied.isFromMe` after resolving the accessor; grabbing the first
+ * bubble's reply-quote regardless of *who* it targets resolves to a
+ * non-Anya message and makes the rule exit before it ever sees the later,
+ * genuine one. Since `RepliedToAccessor` is deliberately lazy (resolving it
+ * means reading zaileys' own quoted-message context, not free), merging
+ * can't synchronously know "which bubble replied to Anya specifically" —
+ * `mergedRepliedTo` below defers that resolution, trying each bubble's own
+ * accessor in order and returning the first one that actually resolves to
+ * `isFromMe: true`; if none do, it falls back to whichever bubble resolved
+ * first, preserving the original single-bubble behaviour for "this replied
+ * to a human, not Anya" (the rule correctly no-ops on that either way).
  */
 export function mergeBatchMessages(group: BatchGroup): InboundMessage {
   const last = group[group.length - 1]!.message;
@@ -185,11 +201,30 @@ export function mergeBatchMessages(group: BatchGroup): InboundMessage {
   const mentionedJids = [
     ...new Set(group.flatMap((entry) => entry.message.mentionedJids)),
   ];
-  const repliedTo =
-    group.find((entry) => entry.message.repliedTo !== null)?.message
-      .repliedTo ?? null;
+  const repliedTo = mergedRepliedTo(group);
 
   return { ...last, text, isMentioned, isCommand, mentionedJids, repliedTo };
+}
+
+/** See `mergeBatchMessages`'s own doc comment for why this can't just pick
+ * one bubble's accessor synchronously. `null` only when nothing in the
+ * group was a reply-quote of anything at all. */
+function mergedRepliedTo(group: BatchGroup): RepliedToAccessor | null {
+  const accessors = group
+    .map((entry) => entry.message.repliedTo)
+    .filter((r): r is RepliedToAccessor => r !== null);
+  if (accessors.length === 0) return null;
+  if (accessors.length === 1) return accessors[0]!;
+
+  return async () => {
+    let firstResolved: RepliedToMessage | null = null;
+    for (const accessor of accessors) {
+      const resolved = await accessor();
+      if (resolved !== null && resolved.isFromMe) return resolved;
+      if (firstResolved === null) firstResolved = resolved;
+    }
+    return firstResolved;
+  };
 }
 
 export function createMessageBatcher(

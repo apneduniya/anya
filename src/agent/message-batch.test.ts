@@ -170,21 +170,27 @@ describe("createMessageBatcher", () => {
 });
 
 describe("mergeBatchMessages", () => {
-  // Greptile P1, PR #20's own review, verified real: `{ ...last, ... }`
-  // alone would take `repliedTo` from the *last* bubble — usually `null`
-  // for a plain unquoted follow-up — silently erasing a genuine reply-quote
-  // that happened earlier in the same burst, which `createReplyToAnyaRule`
-  // needs to fire at all.
-  it("keeps an earlier bubble's reply-quote even when the last bubble in the batch has none", () => {
-    const replyAccessor: RepliedToAccessor = async () => null;
-    const replyToAnya = entry({ text: "wait", repliedTo: replyAccessor });
+  function repliesToAnya(text: string | null = "an Anya reply"): RepliedToAccessor {
+    return async () => ({ isFromMe: true, text });
+  }
+  function repliesToSomeoneElse(text: string | null = "someone else's message"): RepliedToAccessor {
+    return async () => ({ isFromMe: false, text });
+  }
+
+  // Greptile P1 (first attempt), verified real: `{ ...last, ... }` alone
+  // took `repliedTo` from the *last* bubble — usually `null` for a plain
+  // unquoted follow-up — silently erasing a genuine reply-quote to Anya
+  // that happened earlier in the same burst.
+  it("keeps an earlier reply-quote to Anya even when the last bubble in the batch has none", async () => {
+    const replyToAnya = entry({ text: "wait", repliedTo: repliesToAnya() });
     const plainFollowUp = entry({ text: "actually nvm" });
     const merged = mergeBatchMessages([replyToAnya, plainFollowUp]);
-    expect(merged.repliedTo).toBe(replyAccessor);
     expect(merged.text).toBe("wait\nactually nvm");
+    const resolved = await merged.repliedTo?.();
+    expect(resolved?.isFromMe).toBe(true);
   });
 
-  it("stays null when nothing in the batch was a reply-quote", () => {
+  it("stays null when nothing in the batch was a reply-quote at all", () => {
     const merged = mergeBatchMessages([
       entry({ text: "one" }),
       entry({ text: "two" }),
@@ -192,13 +198,45 @@ describe("mergeBatchMessages", () => {
     expect(merged.repliedTo).toBeNull();
   });
 
-  it("uses the first reply-quote found when more than one bubble in the batch has one", () => {
-    const first: RepliedToAccessor = async () => null;
-    const second: RepliedToAccessor = async () => null;
+  // Greptile P1 (second round, on the first attempt's own fix): picking
+  // the *first* non-null repliedTo regardless of who it targets breaks a
+  // different real case — quoting some other participant first, then
+  // genuinely quoting Anya in a later bubble. createReplyToAnyaRule checks
+  // `replied.isFromMe`, so grabbing the first (non-Anya) quote made the
+  // rule exit before ever seeing the later, genuine one.
+  it("finds a genuine reply-quote to Anya even when an earlier bubble replied to someone else first", async () => {
+    const repliedToOther = entry({
+      text: "totally agree",
+      repliedTo: repliesToSomeoneElse(),
+    });
+    const repliedToAnya = entry({
+      text: "ok but anya what about the venue",
+      repliedTo: repliesToAnya("venue's still open"),
+    });
+    const merged = mergeBatchMessages([repliedToOther, repliedToAnya]);
+    const resolved = await merged.repliedTo?.();
+    expect(resolved?.isFromMe).toBe(true);
+    expect(resolved?.text).toBe("venue's still open");
+  });
+
+  it("resolves to the non-Anya reply when nothing in the batch quoted Anya at all", async () => {
     const merged = mergeBatchMessages([
-      entry({ text: "one", repliedTo: first }),
-      entry({ text: "two", repliedTo: second }),
+      entry({ text: "lol", repliedTo: repliesToSomeoneElse() }),
+      entry({ text: "same", repliedTo: repliesToSomeoneElse() }),
     ]);
-    expect(merged.repliedTo).toBe(first);
+    const resolved = await merged.repliedTo?.();
+    // Same outcome createReplyToAnyaRule already produces for a single,
+    // un-batched message that replies to a human: `!replied.isFromMe`
+    // is true, so the rule correctly no-ops either way.
+    expect(resolved?.isFromMe).toBe(false);
+  });
+
+  it("returns the original accessor unwrapped when only one bubble in the batch has a repliedTo", () => {
+    const onlyAccessor = repliesToAnya();
+    const merged = mergeBatchMessages([
+      entry({ text: "one" }),
+      entry({ text: "two", repliedTo: onlyAccessor }),
+    ]);
+    expect(merged.repliedTo).toBe(onlyAccessor);
   });
 });

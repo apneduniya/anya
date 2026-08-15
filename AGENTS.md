@@ -381,13 +381,22 @@ Application layout — **built** vs *planned*:
   one synthetic `InboundMessage` for the trigger gate and `runTurn` (identity fields — id, image,
   voiceNote, etc. — from the *last* bubble, same "most recent message for reply threading"
   convention OpenClaw uses; `isMentioned`/`isCommand`/`mentionedJids` OR'd/unioned across the whole
-  group instead, so a mention anywhere in a burst still counts). **`repliedTo` is the *first*
-  non-null one found in the batch, not the last** (Greptile P1, PR #20's own review, confirmed
-  real, fixed the same day) — a `{ ...last, ... }` spread alone silently erased a genuine
-  reply-quote to Anya the moment it was followed by even one plain, unquoted bubble in the same
-  burst, since the *last* bubble's own `repliedTo` is `null` in that case — which would have made
-  `triggers.ts`'s `createReplyToAnyaRule` never fire at all for that turn, even though the
-  reply-quote genuinely happened moments earlier in the same batch. `handle-message.ts`'s
+  group instead, so a mention anywhere in a burst still counts). **`repliedTo` took two rounds to
+  get right** (Greptile P1 twice over, PR #20's own review, both confirmed real, both fixed the
+  same day). Round one: a `{ ...last, ... }` spread alone silently erased a genuine reply-quote to
+  Anya the moment it was followed by even one plain, unquoted bubble in the same burst, since the
+  *last* bubble's own `repliedTo` is `null` in that case — fixed by taking the first non-null one
+  in the batch instead. Round two, on that same fix: `triggers.ts`'s `createReplyToAnyaRule` checks
+  `replied.isFromMe` *after* resolving the accessor, so grabbing the first non-null `repliedTo`
+  regardless of *who* it targets broke a different real case — quoting some other participant
+  first, then genuinely quoting Anya in a later bubble in the same window; the first (non-Anya)
+  quote resolved and made the rule exit before it ever saw the later, genuine one. Since
+  `RepliedToAccessor` is deliberately lazy (resolving it means reading zaileys' own quoted-message
+  context), merging can't know synchronously which bubble replied to Anya specifically —
+  `mergedRepliedTo` defers that resolution, trying each bubble's own accessor in arrival order and
+  returning the first one that actually resolves `isFromMe: true`, falling back to whichever
+  resolved first only if none did (preserving the original single-bubble "replied to a human, not
+  Anya" no-op). `handle-message.ts`'s
   `handleIncomingMessage` records + captures each raw bubble immediately as before (archive fidelity
   unaffected — only *when a turn starts* and *what text feeds it* changed), then hands each bubble
   to the batcher; the extracted `processTurnForBatch` (previously inlined in `handleIncomingMessage`
