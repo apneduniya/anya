@@ -115,10 +115,47 @@ export class NoUsableClaudeProviderError extends Error {
  * honest binary check — it runs `claude --version`. A `false` from either
  * half means "this path won't work", which is the right signal to fall back
  * on; an unusable CLI and a missing one are the same answer here.
+ *
+ * **A third gap, found live 2026-08-15**: this probe used to check
+ * `auth.status()` against whatever `CLAUDE_CONFIG_DIR` the *launching shell*
+ * happened to have (typically unset, so the OS default `~/.claude`) — a
+ * completely different directory from the one a real turn actually
+ * authenticates against (`turn.ts`'s `sessionEnv` sets
+ * `CLAUDE_CONFIG_DIR: deps.claudeConfigDir`, i.e. `ANYA_CLAUDE_CONFIG_DIR`,
+ * the dedicated profile `agents/workflows/local-docker.md` documents logging
+ * in separately so Anya never shares the operator's own Claude Code
+ * history). A machine where the operator's personal shell is logged in but
+ * the dedicated `ANYA_CLAUDE_CONFIG_DIR` never had `claude auth login` run
+ * against it therefore passed this probe, picked `claude-cli`, and then
+ * failed every single real turn ("result ended with subtype=success" +
+ * `isError: true`, $0 cost — the CLI's own stream-json reporting an
+ * immediate auth failure oddly labeled `subtype: "success"`) — reproduced
+ * end to end against a real deployment. Fixed by setting
+ * `process.env.CLAUDE_CONFIG_DIR` for the duration of this probe (same
+ * save/restore shape as `ANTHROPIC_API_KEY` below), so it checks the exact
+ * directory a real session will use. Unlike the API key — captured once at
+ * `ClaudeCliAuthController`'s field initializer, so restoring it right after
+ * construction is enough — `CLAUDE_CONFIG_DIR` is read live, at call time,
+ * inside `vendor/rocky-proxy/core/src/profile.ts`'s `withClaudeProfile`
+ * (`base = process.env` by default), so it must stay set through both
+ * awaited calls below and is only restored in the outer `finally`. Still
+ * safe to hold set across those awaits for the same reason the API-key
+ * clearing already relies on: this function runs once, synchronously
+ * adjacent, at the very start of boot, with nothing else scheduled to
+ * observe `process.env` in between.
  */
-async function isClaudeCliUsable(log: Logger): Promise<boolean> {
+async function isClaudeCliUsable(
+  log: Logger,
+  claudeConfigDir: string | null,
+): Promise<boolean> {
   const savedApiKey = process.env.ANTHROPIC_API_KEY;
+  const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
   delete process.env.ANTHROPIC_API_KEY;
+  if (claudeConfigDir) {
+    process.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
+  } else {
+    delete process.env.CLAUDE_CONFIG_DIR;
+  }
   let provider: ClaudeCliProvider;
   try {
     provider = new ClaudeCliProvider();
@@ -145,6 +182,12 @@ async function isClaudeCliUsable(log: Logger): Promise<boolean> {
     // provider" undiagnosable.
     log.debug({ err }, "agent: claude CLI probe failed — treating as unusable");
     return false;
+  } finally {
+    if (savedConfigDir !== undefined) {
+      process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
+    } else {
+      delete process.env.CLAUDE_CONFIG_DIR;
+    }
   }
 }
 
@@ -159,11 +202,18 @@ async function isClaudeCliUsable(log: Logger): Promise<boolean> {
 export async function resolveDefaultProvider(
   anthropicApiKey: string,
   log: Logger,
+  /** `config.model.claudeConfigDir` (`ANYA_CLAUDE_CONFIG_DIR`) — `null` means
+   * no override, i.e. whatever `CLAUDE_CONFIG_DIR` the launching process
+   * already has. Passed through to the default probe so boot-time
+   * usability checking and a real turn's own session env
+   * (`turn.ts`'s `sessionEnv`) always agree on which directory they mean. */
+  claudeConfigDir: string | null,
   /** Overridable for tests only — the real probe shells out to the `claude`
    * binary, which a unit test can neither install nor log out of. Same
    * reasoning as `relevance.ts`'s `classify` seam: the decision logic here is
    * pure and worth testing without a real device. */
-  probeClaudeCli: (log: Logger) => Promise<boolean> = isClaudeCliUsable,
+  probeClaudeCli: (log: Logger) => Promise<boolean> = (l) =>
+    isClaudeCliUsable(l, claudeConfigDir),
 ): Promise<ProviderId> {
   if (await probeClaudeCli(log)) {
     log.info({ provider: "claude-cli" }, "agent: using the claude CLI session");

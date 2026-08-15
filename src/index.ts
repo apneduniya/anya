@@ -85,6 +85,7 @@ async function main(): Promise<void> {
   const provider = await resolveDefaultProvider(
     config.model.anthropicApiKey,
     log,
+    config.model.claudeConfigDir ?? null,
   );
 
   // Non-fatal, unlike the provider check above: a deployment with no usable
