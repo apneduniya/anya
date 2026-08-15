@@ -397,4 +397,50 @@ describe("isContinuationOfAnyaReply (live)", () => {
       ),
     ).resolves.toBe(false);
   });
+
+  /**
+   * Greptile P1, caught in review 2026-08-15: an automation's `post_to_group`
+   * (`tools/automations/output-server.ts`) writes an outbound row through the
+   * same `recordOutboundMessage` a real conversational reply uses, with no
+   * field distinguishing the two except `sourceVendor: "automation"`.
+   * Without checking it, a scheduled automation firing right after some
+   * unrelated person's ordinary message would be read as "Anya just replied
+   * to that person" — bypassing the shared cooldown on their next message for
+   * a conversation that never happened.
+   */
+  it("is false when the most recent Anya row is an automation's proactive post, not a reply", async () => {
+    const since = new Date();
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "see you all tomorrow" }),
+      "zaileys",
+    );
+    // An automation firing shortly after — unrelated to the human message
+    // above, and not a reply to anyone.
+    await recordOutboundMessage(handle.db, () => new Date(), {
+      chatId: continuationChatId,
+      isGroup: true,
+      body: "Reminder: submit your talk proposals by Friday.",
+      kind: "text",
+      providerMessageId: randomUUID(),
+      sourceVendor: "automation",
+    });
+    const followUpId = await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "sounds good" }),
+      "zaileys",
+    );
+
+    await expect(
+      isContinuationOfAnyaReply(
+        handle.db,
+        continuationChatId,
+        senderJid,
+        since,
+        followUpId,
+      ),
+    ).resolves.toBe(false);
+  });
 });

@@ -413,6 +413,24 @@ export async function countMessagesSince(
  * fire. A `null` (a deduplicated redelivery, `recordInboundMessage` finding
  * no fresh row to return an id for) has nothing to exclude, so this declines
  * outright rather than risk exactly that silent-never-fire failure mode.
+ *
+ * **Excludes an automation's own proactive post** (found in code review —
+ * `tools/automations/output-server.ts`'s `post_to_group` calls this same
+ * `recordOutboundMessage`, into this same table, with no field distinguishing
+ * it from a real conversational reply except `sourceVendor: "automation"`).
+ * Without this check, a scheduled automation firing into a group shortly
+ * after some unrelated person's ordinary message would be read as "Anya just
+ * replied to that person" — it did not; it spoke unprompted, on its own
+ * schedule, about whatever the automation reports — and that person's next
+ * unaddressed message would then bypass the shared cooldown believing it was
+ * continuing a conversation that never happened. A real reply's `sourceVendor`
+ * is whichever transport actually sent it (`"zaileys"`, `"mock"`, and any
+ * future adapter — ADR 0002's named `baileys` fallback included) — a
+ * blocklist on `"automation"` specifically, not an allowlist of known
+ * transports, so a new transport adapter needs no change here. If a future
+ * proactive-posting mechanism is added beyond `tools/automations/` (e.g. the
+ * still-unbuilt `src/rules/`), it must tag its own outbound rows distinctly
+ * and be excluded here the same way.
  */
 export async function isContinuationOfAnyaReply(
   db: Db,
@@ -424,7 +442,11 @@ export async function isContinuationOfAnyaReply(
   if (excludeMessageId === null) return false;
 
   const recent = await db
-    .select({ senderJid: messages.senderJid, createdAt: messages.createdAt })
+    .select({
+      senderJid: messages.senderJid,
+      createdAt: messages.createdAt,
+      sourceVendor: messages.sourceVendor,
+    })
     .from(messages)
     .where(and(eq(messages.chatId, chatId), ne(messages.id, excludeMessageId)))
     .orderBy(desc(messages.createdAt))
@@ -433,6 +455,7 @@ export async function isContinuationOfAnyaReply(
   const [last, secondLast] = recent;
   if (last === undefined || secondLast === undefined) return false;
   if (last.senderJid !== ANYA_CONTACT_JID) return false;
+  if (last.sourceVendor === "automation") return false;
   if (last.createdAt.getTime() < since.getTime()) return false;
   return secondLast.senderJid === senderJid;
 }

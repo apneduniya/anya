@@ -154,7 +154,15 @@ export function createNameKeywordRule(
  * construction: it can only keep firing across an unbroken chain of (Anya
  * reply → that sender's next message) pairs, only within `windowMinutes` of
  * her last reply, and only while chat volume stays under the same volume
- * cap the relevance rule already uses — reused, not duplicated.
+ * cap the relevance rule already uses — reused, not duplicated. This
+ * safety property depends entirely on `isContinuationOfAnyaReply`'s own
+ * `sourceVendor` check (found in review, Greptile P1, 2026-08-15) —
+ * `tools/automations/`'s `post_to_group` writes an outbound row through the
+ * same `recordOutboundMessage` a real reply uses, and without excluding
+ * `sourceVendor: "automation"` there, a scheduled automation firing right
+ * after some unrelated person's message would read as "Anya just replied to
+ * them," letting that person's next unaddressed message bypass the cooldown
+ * for a conversation that never happened.
  *
  * Must run **before** `createNameKeywordRule` in the composed pipeline
  * (`buildGroupTriggerSetup`) — that rule returns a *definitive*
