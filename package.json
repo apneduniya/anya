@@ -50,6 +50,7 @@
     "pino": "^10.0.0",
     "playwright": "^1.62.1",
     "postgres": "^3.4.5",
+    "qrcode-terminal": "^0.12.0",
     "zaileys": "4.8.5",
     "zod": "^4.0.0"
   },

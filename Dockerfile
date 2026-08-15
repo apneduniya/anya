@@ -42,6 +42,23 @@ WORKDIR /app
 RUN corepack enable
 ENV NODE_ENV=production
 
+# The real Claude Code CLI, installed fresh inside this (Linux) image —
+# the host's own `claude` binary is a native macOS executable and cannot run
+# inside this container at all, so bind-mounting it wouldn't work even if it
+# were otherwise a good idea. What DOES need to come from the host is a
+# *login*, not the binary: see docker-compose.yml's `.anya-claude-config`
+# bind mount and this repo's own `ANYA_CLAUDE_CONFIG_DIR` — pointed at a
+# directory that has already been through `CLAUDE_CONFIG_DIR=<dir> claude
+# auth login` once, so this container's own `resolveDefaultProvider`
+# (agent/rocky/index.ts) can use the real subscription (`claude-cli`
+# provider) instead of falling back to ANTHROPIC_API_KEY, matching this
+# codebase's explicit "never bill a turn against API credits when a real
+# subscription is available" posture. Deliberately **not** the operator's own
+# personal/work CLAUDE_CONFIG_DIR (that directory holds that person's entire
+# Claude Code history across every project, not just Anya) — a fresh,
+# dedicated directory containing nothing but this one login.
+RUN npm install -g @anthropic-ai/claude-code
+
 # Full node_modules (including devDependencies) is copied deliberately, not
 # `pnpm prune --prod` — `docker compose exec anya pnpm <script>` (db:migrate,
 # seed:org, health-check, backup:workspaces, ...) all shell out through tsx

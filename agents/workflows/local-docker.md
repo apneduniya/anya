@@ -33,6 +33,88 @@ Same three prerequisites `vm-deployment.md` names, because it's the same applica
 Docker Desktop (or an equivalent engine) with Compose v2 (`docker compose`, not the old
 `docker-compose` v1 binary — the compose file here uses Compose v2 syntax throughout).
 
+## Quick start: `make start`
+
+**Added 2026-08-15.** `scripts/start.sh` (wrapped by the repo-root `Makefile`) is now the one
+"just run it" entry point — `make start` runs the preflight checks below, builds, starts, and
+tails logs so a QR code or pairing code shows up the moment it's ready:
+
+```
+make start   # preflight checks, docker compose build && up -d, then tails logs
+make status  # docker compose ps
+make logs    # docker compose logs -f anya, without restarting anything
+make stop    # docker compose down
+make restart # docker compose restart anya — needed after any .env edit
+```
+
+The script detects whether it's running on a provisioned VM (checks for
+`/etc/systemd/system/anya.service`, installed by `scripts/provision-vm.sh`) and drives `systemctl`/
+`journalctl` there instead — the *interface* (`make start`) is the same in both places, but the
+underlying mechanism is genuinely different, on purpose (see "What actually changes when you move
+to the VM" below; this script doesn't change that decision, it just gives one consistent command
+over both). Preflight checks: `.env` exists and has a non-empty `DATABASE_URL` (fails fast with a
+specific message rather than a cryptic container crash), Docker is installed and its daemon is
+reachable, Compose v2 is available, and a heads-up (not a hard stop) if a local `pnpm dev`/`pnpm
+start` process on the host looks like it's already running and would race the same
+`DATABASE_URL`'s leadership lock. It also `chmod 600`s `.env` on every run — real, but modest,
+hygiene: it stops a different OS user account on the same machine from reading it by default;
+it does **not** protect against someone who already has access to this same logged-in account,
+Docker or not, since `.env` and `.wa-session/` are bind-mounted from this host directory either
+way — see the script's own header comment for the fuller honest answer on what Docker does and
+doesn't isolate here.
+
+The raw `docker compose` commands below still work exactly as documented — `make start` is a thin,
+tested wrapper around them, not a replacement mechanism.
+
+## Real QR-code rendering (added 2026-08-15)
+
+`WHATSAPP_AUTH_METHOD=qr` now actually prints a scannable QR to the terminal/log output —
+previously it did not: `client.ts` deliberately sets `qrTerminal: false` (zaileys' own built-in
+printer bypasses this codebase's logging), on the assumption "our own event listeners already give
+full operator visibility," which was true for pairing-code (logged in full) but not for QR (the
+handler only ever logged "QR ready," never the scannable code itself — a real, disclosed gap until
+now). `transport/zaileys/index.ts`'s `qr` handler now renders it via `qrcode-terminal` (added as a
+direct dependency — it was already present transitively through zaileys' own dependency tree, but
+importing it directly needs it listed explicitly, not relied on via hoisting) straight to stdout,
+bypassing pino — the same reasoning already given for why pairing-code's log line exists at `info`:
+a human-facing terminal artifact, not structured log data. Verified directly: `qrcode-terminal`
+resolves inside the built image, and its `generate()` call produces a real, correctly-scannable
+ASCII QR block (checked against a real payload string on this host). Not yet verified against a
+real WhatsApp QR string end-to-end — that's the one step only a real device can complete.
+
+## Using your real Claude subscription (`claude-cli`) instead of `ANTHROPIC_API_KEY`
+
+**Added 2026-08-15.** `Dockerfile`'s runtime stage now installs a real, Linux-native Claude Code
+CLI (`npm install -g @anthropic-ai/claude-code`) — the host's own `claude` binary is a native macOS
+executable and cannot run inside this (Linux) container regardless of any bind mount. Verified
+directly: `docker run --rm anya:local claude --version` reports the same version the host has.
+
+Installing the binary alone does nothing — `agent/rocky/index.ts`'s `resolveDefaultProvider` also
+needs a real, already-authenticated login, or it falls back to `ANTHROPIC_API_KEY` (billing against
+API credits instead of the subscription — exactly the failure this codebase's `sessionEnv` fix
+elsewhere exists to avoid). **Do not point this at your own personal/work `CLAUDE_CONFIG_DIR`** —
+that directory holds your entire Claude Code history across every project you use it for, not just
+Anya, and mounting it into a WhatsApp-facing container exposes all of that to Anya's own process
+(and to her `Bash` tool, if `use_shell` is ever granted to a role tier). Use a fresh, dedicated
+directory containing nothing but this one login instead:
+
+```
+CLAUDE_CONFIG_DIR=./.anya-claude-config claude auth login
+```
+
+This opens a browser (or prints a URL) for the normal Claude account OAuth flow — the same
+subscription/account, just a separate device/session, isolated from your own personal profile.
+`docker-compose.yml` already bind-mounts `./.anya-claude-config:/app/.anya-claude-config`; set
+`ANYA_CLAUDE_CONFIG_DIR=./.anya-claude-config` (a **relative** path, not `/app/...`) in `.env` — it
+resolves correctly in both places because the spawned CLI subprocess inherits its parent Node
+process's own cwd (`vendor/rocky-proxy/claude-cli/src/session.ts`/`transport.ts` never pass an
+explicit `cwd` override), and that cwd is `/app` inside the container and the repo root on the
+host — the same relative path, verified to resolve to the same bind-mounted directory either way.
+
+Once logged in, `make start` / `docker compose up -d` should show `provider: "claude-cli"` in the
+boot log rather than falling back — if it doesn't, `docker compose exec anya claude auth status`
+inside the running container is the first thing to check.
+
 ## Build and run
 
 ```
