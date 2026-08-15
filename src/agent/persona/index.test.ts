@@ -201,6 +201,7 @@ describe("real character file — flavor leakage and required content", () => {
     expect(chat).toContain("On it, Creator"); // the Creator honorific
     expect(chat).toContain("let's not pile on Rahul"); // de-escalates
     expect(chat).toContain("totally normal, totally boring job"); // an in-character joke
+    expect(chat).toContain("peeked, 3 open"); // matches a casual sender's own register
   });
 
   /**
@@ -226,6 +227,20 @@ describe("real character file — flavor leakage and required content", () => {
   it("states the no-real-mind-reading rule in style.all, so it's cross-surface", async () => {
     const persona = await loadPersona();
     expect(persona.style.all.join(" ").toLowerCase()).toContain("mind-reading");
+  });
+
+  /**
+   * Real gap this guards against: adaptive register (lowercase, brevity)
+   * is about Anya's own prose only. Without an explicit carve-out, nothing
+   * stops that instinct from bleeding into a bolded task title, a name, a
+   * date, or an ID she's required to copy verbatim (style.all) — which
+   * would be a real data-accuracy regression dressed up as a style fix.
+   */
+  it("scopes register-matching to her own prose, never the verbatim data she reports", async () => {
+    const persona = await loadPersona();
+    const chatStyle = persona.style.chat.join(" ").toLowerCase();
+    expect(chatStyle).toContain("check the actual casing and punctuation");
+    expect(chatStyle).toContain("never re-cased or reworded to fit the mood");
   });
 
   it("includes every topic in the assembled chat prompt", async () => {
