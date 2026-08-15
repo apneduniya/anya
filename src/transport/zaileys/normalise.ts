@@ -10,6 +10,7 @@ import type {
   InboundDelete,
   InboundImage,
   InboundMessage,
+  InboundMessageKey,
   InboundVoiceNote,
   MessageKind,
   RepliedToAccessor,
@@ -369,6 +370,37 @@ export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null
   };
 }
 
+/**
+ * `ctx` (the zod-parsed `MessageContext`) carries no `.key`-shaped field for
+ * an ordinary inbound message — only the delete-event schema does
+ * (`schema.ts`'s `deleteKeySchema`) — so this reaches into the raw payload
+ * directly, same posture as `toInboundAttachment`/`extractRepliedToAccessor`
+ * above. `id`/`remoteJid` must both be non-empty strings or this returns
+ * `null` (a message this adapter can't correlate a read receipt to, same
+ * "decline rather than fabricate" convention as `toInboundDelete`).
+ * `participant` is read only when present — absent in a DM, since
+ * `remoteJid` alone already identifies the one other party there.
+ */
+export function extractReadReceiptKey(raw: unknown): InboundMessageKey | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const key = (
+    raw as {
+      key?: { remoteJid?: unknown; id?: unknown; participant?: unknown };
+    }
+  ).key;
+  if (typeof key !== "object" || key === null) return null;
+  const remoteJid = key.remoteJid;
+  const id = key.id;
+  if (typeof remoteJid !== "string" || remoteJid.length === 0) return null;
+  if (typeof id !== "string" || id.length === 0) return null;
+  const participant = key.participant;
+  return {
+    remoteJid,
+    id,
+    participant: typeof participant === "string" ? participant : null,
+  };
+}
+
 export function toInboundMessage(
   ctx: ParsedMessageContext,
   raw: unknown,
@@ -391,6 +423,7 @@ export function toInboundMessage(
     mentionedJids: toMentionedJids(ctx.mentions),
     repliedTo: extractRepliedToAccessor(raw),
     sentAt: new Date(ctx.timestamp),
+    readReceiptKey: extractReadReceiptKey(raw),
     raw,
   };
 }

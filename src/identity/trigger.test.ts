@@ -19,6 +19,7 @@ function fixture(overrides: Partial<InboundMessage> = {}): InboundMessage {
     isCommand: false,
     mentionedJids: [],
     repliedTo: null,
+    readReceiptKey: null,
     sentAt: new Date(),
     raw: {},
     ...overrides,

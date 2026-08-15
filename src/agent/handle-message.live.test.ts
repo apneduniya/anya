@@ -147,6 +147,7 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     isCommand: false,
     mentionedJids: [],
     repliedTo: null,
+    readReceiptKey: null,
     sentAt: new Date(),
     raw: {},
     ...overrides,
@@ -300,6 +301,114 @@ describe("handleIncomingMessage", () => {
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya says hi.");
     expect(transport.sentMessages[0]?.chatId).toBe(groupJid);
+  });
+
+  describe("read receipts and the typing indicator", () => {
+    const readReceiptKey = {
+      remoteJid: groupJid,
+      id: "3EB0FIXTURE",
+      participant: senderJid,
+    };
+
+    it("marks a triggered message read, using its readReceiptKey", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const events: RockyEvent[] = [
+        { type: "text_delta", text: "Anya says hi." },
+        { type: "result", subtype: "success", isError: false },
+      ];
+      const { factory } = createFakeRockySession({ events });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory),
+        groupMessage({ readReceiptKey }),
+      );
+      await flushUntil(
+        () => transport.markedRead.length >= 1,
+        "transport.markedRead to reach 1",
+      );
+
+      expect(transport.markedRead).toEqual([readReceiptKey]);
+    });
+
+    it("does not mark an untriggered message read", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory } = createFakeRockySession({ events: [] });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory),
+        groupMessage({
+          isMentioned: false,
+          isCommand: false,
+          readReceiptKey,
+        }),
+      );
+      await flushQuiet();
+
+      expect(transport.markedRead).toEqual([]);
+    });
+
+    it("does nothing when the message carries no readReceiptKey, even when triggered", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const events: RockyEvent[] = [
+        { type: "text_delta", text: "Anya says hi." },
+        { type: "result", subtype: "success", isError: false },
+      ];
+      const { factory } = createFakeRockySession({ events });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory),
+        groupMessage({ readReceiptKey: null }),
+      );
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
+
+      expect(transport.markedRead).toEqual([]);
+    });
+
+    it("shows typing during the turn and clears it to paused once the turn ends", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const events: RockyEvent[] = [
+        { type: "text_delta", text: "Anya says hi." },
+        { type: "result", subtype: "success", isError: false },
+      ];
+      const { factory } = createFakeRockySession({ events });
+
+      handleIncomingMessage(baseDeps(transport, factory), groupMessage());
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "transport.sentMessages to reach 1",
+      );
+
+      expect(transport.typingSignals.length).toBeGreaterThanOrEqual(2);
+      expect(transport.typingSignals[0]).toEqual({
+        chatId: groupJid,
+        presence: "composing",
+      });
+      expect(transport.typingSignals.at(-1)).toEqual({
+        chatId: groupJid,
+        presence: "paused",
+      });
+    });
+
+    it("shows no typing when an untriggered message never opens a session", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory } = createFakeRockySession({ events: [] });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory),
+        groupMessage({ isMentioned: false, isCommand: false }),
+      );
+      await flushQuiet();
+
+      expect(transport.typingSignals).toEqual([]);
+    });
   });
 
   it("plan 0005 Phase 8 — a reply longer than one WhatsApp bubble is sent as multiple, in-order chunks", async () => {

@@ -48,6 +48,13 @@ export interface ZaileysTransportDeps {
 const BAD_SESSION_THRESHOLD = 3;
 const BAD_SESSION_WINDOW_MS = 10 * 60 * 1000;
 
+/** Passed to zaileys' own `presence.typing()`/`.recording()` as the auto-clear
+ * window — a safety net under a caller's own refresh loop (`turn.ts`), not the
+ * primary clearing mechanism. Longer than any reasonable refresh interval, so
+ * a healthy loop never lets this fire; short enough that a crashed/hung turn
+ * doesn't leave "typing…" showing for more than a few seconds past it. */
+const TYPING_AUTO_CLEAR_MS = 15_000;
+
 export function createZaileysTransport(
   config: ZaileysTransportConfig,
   deps: ZaileysTransportDeps,
@@ -279,6 +286,8 @@ export function createZaileysTransport(
       stickers: true,
       attachments: true,
       deleteForEveryone: true,
+      readReceipts: true,
+      typingIndicator: true,
     },
 
     async start() {
@@ -455,6 +464,73 @@ export function createZaileysTransport(
         return { providerMessageId: key.id ?? null };
       } catch (cause) {
         throw toVendorError(cause, { event: "sendAttachment", chatId, kind });
+      }
+    },
+
+    async markRead(message: InboundMessage): Promise<void> {
+      // Best-effort by design (see the port's own doc comment) — connection
+      // state and vendor failures are both logged and swallowed, never
+      // thrown, since a missing blue tick should never take an otherwise-
+      // successful turn down with it.
+      if (message.readReceiptKey === null) return;
+      if (state.status !== "connected") return;
+      try {
+        // The raw Baileys socket, not zaileys' own `client.chat.markRead(jid)`
+        // — verified by reading zaileys' compiled output that `markRead`
+        // calls `chatModify({ markRead: true, lastMessages })`, an own-device
+        // chat-state sync, never the wire-level read-receipt the sender sees.
+        // `sock.readMessages(keys)` is the real mechanism (verified against
+        // Baileys' own `messages-send.d.ts` and corroborated by
+        // github.com/WhiskeySockets/Baileys/issues/1406), and zaileys exposes
+        // the socket directly for exactly this kind of gap.
+        await client.socket?.readMessages([
+          {
+            remoteJid: message.readReceiptKey.remoteJid,
+            id: message.readReceiptKey.id,
+            fromMe: false,
+            ...(message.readReceiptKey.participant !== null
+              ? { participant: message.readReceiptKey.participant }
+              : {}),
+          },
+        ]);
+      } catch (cause) {
+        log.debug(
+          { err: toVendorError(cause, { event: "markRead", chatId: message.chatId }) },
+          "transport: read receipt failed — continuing without one",
+        );
+      }
+    },
+
+    async setTyping(
+      chatId,
+      presence: "composing" | "recording" | "paused",
+    ): Promise<void> {
+      if (state.status !== "connected") return;
+      try {
+        // `client.presence`'s own `.typing()`/`.recording()` each auto-clear
+        // to "paused" after the given ms (verified in zaileys' compiled
+        // output: `scheduleClear` schedules exactly that) — passed here so a
+        // caller that stops refreshing (a turn that hangs, a crash) doesn't
+        // leave the indicator showing indefinitely; WhatsApp's own ~10s
+        // expiry (github.com/WhiskeySockets/Baileys/issues/866) is the
+        // backstop underneath even that. An explicit "paused" call (used once
+        // a reply is about to send) clears it immediately rather than waiting
+        // out either expiry — presence.typing()/recording() has no "clear
+        // now" wrapper, so this one case goes through the raw socket too.
+        if (presence === "paused") {
+          await client.socket?.sendPresenceUpdate("paused", chatId);
+          return;
+        }
+        if (presence === "composing") {
+          await client.presence.typing(chatId, TYPING_AUTO_CLEAR_MS);
+        } else {
+          await client.presence.recording(chatId, TYPING_AUTO_CLEAR_MS);
+        }
+      } catch (cause) {
+        log.debug(
+          { err: toVendorError(cause, { event: "setTyping", chatId }) },
+          "transport: presence update failed — continuing without one",
+        );
       }
     },
 

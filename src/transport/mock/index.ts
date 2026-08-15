@@ -156,6 +156,8 @@ const MOCK_CAPABILITIES: TransportCapabilities = {
   stickers: true,
   attachments: true,
   deleteForEveryone: true,
+  readReceipts: true,
+  typingIndicator: true,
 };
 
 function displayNameFor(seed: MockTransportSeed, jid: Jid): string {
@@ -301,6 +303,28 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       return { providerMessageId: randomUUID() };
     },
 
+    async markRead(message: InboundMessage): Promise<void> {
+      if (message.readReceiptKey === null) return;
+      process.stdout.write(
+        `\n[Anya marked message read in ${chatNameFor(seed, message.chatId)}]\n> `,
+      );
+    },
+
+    async setTyping(
+      chatId: Jid,
+      presence: "composing" | "recording" | "paused",
+    ): Promise<void> {
+      const label =
+        presence === "composing"
+          ? "is typing…"
+          : presence === "recording"
+            ? "is recording…"
+            : "stopped typing";
+      process.stdout.write(
+        `\n[Anya ${label} in ${chatNameFor(seed, chatId)}]\n> `,
+      );
+    },
+
     receiveMessage(input: ReceiveMessageInput) {
       const messageId = randomUUID();
       const replyTo = input.replyTo;
@@ -338,6 +362,17 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         mentionedJids: input.mentionedJids ?? [],
         repliedTo,
         sentAt: new Date(),
+        // Synthetic, but shaped like a real one — so `markRead` (and the
+        // REPL's own printed confirmation of it) is actually exercisable by
+        // hand here, the same "real end-to-end path, only the socket is
+        // mocked" posture this whole adapter already has.
+        readReceiptKey: {
+          remoteJid: input.chatId,
+          id: messageId,
+          participant: seed.groups.some((g) => g.jid === input.chatId)
+            ? input.senderJid
+            : null,
+        },
         raw: { mock: true },
       };
       receivedMessages.push({

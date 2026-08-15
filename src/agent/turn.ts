@@ -177,7 +177,7 @@ export interface RunTurnDeps {
    * failing the turn. */
   readonly whatsapp: Pick<
     WhatsAppTransport,
-    "sendAttachment" | "send" | "capabilities"
+    "sendAttachment" | "send" | "capabilities" | "setTyping"
   > | null;
   readonly attachmentStore: AttachmentStore | null;
   /** ADR 0014. `null` disables semantic recall and semantic writes together —
@@ -1102,6 +1102,28 @@ export async function runTurn(
     isError: false,
     errorDetail: null,
   };
+
+  // Shows "typing…" for the duration of the turn, refreshed periodically —
+  // WhatsApp's own presence expires after roughly 10s if nothing renews it
+  // (github.com/WhiskeySockets/Baileys/issues/866), and a Claude turn
+  // routinely runs longer than that. `capabilities.typingIndicator` is
+  // checked once here rather than inside the interval — it can't change
+  // mid-turn. Fired once immediately (no reason to wait a full refresh
+  // interval before the first one appears) and explicitly cleared to
+  // "paused" in the `finally` below rather than left to expire on its own,
+  // so it doesn't visibly linger past the point the reply actually sends.
+  const TYPING_REFRESH_MS = 8_000;
+  const whatsapp = deps.whatsapp;
+  let typingTimer: ReturnType<typeof setInterval> | undefined;
+  if (whatsapp?.capabilities.typingIndicator) {
+    const refreshTyping = () => {
+      void whatsapp.setTyping(input.chatId, "composing").catch(() => {});
+    };
+    refreshTyping();
+    typingTimer = setInterval(refreshTyping, TYPING_REFRESH_MS);
+    typingTimer.unref?.();
+  }
+
   try {
     session.send(sendInput);
     for await (const event of session.events) {
@@ -1120,6 +1142,10 @@ export async function runTurn(
     );
     state.isError = true;
   } finally {
+    if (typingTimer) clearInterval(typingTimer);
+    if (whatsapp?.capabilities.typingIndicator) {
+      await whatsapp.setTyping(input.chatId, "paused").catch(() => {});
+    }
     // Torn down with the session, not left running past this one turn —
     // matches the fresh-per-turn lifecycle `tools/memory/server.ts`'s doc
     // comment describes. A close failure is logged, never rethrown: the
