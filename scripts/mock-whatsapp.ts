@@ -56,11 +56,7 @@ import { mintAccessToken } from "../src/tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { createChatMessageQueue } from "../src/agent/message-queue.js";
-import {
-  createMessageBatcher,
-  DEBOUNCE_MS,
-  MAX_WAIT_MS,
-} from "../src/agent/message-batch.js";
+import { createMessageBatcher } from "../src/agent/message-batch.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
   createR2AttachmentStore,
@@ -271,8 +267,8 @@ async function main(): Promise<void> {
   // Same forward-reference pattern src/index.ts uses — see its own comment.
   let messageHandlerDeps: MessageHandlerDeps;
   const messageBatcher = createMessageBatcher(
-    DEBOUNCE_MS,
-    MAX_WAIT_MS,
+    config.messageBatching.debounceMs,
+    config.messageBatching.maxWaitMs,
     (group) => {
       const chatId = group[group.length - 1]!.message.chatId;
       void messageQueue

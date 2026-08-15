@@ -19,11 +19,7 @@ import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { createChatMessageQueue } from "./agent/message-queue.js";
-import {
-  createMessageBatcher,
-  DEBOUNCE_MS,
-  MAX_WAIT_MS,
-} from "./agent/message-batch.js";
+import { createMessageBatcher } from "./agent/message-batch.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
@@ -320,8 +316,8 @@ async function start({
   // assigned below — never synchronously, during this same construction.
   let messageHandlerDeps: MessageHandlerDeps;
   const messageBatcher = createMessageBatcher(
-    DEBOUNCE_MS,
-    MAX_WAIT_MS,
+    config.messageBatching.debounceMs,
+    config.messageBatching.maxWaitMs,
     (group) => {
       const chatId = group[group.length - 1]!.message.chatId;
       void messageQueue

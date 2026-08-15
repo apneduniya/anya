@@ -53,6 +53,14 @@ const defaulted = (fallback: string) =>
 const positiveInt = (fallback: number) =>
   blankAsUnset(z.coerce.number().int().positive().default(fallback));
 
+/** Node's own `setTimeout`/`setInterval` ceiling (`2^31 - 1`, a signed 32-bit
+ * int internally) — a delay above this silently fires almost immediately
+ * instead of waiting (verified against Node's own documented behavior, not
+ * assumed). Any millisecond-duration config field a real timer is built from
+ * (`agent/message-batch.ts`'s `debounceMs`/`maxWaitMs`) must stay under it,
+ * or "configure a longer wait" silently becomes "configure the opposite". */
+const MAX_SETTIMEOUT_MS = 2_147_483_647;
+
 const schema = z.object({
   nodeEnv: z.enum(["development", "test", "production"]).default("development"),
   logLevel: z
@@ -199,6 +207,55 @@ const schema = z.object({
      * unlike every `positiveInt` field elsewhere in this file. */
     delayMultiplier: blankAsUnset(z.coerce.number().min(0).default(1)),
   }),
+
+  /**
+   * `agent/message-batch.ts` — debounces rapid same-sender bubbles into one
+   * merged turn before `runTurn` ever sees them, instead of replying to each
+   * bubble independently.
+   */
+  messageBatching: z
+    .object({
+      /** How long to wait, after each new bubble from the same sender in the
+       * same chat, before treating the batch as complete — reset on every new
+       * bubble. Launched at 5000ms (matching OpenClaw's own real, shipped
+       * WhatsApp default) but lowered the same day a real user reported "Anya
+       * is too slow": every single message, burst or not, paid this full delay
+       * before a turn even started, and live observation across four separate
+       * mock-whatsapp sessions never showed a genuine self-correction burst
+       * with an inter-bubble gap over ~1.3 seconds — 5000ms was defending
+       * against a shape that never actually occurred while taxing the far more
+       * common single-message case. 2000ms leaves comfortable headroom above
+       * every observed real gap while cutting that tax by more than half. */
+      debounceMs: positiveInt(2000),
+      /** Hard ceiling on top of the debounce window above, so a continuous
+       * run of messages (each arriving before the previous one's debounce
+       * window closes) still gets a reply within a bounded time rather than
+       * the timer resetting forever — the gap a real, running n8n community
+       * implementation of this same pattern admits it doesn't solve. Kept at
+       * the original 5:1 ratio to `debounceMs` when that was lowered
+       * (25000 -> 10000), not a value picked independently. */
+      maxWaitMs: positiveInt(10000),
+    })
+    // Greptile P2, this PR's own review, verified real against
+    // `message-batch.ts`'s actual logic (`delay = Math.min(debounceMs,
+    // remainingMaxWait)`): an inverted pair doesn't error, it silently
+    // flushes every batch at `maxWaitMs` on the very first message, turning
+    // "debounce" into a fixed timeout with no pause-detection at all. Fails
+    // loudly at boot instead, matching this file's own header ("a missing or
+    // malformed variable fails immediately... rather than surfacing... three
+    // hours later").
+    .refine((v) => v.maxWaitMs >= v.debounceMs, {
+      message:
+        "ANYA_MESSAGE_MAX_WAIT_MS must be >= ANYA_MESSAGE_DEBOUNCE_MS — a smaller ceiling silently disables debouncing (every batch flushes immediately at the ceiling instead of waiting for a pause)",
+      path: ["maxWaitMs"],
+    })
+    .refine(
+      (v) => v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS,
+      {
+        message: `ANYA_MESSAGE_DEBOUNCE_MS and ANYA_MESSAGE_MAX_WAIT_MS must both be <= ${MAX_SETTIMEOUT_MS} — Node's own setTimeout range; a larger value silently fires almost immediately instead of waiting`,
+        path: ["maxWaitMs"],
+      },
+    ),
 
   whatsapp: z
     .object({
@@ -458,6 +515,10 @@ function read(env: NodeJS.ProcessEnv) {
     multiBubble: {
       enabled: env.ANYA_MULTI_BUBBLE_ENABLED,
       delayMultiplier: env.ANYA_BUBBLE_DELAY_MULTIPLIER,
+    },
+    messageBatching: {
+      debounceMs: env.ANYA_MESSAGE_DEBOUNCE_MS,
+      maxWaitMs: env.ANYA_MESSAGE_MAX_WAIT_MS,
     },
     whatsapp: {
       sessionDir: env.WHATSAPP_SESSION_DIR,
