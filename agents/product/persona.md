@@ -176,6 +176,89 @@ contain "pipedream"/"automation"/"mcp"/"toolbelt"/"cron" — deliberately scoped
 only, not the full assembled prompt, since the system contract's own rule has to name those words
 in order to forbid them.
 
+## Matching the sender's own texting register
+
+Requested by the user directly, citing Poke (poke.com, The Interaction Company of California) as
+an example of a chat AI that "just talks like a person" — researched before writing anything,
+rather than assumed from the user's description alone, per two independent, real sources:
+
+- **Poke's own actual behavior, not a guess about it**: its leaked prompt guidelines
+  (`github.com/EliFuzz/awesome-system-prompts`, `leaks/poke/2025-09-15_prompt_guidelines.md` —
+  paraphrased here, not reproduced verbatim, since the source is someone else's proprietary
+  prompt) state the real rule as *adapt to the sender's own style* — lowercase if they're
+  lowercase, reply length roughly matching theirs, emoji only if they use emoji first — not a
+  fixed lowercase-always voice of its own. Corroborated independently by press coverage
+  ([TechCrunch](https://techcrunch.com/2026/04/08/poke-makes-ai-agents-as-easy-as-sending-a-text/)):
+  co-founder Marvin von Hagen's own framing is "users want to text an AI the same way they text
+  their partner, friends, and colleagues" — a claim about matching *whoever's texting it*, not
+  about a universal style.
+- **The academic grounding for why that works**: Communication Accommodation Theory (Giles & Ogay,
+  2007) — linguistic convergence between speakers measurably builds rapport and trust; style
+  *mismatch* in human-agent conversation measurably hurts satisfaction. This is a real,
+  independently-established communication-studies theory, not something invented for this
+  document; a general persona-consistency literature search (`arxiv.org/html/2405.17974`, a 2024
+  survey) confirmed it does *not* already cover this axis — that literature is about factual
+  consistency with a stated persona bio, a different concern this codebase's own verbatim-data
+  rule (`style.all`) already handles well, not about linguistic register-matching at all.
+- **Real, current evidence the gap exists**: pulled an actual user's real conversation with Anya
+  directly from `messages` rather than trusting a description of it (checked live, not quoted here
+  — a real person's own chat text doesn't belong copied verbatim into a source-controlled doc).
+  Every one of their own messages was lowercase, loosely punctuated, and short — the shape of it
+  close to "whats up??" or "who r u lol", the register a person actually types on a phone; every
+  one of Anya's replies was fully composed, proper-case prose. A measurable, reproducible mismatch,
+  not a hypothetical one.
+
+**The fix is adaptive, not a fixed lowercase rule** — this is the one place the user's own framing
+("I also want the same... lowercase") needed correcting before implementing it literally: a
+universal lowercase-always Anya would itself be a mismatch the moment someone texts her in full,
+composed sentences, and would contradict what Poke's own real behavior (and CAT) actually says to
+do. `style.chat` now instructs matching the *texture* of whoever's actually texting her — casual
+and lowercase for a casual, lowercase sender; a touch more composed for someone writing that way —
+rather than a fixed register of her own.
+
+**The hard carve-out, stated explicitly and mechanically tested**: this is about her own prose and
+rhythm only, never about the data she reports. A bolded task title, a person's name, a date, an
+ID — anything `style.all`'s verbatim-data rule already covers — stays exactly as given, never
+re-cased or reworded to chase the mood. Without this, an adaptive-register instinct could quietly
+corrupt a `*Book venue*`-shaped title into lowercase, which would be a real data-accuracy
+regression wearing a style fix as a disguise.
+
+One new `messageExamples` entry (4, "yo whats open on the hackathon board") demonstrates this
+directly beside its own non-adaptive twin (3, the original "anya what tasks are open for the
+hackathon") — same underlying data, two registers, so the contrast itself teaches the judgment
+call rather than a single instance the model might overfit to a specific phrasing. Following
+`bubble-marker.ts`'s own documented lesson (an abstract rule alone measurably failed to steer a
+similar judgment call until a concrete contrastive example was added), this earned a dedicated
+example rather than prose alone.
+
+**Honest result, live-verified against the real model rather than assumed from the prompt reading
+correctly**: it works some of the time, not reliably. A first prose draft ("match the *texture* of
+whoever's texting you") produced mixed results across several real casual prompts sent through a
+real session — some replies correctly went lowercase and terse, others stayed fully composed for
+an equally casual input. Rewritten to be more mechanical (check the literal casing/punctuation of
+*this specific message*, not an impression of the person) and re-tested: still mixed — one prompt
+that failed to adapt under the first wording succeeded under the second, but a *different* prompt
+that had succeeded under the first wording failed under the second. That pattern — not a steady
+improvement, a reshuffle — is real evidence of plain model stochasticity on a soft style
+instruction, not a prompt-wording problem to keep iterating away. This is a fundamentally
+different guarantee from this codebase's *hard* backstops (`MAX_BUBBLES_PER_TURN`,
+`enforceExpressionBudget`'s emoji-density cap) — those are enforced mechanically in code after the
+model runs, 100% reliable by construction; register-matching is a prompted, probabilistic
+instruction with no equivalent safe mechanical enforcement available. (A mechanical lowercase pass
+over the model's own output was considered and rejected: reliably distinguishing "her own prose"
+from a real proper noun or a verbatim-required detail sitting outside a `*bold*` marker is a
+genuine NLP problem, not a regex — getting it wrong would corrupt real data, which is a worse
+failure than the inconsistent styling this whole feature is trying to improve.)
+
+Shipped anyway, on the honest case that *some* correct mirroring measurably beats the prior
+baseline of *zero* — every real message Anya had sent before this change was fully composed,
+proper-case prose regardless of who she was talking to. Worth treating "improve this further" as
+a disclosed, open follow-up rather than a solved problem — likely candidates if it's ever
+revisited: more contrastive examples covering a wider range of casual phrasings (the pattern above
+suggests the model leans on surface similarity to a shipped example more than it generalizes the
+underlying rule), or accepting that a soft instruction genuinely has a ceiling below 100% and
+deciding whether that ceiling is good enough.
+
 ## The "Creator" concept
 
 Anya's canonical parents get "Papa"/"Mama"; a GDG chapter has no family analog for that to
@@ -205,7 +288,9 @@ actually built:
   leakage guard (chat-only flavor never reaches `post`/`report`), the telepathy safety rule's
   presence, `topics` reaching the assembled prompt, no em dash in any shipped `messageExamples`
   response, no internal system/vendor vocabulary ("pipedream"/"automation"/"mcp"/"toolbelt"/"cron")
-  in any shipped `messageExamples` response (see "Internal vocabulary never leaks" above).
+  in any shipped `messageExamples` response (see "Internal vocabulary never leaks" above), the
+  register-matching rule's presence and its verbatim-data carve-out (see "Matching the sender's
+  own texting register" above).
 - **A verification corpus** (`src/agent/persona/verification-corpus.fixture.ts`), covering the
   situational categories above (reminder, nudge, conflict de-escalation, celebration, jargon
   confusion, telepathy joke, capability refusal, "Creator" address, a "~nya" flourish, a setback

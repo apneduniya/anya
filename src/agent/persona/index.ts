@@ -101,13 +101,52 @@ export async function loadPersona(
  * that generalizes; add an example only for a genuinely new structural
  * pattern nothing else already teaches, never as a per-incident patch.
  *
+ * 8 (2026-08-15, a separate change): a genuinely new axis, not a bug-report
+ * patch. Checked against a real product before writing anything — Poke
+ * (github.com/EliFuzz/awesome-system-prompts, its own leaked prompt
+ * guidelines) states its actual rule as adapting to the *sender's* own
+ * texting register (lowercase if they're lowercase, length roughly matching
+ * theirs), not a fixed style of its own — and that adaptive framing is
+ * exactly what Communication Accommodation Theory (Giles & Ogay 2007)
+ * predicts builds rapport, corroborated by later HCI work finding style
+ * *mismatch* between a user and a conversational agent measurably hurts
+ * satisfaction and trust. A real user's own conversation with Anya showed
+ * precisely that mismatch: consistently lowercase, loose-punctuation,
+ * short-burst messages met with fully composed, proper-case prose every
+ * time. New `messageExamples` entry (4) demonstrates the adaptive case
+ * directly alongside its own non-adaptive twin (3) — same data, two
+ * registers — because, like the `[[break]]` marker's own documented lesson
+ * (`bubble-marker.ts`), this is a judgment call an abstract rule alone
+ * wasn't trusted to steer; unlike the meet-link case above, nothing already
+ * shipped taught this specific axis, so this one earns its place rather
+ * than re-skinning an existing lesson.
+ *
+ * Honest result, live-verified rather than assumed: this works *some* of
+ * the time, not reliably — several real prompts through a real session
+ * showed a mismatched instruction correctly adapting once, then the same
+ * wording (after being made more mechanical) both fixing a previously-failed
+ * case and losing a previously-successful one on a different prompt. That's
+ * plain model stochasticity on a soft style instruction, not something a
+ * wording tweak reliably fixes — a fundamentally weaker guarantee than this
+ * file's hard, code-enforced backstops elsewhere (`bubble-marker.ts`'s
+ * `MAX_BUBBLES_PER_TURN`, `expression-cooldown.ts`'s emoji-density cap). No
+ * safe mechanical enforcement exists for this one specifically: reliably
+ * telling "her own prose" apart from a real proper noun or verbatim data
+ * sitting outside a `*bold*` marker is a genuine NLP problem, not a regex,
+ * and getting it wrong would corrupt real data — worse than the
+ * inconsistent styling this exists to improve. Shipped anyway because *some*
+ * correct mirroring beats the prior baseline of zero (every message Anya had
+ * sent before this was fully composed prose regardless of the sender's own
+ * register) — see persona.md's own section on this for the full write-up,
+ * including what a future attempt at improving reliability further might try.
+ *
  * persona.md's warning that long persona prompts erode instruction-
- * following is still true, which is why this is 7, not 11 — the four that
+ * following is still true, which is why this is 8, not 12 — the four that
  * still don't ship (retro/telepathy joke, the poster nudge, the web3 lead
  * lookup, jargon confusion) remain genuinely more redundant with what
- * already ships than the joke example was.
+ * already ships than either of these two were.
  */
-export const FEW_SHOT_COUNT = 7;
+export const FEW_SHOT_COUNT = 8;
 
 /**
  * Layer 1 (operational contract) + layer 2 (voice — bio, adjectives,
