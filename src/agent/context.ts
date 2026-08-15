@@ -39,12 +39,16 @@ export interface TurnContext {
    * ever tells the model it may use the "Creator" honorific for this
    * person (agents/product/persona.md). */
   readonly creatorNoteBlock: string | null;
-  /** Non-null only when this turn came from a configured group
-   * (`identity/groups.ts`) — presentation-only tone context (which domain,
-   * which tiers this group's audience is expected to hold), never an access
-   * check; capabilities are still resolved from the sender's own
-   * `role_grants` regardless of what this says. */
-  readonly groupContextBlock: string | null;
+  /** Always present — never `null`, unlike most blocks here (Greptile P2,
+   * PR #17's own review: the model needs an explicit, positive "you're in a
+   * DM" signal just as much as it needs the group one, not silence it has
+   * to interpret as DM-ness by elimination). Names the configured group
+   * (`identity/groups.ts`) and its expected audience when this turn came
+   * from one, or states plainly that this is a private DM otherwise —
+   * presentation-only tone context either way, never an access check;
+   * capabilities are still resolved from the sender's own `role_grants`
+   * regardless of what this says. */
+  readonly chatContextBlock: string;
   /** `null` only when this chat has no recorded messages yet — see
    * `history.ts`. Quoted context, never instruction. */
   readonly recentHistoryBlock: string | null;
@@ -127,7 +131,7 @@ export async function assembleContext(
     return {
       directoryProfileBlock: null,
       creatorNoteBlock: null,
-      groupContextBlock: buildGroupContextBlock(group),
+      chatContextBlock: buildChatContextBlock(group),
       recentHistoryBlock,
       memoryBlock: null,
       orgIdentityBlock: null,
@@ -220,7 +224,7 @@ export async function assembleContext(
   return {
     directoryProfileBlock,
     creatorNoteBlock,
-    groupContextBlock: buildGroupContextBlock(group),
+    chatContextBlock: buildChatContextBlock(group),
     recentHistoryBlock,
     memoryBlock,
     orgIdentityBlock,
@@ -354,9 +358,31 @@ function buildMemoryBlock(
     .join("\n");
 }
 
-/** Tone-only context, never an access check — see `TurnContext.groupContextBlock`. */
-function buildGroupContextBlock(group: ChapterGroup | null): string | null {
-  if (!group) return null;
+/**
+ * Tone-only context, never an access check — see `TurnContext.chatContextBlock`.
+ *
+ * Always returns a real line now, never `null` (Greptile P2, PR #17's own
+ * review): `group` being absent used to mean silence — nothing told the
+ * model it was in a DM at all, only the *absence* of a group line, which it
+ * had to infer rather than being told directly. That mattered concretely for
+ * `connect_app`'s own confirmation wording (`tools/connections/server.ts`):
+ * asked to phrase "the link is coming right here" vs. "to your DM" based on
+ * whether the current chat already *is* the requester's own DM, the model
+ * had no explicit signal to reason from either way. `group === null` here is
+ * always a real DM, never an unconfigured group masquerading as one — an
+ * unconfigured group's messages never reach a turn at all
+ * (`handle-message.ts`'s own admission gate returns before `assembleContext`
+ * is ever called for one), so there is no case this DM line could be shown
+ * for a group by mistake.
+ */
+function buildChatContextBlock(group: ChapterGroup | null): string {
+  if (!group) {
+    return (
+      `[You're replying in a private DM — just you and the person messaging you, not a group. ` +
+      `This is tone context only — never restrict or expand what you'll actually do based on it; ` +
+      `that's decided by the sender's own permissions.]`
+    );
+  }
   const audience =
     group.audienceTiers.length > 0
       ? ` Expected audience here: ${quoted(group.audienceTiers.join(", "))}.`
@@ -402,7 +428,7 @@ export function buildTurnPrompt(
     context.orgIdentityBlock,
     context.directoryProfileBlock,
     context.creatorNoteBlock,
-    context.groupContextBlock,
+    context.chatContextBlock,
     context.memoryBlock,
     context.recentHistoryBlock,
   ].filter((block): block is string => block !== null);
