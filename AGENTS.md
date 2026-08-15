@@ -394,7 +394,25 @@ Application layout — **built** vs *planned*:
   `anya.character.json`'s `style.chat` — exactly like the sticker/retract markers, this is pure
   orchestration detail owned by its own `buildBubbleInstruction()` system-prompt line, invisible
   to the character-file/persona layer, and adding it to `style.chat` too would just duplicate that
-  same instruction a second time in the assembled prompt.
+  same instruction a second time in the assembled prompt. **Amended 2026-08-15, real reported
+  case**: the original one-line instruction (matching the sticker/retract markers' own "long
+  persona prompts erode instruction-following" reasoning) measured, live, as too weak to actually
+  change behavior — asked "tell me something from your family" on a real chapter WhatsApp DM,
+  Anya answered with three clearly distinct facts (dad, mom, the dog) run together in one flowing
+  paragraph, zero `[[break]]`. Reproduced 3/3 via `pnpm mock:whatsapp` against the real model on
+  similarly-shaped natural questions before touching anything — a second family riff, then a
+  "hobbies + weird habit" question, both stayed single-bubble. The instruction only reliably
+  worked when a message *explicitly* asked for separate items ("three separate quick updates...
+  not one paragraph"), meaning it was never steering the model's own judgment, only echoing a
+  structure the human had already spelled out. Root cause: unlike the sticker/retract markers — a
+  closed-set label or a boolean, where an abstract one-line rule is genuinely enough — this marker
+  asks for a judgment call ("is this more than one thought"), and an abstract rule wasn't enough to
+  steer that judgment; `buildBubbleInstruction()` now includes one concrete before/after example
+  built directly from the reported case. Re-verified live, same method, after the change: 2/2 clean
+  (non-explicit) natural multi-topic questions ("what's new with you, tell me about your week";
+  "favorite foods, and favorite thing about this chapter") correctly split into paced, separately-
+  timed bubbles, while a plain single-fact question ("what's your name") correctly stayed one
+  bubble — confirmed in `messages` directly, not just REPL output.
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
