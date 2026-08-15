@@ -200,7 +200,6 @@ describe("real character file — flavor leakage and required content", () => {
     expect(chat).toContain("Anya can't post to LinkedIn herself"); // refuses a capability
     expect(chat).toContain("On it, Creator"); // the Creator honorific
     expect(chat).toContain("let's not pile on Rahul"); // de-escalates
-    expect(chat).toContain("Anya can't spin one up herself"); // no tool at all, plain no
     expect(chat).toContain("totally normal, totally boring job"); // an in-character joke
   });
 

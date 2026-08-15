@@ -65,24 +65,49 @@ export async function loadPersona(
  * argument ("examples beat adjectives every time") was being made by a file
  * whose examples mostly never shipped.
  *
- * 8 rather than all 12 (raised from 6, 2026-08-15): real production
- * messages showed two confirmed, recurring failures neither of the
- * original six examples anchored — asked to do something with no tool
- * behind it at all (a Google Meet link), she recited her internal tool
- * categories and even the word "Pipedream" verbatim instead of a short,
- * in-character no; asked for a joke, she reached for GDG/dev-humor puns
- * instead of her own canon voice. Both got a dedicated example
- * (`messageExamples` 7-8) rather than folding into an existing one — the
- * failure was specific enough that a generic "capability refusal" example
- * (item 4, a *policy* limit: "that's held by the organisers") didn't
- * generalize to "no tool exists for this at all", and nothing previously
- * modeled a bare joke request. persona.md's warning that long persona
- * prompts erode instruction-following is still true, which is why this is
- * 8, not 12 — the four that still don't ship (retro/telepathy joke, the
- * poster nudge, the web3 lead lookup, jargon confusion) remain genuinely
- * more redundant with what already ships than these two were.
+ * 7 rather than all 11 (raised from 6, 2026-08-15): real production messages
+ * showed a confirmed, recurring failure none of the original six examples
+ * anchored — asked for a joke, she reached for GDG/dev-humor puns instead of
+ * her own canon voice, with nothing in the shipped set modeling a bare joke
+ * request at all. One dedicated example (`messageExamples` 7).
+ *
+ * This constant briefly went to 8, adding a second example for a *missing
+ * Google Meet link* — that one was reverted the same day. Checked against
+ * elizaOS's own shipped default character (github.com/elizaOS/eliza,
+ * `packages/shared/src/character-presets.characters.ts`) before deciding
+ * how to fix this properly, rather than guessing: their 14 examples each
+ * teach one *distinct, generalizable structural pattern* — "book me a
+ * flight" → "I can't book things. I can find the cheapest dates and send
+ * you the links" is the identical shape (state the limit in one line,
+ * pivot to the closest thing you can actually do) already carried by this
+ * file's own item 4 ("Anya can't post to LinkedIn herself... Anya can
+ * draft the copy... though"). A second example for the identical shape
+ * teaches the model nothing new; it just re-skins the same lesson with
+ * different literal nouns, which is exactly the failure mode of hardcoding
+ * a response per bug report instead of trusting a general pattern already
+ * proven to transfer. The actual fix for that bug — never reciting
+ * internal tool/vendor vocabulary — lives entirely in `system` prose
+ * (see anya.character.json), which is where elizaOS's own default
+ * character keeps the overwhelming majority of its behavioral rules too
+ * ("Don't fake a result", "Don't promise... an ETA you cannot verify" are
+ * both prose-only with at most one anchoring example each, never a
+ * separate example per possible unconfirmed action).
+ *
+ * A second, related correction the same day: a "tell me more" follow-up
+ * getting stonewalled after one good aside got fixed in `style.chat`
+ * prose alone (the "occasional ≠ a one-line cap" clarification), not with
+ * a third example — same reasoning, and the discipline this constant's own
+ * count is now trying to hold going forward: prefer strengthening prose
+ * that generalizes; add an example only for a genuinely new structural
+ * pattern nothing else already teaches, never as a per-incident patch.
+ *
+ * persona.md's warning that long persona prompts erode instruction-
+ * following is still true, which is why this is 7, not 11 — the four that
+ * still don't ship (retro/telepathy joke, the poster nudge, the web3 lead
+ * lookup, jargon confusion) remain genuinely more redundant with what
+ * already ships than the joke example was.
  */
-export const FEW_SHOT_COUNT = 8;
+export const FEW_SHOT_COUNT = 7;
 
 /**
  * Layer 1 (operational contract) + layer 2 (voice — bio, adjectives,
