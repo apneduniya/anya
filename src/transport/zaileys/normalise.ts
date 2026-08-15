@@ -10,12 +10,14 @@ import type {
   InboundDelete,
   InboundImage,
   InboundMessage,
+  InboundMessageKey,
   InboundVoiceNote,
   MessageKind,
   RepliedToAccessor,
   SupportedImageMimeType,
 } from "../types.js";
 import {
+  messageWithKeySchema,
   repliedMessageContextSchema,
   type ParsedDeletePayload,
   type ParsedMessageContext,
@@ -369,6 +371,33 @@ export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null
   };
 }
 
+/**
+ * `ctx` (the zod-parsed `MessageContext`) carries no `.key`-shaped field for
+ * an ordinary inbound message — only the delete-event schema does — so this
+ * validates the raw payload directly against `schema.ts`'s
+ * `messageWithKeySchema` instead. Unlike `toInboundAttachment`/
+ * `extractRepliedToAccessor`/`extractImageMedia` above, this genuinely is
+ * plain data (three optional strings, no callables `media.buffer()`-style),
+ * so — unlike those three, which have a documented, zod-cannot-validate-a-
+ * method reason to hand-narrow — there was no such reason here (Greptile
+ * P2, PR #12), and a zod schema already existed for the near-identical
+ * delete-event key to reuse.
+ *
+ * `id`/`remoteJid` must both be non-empty strings or this returns `null` (a
+ * message this adapter can't correlate a read receipt to, same "decline
+ * rather than fabricate" convention as `toInboundDelete`). `participant` is
+ * `null` when absent — the ordinary DM case, since `remoteJid` alone already
+ * identifies the one other party there.
+ */
+export function extractReadReceiptKey(raw: unknown): InboundMessageKey | null {
+  const parsed = messageWithKeySchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const { remoteJid, id, participant } = parsed.data.key;
+  if (!remoteJid) return null;
+  if (!id) return null;
+  return { remoteJid, id, participant: participant ?? null };
+}
+
 export function toInboundMessage(
   ctx: ParsedMessageContext,
   raw: unknown,
@@ -391,6 +420,7 @@ export function toInboundMessage(
     mentionedJids: toMentionedJids(ctx.mentions),
     repliedTo: extractRepliedToAccessor(raw),
     sentAt: new Date(ctx.timestamp),
+    readReceiptKey: extractReadReceiptKey(raw),
     raw,
   };
 }

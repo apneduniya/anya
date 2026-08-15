@@ -47,6 +47,7 @@ function makeMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     isCommand: false,
     mentionedJids: [],
     repliedTo: null,
+    readReceiptKey: null,
     sentAt: new Date(),
     raw: { text: "hello from a live test", isForwarded: false },
     ...overrides,

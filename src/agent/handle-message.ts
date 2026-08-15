@@ -59,7 +59,13 @@ export interface MessageHandlerDeps {
    * same "exactly what this module's dependency surface uses" posture. */
   readonly transport: Pick<
     WhatsAppTransport,
-    "send" | "sendSticker" | "sendAttachment" | "deleteMessage" | "capabilities"
+    | "send"
+    | "sendSticker"
+    | "sendAttachment"
+    | "deleteMessage"
+    | "capabilities"
+    | "markRead"
+    | "setTyping"
   >;
   /** `messages.sourceVendor` — "zaileys" in production, "mock" for the local
    * testing environment (`scripts/mock-whatsapp.ts`). */
@@ -436,6 +442,19 @@ export function handleIncomingMessage(
       message.voiceNote === null
     )
       return;
+
+    // Marked read only here, past both gates above — a message Anya is
+    // silently ignoring (untriggered, or triggered but with nothing to
+    // reply to) never gets a blue tick, the same "the decision to engage is
+    // deterministic code" posture core rule 1 already applies to speaking.
+    // Marking every message in a group read regardless would make her look
+    // like she's watching everything and ignoring most of it, which reads
+    // worse than today's silence, not better. Fire-and-forget: `markRead`
+    // never throws (see the port's own doc comment), and a missing tick is
+    // cosmetic, never worth delaying or failing this turn over.
+    if (deps.transport.capabilities.readReceipts) {
+      void deps.transport.markRead(message);
+    }
 
     // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
     // org-wide group; a domain-tagged group (e.g. "Web3") scopes this one

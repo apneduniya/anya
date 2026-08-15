@@ -29,6 +29,7 @@ describe("createFakeTransport (fake-specific driver surface)", () => {
       isCommand: false,
       mentionedJids: [],
       repliedTo: null,
+      readReceiptKey: null,
       sentAt: new Date(),
       raw: {},
     };

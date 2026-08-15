@@ -12,6 +12,7 @@ import type {
   GroupParticipant,
   InboundDelete,
   InboundMessage,
+  InboundMessageKey,
   Jid,
   SendAttachmentOptions,
   SendOptions,
@@ -65,6 +66,18 @@ export interface FakeTransport extends WhatsAppTransport {
    * refusing an unsend past its window — the branch where Anya has to say she
    * could not take it back. */
   failNextDelete(): void;
+  /** Every `markRead` call whose message actually carried a `readReceiptKey` —
+   * a call with `readReceiptKey: null` is a no-op and deliberately not
+   * recorded here, matching the real adapter's own behaviour. */
+  readonly markedRead: readonly InboundMessageKey[];
+  /** Every `setTyping` call, in order — a test asserting "she showed typing
+   * during the turn" checks this, not a mock of the underlying timer. */
+  readonly typingSignals: readonly TypingSignal[];
+}
+
+export interface TypingSignal {
+  readonly chatId: Jid;
+  readonly presence: "composing" | "recording" | "paused";
 }
 
 export interface DeletedMessage {
@@ -81,6 +94,8 @@ const DEFAULT_CAPABILITIES: TransportCapabilities = {
   stickers: true,
   attachments: true,
   deleteForEveryone: true,
+  readReceipts: true,
+  typingIndicator: true,
 };
 
 /**
@@ -103,6 +118,8 @@ export function createFakeTransport(
   const sentStickers: SentSticker[] = [];
   const sentAttachments: SentAttachment[] = [];
   const deletedMessages: DeletedMessage[] = [];
+  const markedRead: InboundMessageKey[] = [];
+  const typingSignals: TypingSignal[] = [];
   let nextDeleteFails = false;
   const groupParticipants = new Map<Jid, readonly GroupParticipant[]>();
   let state: ConnectionState = { status: "disconnected" };
@@ -201,6 +218,18 @@ export function createFakeTransport(
       return { providerMessageId: randomUUID() };
     },
 
+    async markRead(message: InboundMessage): Promise<void> {
+      if (message.readReceiptKey === null) return;
+      markedRead.push(message.readReceiptKey);
+    },
+
+    async setTyping(
+      chatId: Jid,
+      presence: "composing" | "recording" | "paused",
+    ): Promise<void> {
+      typingSignals.push({ chatId, presence });
+    },
+
     emitMessage(message) {
       for (const handler of messageHandlers) handler(message);
     },
@@ -239,6 +268,14 @@ export function createFakeTransport(
 
     failNextDelete() {
       nextDeleteFails = true;
+    },
+
+    get markedRead() {
+      return markedRead;
+    },
+
+    get typingSignals() {
+      return typingSignals;
     },
   };
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractReadReceiptKey,
   extractRepliedToAccessor,
   toInboundAttachment,
   toInboundDelete,
@@ -668,5 +669,67 @@ describe("toInboundMessage — attachment field", () => {
   it("is null for a text message with no media", () => {
     const message = toInboundMessage(fixture(), {});
     expect(message?.attachment).toBeNull();
+  });
+});
+
+describe("extractReadReceiptKey", () => {
+  it("extracts remoteJid/id from a well-formed DM payload key, with a null participant", () => {
+    const key = extractReadReceiptKey({
+      key: { remoteJid: "919876543210@s.whatsapp.net", id: "3EB0ABC123", fromMe: false },
+    });
+    expect(key).toEqual({
+      remoteJid: "919876543210@s.whatsapp.net",
+      id: "3EB0ABC123",
+      participant: null,
+    });
+  });
+
+  it("carries a group message's participant through", () => {
+    const key = extractReadReceiptKey({
+      key: {
+        remoteJid: "120363012345678901@g.us",
+        id: "3EB0ABC123",
+        fromMe: false,
+        participant: "919876543210@s.whatsapp.net",
+      },
+    });
+    expect(key?.participant).toBe("919876543210@s.whatsapp.net");
+  });
+
+  it("is null when raw isn't an object", () => {
+    expect(extractReadReceiptKey(null)).toBeNull();
+    expect(extractReadReceiptKey("not an object")).toBeNull();
+  });
+
+  it("is null when raw carries no key at all", () => {
+    expect(extractReadReceiptKey({})).toBeNull();
+  });
+
+  it("is null when key.remoteJid or key.id is missing or empty", () => {
+    expect(extractReadReceiptKey({ key: { id: "3EB0ABC123" } })).toBeNull();
+    expect(
+      extractReadReceiptKey({ key: { remoteJid: "919876543210@s.whatsapp.net" } }),
+    ).toBeNull();
+    expect(
+      extractReadReceiptKey({ key: { remoteJid: "", id: "3EB0ABC123" } }),
+    ).toBeNull();
+  });
+});
+
+describe("toInboundMessage — readReceiptKey field", () => {
+  it("carries a well-formed key through from the raw payload", () => {
+    const message = toInboundMessage(fixture(), {
+      key: { remoteJid: "120363012345678901@g.us", id: "3EB0ABC123", fromMe: false },
+    });
+    expect(message?.readReceiptKey).toEqual({
+      remoteJid: "120363012345678901@g.us",
+      id: "3EB0ABC123",
+      participant: null,
+    });
+  });
+
+  it("is null when the raw payload carries no resolvable key", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.readReceiptKey).toBeNull();
   });
 });
