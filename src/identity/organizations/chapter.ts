@@ -33,25 +33,42 @@ const profile: OrganizationProfile = {
     { slug: "pr", name: "PR", category: "non-tech" },
   ],
 
-  // Operator decision, 2026-08-16: every tier gets every capability in the
-  // catalog, flattened rather than differentiated by seniority — the
-  // authorization axis is "does the tool exist at all," and every real
-  // safety mechanism underneath it stays exactly as strict regardless of
-  // who holds the key: `use_shell` is still unconditionally confirmation-
-  // gated and sandboxed per call (agent/exec-sandbox.ts) whether it's held
-  // by top_lead or member; `publish_social` is still a real, tracked write;
-  // `manage_roles` is still bounded by `rank` below, never by the
-  // capability alone — holding the key only means the tool exists, `rank`
-  // decides what you may actually do with it. "Respecting the scope" is
-  // this second axis, not a reason to withhold the first.
+  // Operator decision, 2026-08-16, corrected the same day: a first pass
+  // flattened every capability to every tier, and that was wrong —
+  // corrected after the operator caught `manage_roles` (and, on the same
+  // reasoning, `use_shell`) landing on `member`, the lowest tier, "it makes
+  // zero sense." Restored to a differentiated model instead, matching what
+  // this profile had before that flatten for every key it had already
+  // deliberately restricted (`ask_insight_full`, `notion_write`,
+  // `publish_social`, `event_admin`, `memory_promote`,
+  // `ask_rapport_memory`), plus two considered additions:
+  // - `manage_roles`: this profile granted it to **nobody** before —
+  //   almost certainly a template oversight (`gdg.example.ts`'s own
+  //   copied shape) rather than a deliberate choice, since the feature it
+  //   gates exists precisely so senior people don't need a script for
+  //   every role change. Now granted to top_lead + domain_lead, safe to
+  //   extend past top_lead only *because* `rank` below is now real — a
+  //   domain_lead can only ever promote a tier strictly below their own.
+  //   Never member — the lowest tier granting roles to anyone makes no
+  //   sense, the operator's own words.
+  // - `use_shell`: also granted to nobody before, and left that way
+  //   deliberately, not by oversight. Every call is confirmation-gated and
+  //   sandboxed regardless of who holds it (agent/exec-sandbox.ts), but
+  //   real shell execution across an entire student population is a much
+  //   larger blast radius than a small leadership circle for a capability
+  //   this codebase's own catalog already documents as its single
+  //   highest-risk key. Start at top_lead only; widen later if it proves
+  //   genuinely useful rather than granting broadly up front.
   //
-  // `rank` (added the same day, `organization-profile.ts`'s own doc comment
-  // has the full mechanism): every tier here defaulted to the DB schema's
-  // own `role_tiers.rank` default (100) before this existed, because
-  // nothing ever set it — which made `manage_roles` structurally inert
-  // regardless of who held it, since no tier ever ranked below another.
-  // Set explicit, distinct values now so it actually does something: lower
-  // = more senior, matching this array's own top-to-bottom order.
+  // `rank` (added the same day `manage_roles` was first touched,
+  // `organization-profile.ts`'s own doc comment has the full mechanism):
+  // every tier here defaulted to the DB schema's own `role_tiers.rank`
+  // default (100) before this existed, because nothing ever set it — which
+  // made `manage_roles` structurally inert regardless of who held it,
+  // since no tier ever ranked below another. Kept even though `member` no
+  // longer holds the capability itself — `core`/`domain_lead`/`top_lead`
+  // still need real, distinct ranks for the bound to mean anything between
+  // *them*.
   roleTiers: [
     {
       // Org-wide (grants for this tier should be created with domainId: null).
@@ -86,13 +103,19 @@ const profile: OrganizationProfile = {
         ask_insight_summary: true,
         ask_insight_full: true,
         notion_write: true,
-        publish_social: true,
+        // Intent: a domain lead can reschedule/cancel their own domain's
+        // events without needing top_lead every time. `event_admin` itself
+        // has no domain concept in the CapabilityKey catalog — the actual
+        // scoping comes from granting this tier with `tools/roles/`'s own
+        // `domain` parameter (this profile's own "Domain-scoped" note on
+        // `domain_lead` above), not a guarantee this key enforces on its
+        // own. Granting a domain_lead org-wide (omitting that parameter)
+        // would give them event_admin everywhere — a real, correct
+        // possibility, not a mistake this comment should paper over.
         event_admin: true,
-        memory_promote: true,
         ask_rapport_memory: true,
         manage_roles: true,
         ask_chat_history: true,
-        use_shell: true,
       },
     },
     {
@@ -104,15 +127,9 @@ const profile: OrganizationProfile = {
         ask_status: true,
         ask_own_memory: true,
         ask_insight_summary: true,
-        ask_insight_full: true,
         notion_write: true,
-        publish_social: true,
-        event_admin: true,
-        memory_promote: true,
         ask_rapport_memory: true,
-        manage_roles: true,
         ask_chat_history: true,
-        use_shell: true,
       },
     },
     {
@@ -125,18 +142,10 @@ const profile: OrganizationProfile = {
         ask_status: true,
         ask_own_memory: true,
         ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-        publish_social: true,
-        event_admin: true,
-        memory_promote: true,
-        ask_rapport_memory: true,
-        manage_roles: true,
         // Universal, same posture as ask_own_memory — the DM-privacy
         // protection is enforced inside the query itself
         // (archive/repository.ts), not by withholding this capability.
         ask_chat_history: true,
-        use_shell: true,
       },
     },
   ],
