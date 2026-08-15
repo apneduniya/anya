@@ -365,7 +365,36 @@ Application layout — **built** vs *planned*:
   bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
   unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
   no chunking of its own), preferring a paragraph, then sentence, then word boundary before ever
-  cutting mid-word;
+  cutting mid-word. **Added 2026-08-15**: `bubble-marker.ts`'s `[[break]]` convention — Anya
+  inserts this marker between genuinely separate thoughts to send them as several short WhatsApp
+  messages rather than one long paragraph, the way a person keeps typing after hitting send.
+  Modelled directly on the `[[sticker:mood]]`/`[[retract]]` markers (ADR 0012) — a structural
+  intent the model signals inline in its own text, extracted in `turn.ts` right after
+  `capEmojiDensity` (the last content-processing step, since a bubble split is structural, not
+  content) and never an MCP tool call. Unlike those two, this one splits text into an ordered list
+  (`AgentTurnResult.replySegments`) rather than producing a single value; `MAX_BUBBLES_PER_TURN`
+  (4) is a hard backstop merging any excess into the last bubble, never dropping content — same
+  "never fully trust the model's own quantity judgment" posture `enforceExpressionBudget` already
+  takes for stickers/emoji density. Gated by `config.multiBubble.enabled` (default **on** —
+  purely stylistic, how she formats a reply she'd already decided to send, not a new reason to
+  speak, unlike the cost/social-control axis `relevance.enabled`/`continuation.enabled` default
+  off for). `handle-message.ts`'s send loop nests `chunkMessage` inside the bubble loop (each
+  bubble still gets the existing mechanical length-safety net) and paces every send after the
+  first with a length-proportional, clamped delay (`computeBubbleDelayMs`,
+  `config.multiBubble.delayMultiplier` — `0` disables pacing entirely), showing the transport's
+  already-existing `setTyping(chatId, "composing")` beforehand and clearing it to `"paused"` right
+  before sending — reusing that primitive's first real call site outside `turn.ts`'s own
+  whole-turn "she's thinking" indicator, which composes cleanly with it (typing → send bubble 1 →
+  typing again → send bubble 2 → ...). Researched against OpenClaw (`chunkMode`/`humanDelay`/a
+  `composing` presence update while a turn is in progress) and Hermes Agent (nousresearch;
+  matching 4,096-char chunking, and the documented advice that disclosing being a bot is safer
+  than trying to pass as human — Anya already does this correctly when asked directly); no public
+  technical documentation exists for Poke's own internals, so nothing here is based on a guess
+  about it specifically. Deliberately **not** documented in `agents/product/persona.md`/
+  `anya.character.json`'s `style.chat` — exactly like the sticker/retract markers, this is pure
+  orchestration detail owned by its own `buildBubbleInstruction()` system-prompt line, invisible
+  to the character-file/persona layer, and adding it to `style.chat` too would just duplicate that
+  same instruction a second time in the assembled prompt.
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.

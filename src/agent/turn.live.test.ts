@@ -82,6 +82,7 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     chapterTimezone: config.chapterTimezone,
     usageMonthlyCapUsd: undefined,
     usageWarnThresholdFraction: 0.8,
+    multiBubbleEnabled: true,
   };
 }
 
@@ -151,12 +152,76 @@ describe("runTurn", () => {
 
     expect(result).toEqual({
       replyText: "Anya found three tasks.",
+      replySegments: ["Anya found three tasks."],
       sticker: null,
       retract: false,
       isError: false,
     });
     expect(recorder.closed).toEqual([true]);
     expect(recorder.sentInputs).toHaveLength(1);
+  });
+
+  it("splits a [[break]]-bearing reply into ordered replySegments, joined back for replyText", async () => {
+    const events: RockyEvent[] = [
+      { type: "text_delta", text: "First thought. [[break]] " },
+      { type: "text_delta", text: "Second thought." },
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    const result = await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
+
+    expect(result.replySegments).toEqual([
+      "First thought.",
+      "Second thought.",
+    ]);
+    expect(result.replyText).toBe("First thought.\n\nSecond thought.");
+  });
+
+  it("never contains the literal marker in replySegments or replyText", async () => {
+    const events: RockyEvent[] = [
+      { type: "text_delta", text: "one [[break]] two" },
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    const result = await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
+
+    expect(result.replyText).not.toContain("[[");
+    for (const segment of result.replySegments ?? []) {
+      expect(segment).not.toContain("[[");
+    }
+  });
+
+  it("degrades to a single bubble, marker left as literal text, when multiBubbleEnabled is false", async () => {
+    const events: RockyEvent[] = [
+      { type: "text_delta", text: "one [[break]] two" },
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    const result = await runTurn(
+      { ...baseDeps(factory), multiBubbleEnabled: false },
+      turnInput(jids.cleanReply),
+    );
+
+    // Never taught the marker, so extraction is skipped entirely — a
+    // hallucinated marker (without the instruction) is left as plain text
+    // rather than silently stripped, and the reply stays one bubble.
+    expect(result.replySegments).toEqual(["one [[break]] two"]);
+    expect(result.replyText).toBe("one [[break]] two");
+  });
+
+  it("replySegments is null exactly when replyText is null", async () => {
+    const events: RockyEvent[] = [
+      { type: "result", subtype: "success", isError: false },
+    ];
+    const { factory } = createFakeRockySession({ events });
+
+    const result = await runTurn(baseDeps(factory), turnInput(jids.noText));
+
+    expect(result.replyText).toBeNull();
+    expect(result.replySegments).toBeNull();
   });
 
   it("returns replyText: null when the session produced no text at all", async () => {

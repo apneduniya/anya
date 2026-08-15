@@ -177,6 +177,29 @@ const schema = z.object({
     ),
   }),
 
+  /**
+   * Human-like multi-bubble texting (`agent/bubble-marker.ts`,
+   * `agent/handle-message.ts`): splitting a reply into several short WhatsApp
+   * messages, paced with a typing indicator between them, the way a person
+   * actually texts rather than sending one long paragraph.
+   */
+  multiBubble: z.object({
+    /** Purely stylistic — how she formats a reply she'd already decided to
+     * send, not a new reason to speak — so this defaults ON, unlike this
+     * codebase's cost/social-control axis (`relevance.enabled`,
+     * `continuation.enabled`), which defaults OFF for exactly the opposite
+     * reason (a new *reason to speak* should never turn on silently). */
+    enabled: bool.default(true),
+    /** Multiplies the length-proportional pacing delay between successive
+     * WhatsApp sends within one turn — `0` disables the artificial pacing
+     * entirely (still splits into multiple messages, just back-to-back),
+     * `1` is the tuned default feel, `>1` slower/more deliberate. Not
+     * `positiveInt`: a fractional multiplier (e.g. `0.5`) is a legitimate,
+     * expected value, not a mistake — so `0` is allowed here on purpose,
+     * unlike every `positiveInt` field elsewhere in this file. */
+    delayMultiplier: blankAsUnset(z.coerce.number().min(0).default(1)),
+  }),
+
   whatsapp: z
     .object({
       sessionDir: defaulted(".wa-session"),
@@ -431,6 +454,10 @@ function read(env: NodeJS.ProcessEnv) {
       sameSenderWindowMinutes: env.ANYA_CONTINUATION_SAME_SENDER_WINDOW_MINUTES,
       replyToAnyaEnabled: env.ANYA_CONTINUATION_REPLY_TO_ANYA_ENABLED,
       replyToAnyaThreshold: env.ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD,
+    },
+    multiBubble: {
+      enabled: env.ANYA_MULTI_BUBBLE_ENABLED,
+      delayMultiplier: env.ANYA_BUBBLE_DELAY_MULTIPLIER,
     },
     whatsapp: {
       sessionDir: env.WHATSAPP_SESSION_DIR,

@@ -44,6 +44,10 @@ import {
   buildStickerInstruction,
 } from "./sticker-marker.js";
 import {
+  buildBubbleInstruction,
+  extractBubbleMarkers,
+} from "./bubble-marker.js";
+import {
   buildExpressionDirective,
   capEmojiDensity,
   computeExpressionBudget,
@@ -229,6 +233,12 @@ export interface RunTurnDeps {
    * about a turn changes when this is unset. */
   readonly usageMonthlyCapUsd: number | undefined;
   readonly usageWarnThresholdFraction: number;
+  /** `config.multiBubble.enabled` — gates the `[[break]]` marker entirely:
+   * when `false`, `buildBubbleInstruction()` is omitted from the system
+   * prompt and `extractBubbleMarkers` is never called, so `replySegments`
+   * is always `[replyText]` (or `null`), exactly today's pre-multi-bubble
+   * behaviour, full stop (`agent/bubble-marker.ts`). */
+  readonly multiBubbleEnabled: boolean;
 }
 
 /**
@@ -422,6 +432,7 @@ export async function runTurn(
   if (voiceNoteOutcome.kind === "too_long") {
     return {
       replyText: VOICE_NOTE_TOO_LONG_REPLY,
+      replySegments: [VOICE_NOTE_TOO_LONG_REPLY],
       sticker: null,
       retract: false,
       isError: false,
@@ -430,6 +441,7 @@ export async function runTurn(
   if (voiceNoteOutcome.kind === "failed") {
     return {
       replyText: VOICE_NOTE_TRANSCRIPTION_FAILED_REPLY,
+      replySegments: [VOICE_NOTE_TRANSCRIPTION_FAILED_REPLY],
       sticker: null,
       retract: false,
       isError: false,
@@ -541,8 +553,10 @@ export async function runTurn(
       return null;
     });
     if (usageCap?.blocked) {
+      const warningLine = usageWarningLine(usageCap);
       return {
-        replyText: usageWarningLine(usageCap),
+        replyText: warningLine,
+        replySegments: warningLine !== null ? [warningLine] : null,
         sticker: null,
         retract: false,
         isError: false,
@@ -988,6 +1002,7 @@ export async function runTurn(
     buildStickerInstruction(),
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
+    ...(deps.multiBubbleEnabled ? [buildBubbleInstruction()] : []),
   ].join("\n\n");
   const context = await assembleContext(
     deps.db,
@@ -1287,17 +1302,45 @@ export async function runTurn(
   // sees or writes this line (`usage/cap.ts`'s `usageWarningLine`).
   const usageNote = usageWarning ? `\n\n${usageWarning}` : "";
 
+  // `[[break]]` splitting is structural, not content — it runs last, after
+  // sticker/retract/expression-budget/emoji-density have already acted on
+  // the *whole* text (`agent/bubble-marker.ts`'s own header comment).
+  // `memoryNote`/`usageNote` (deterministic, never-model-authored) attach to
+  // the **last** segment only — never split across a `[[break]]` the model
+  // chose, and never their own extra bubble.
+  //
+  // Appended deterministically rather than described by the model, which
+  // never sees the extraction result: this is *data* about the person's own
+  // record, and core rule 2 keeps data out of the persona's hands. It is also
+  // the only reason a wrong supersession is catchable — the person is the one
+  // who can say "no, I never said that", and they can only say it if they are
+  // told.
+  const appendedSuffix = memoryNote + usageNote;
+  let replySegments: readonly string[] | null;
+  if (text.length > 0) {
+    const bubbles = deps.multiBubbleEnabled
+      ? extractBubbleMarkers(text)
+      : [text];
+    replySegments = bubbles.map((bubble, i) =>
+      i === bubbles.length - 1 ? bubble + appendedSuffix : bubble,
+    );
+  } else {
+    // Mirrors the pre-multi-bubble behaviour exactly: when the model said
+    // nothing at all, `memoryNote` wins over `usageWarning` if both exist
+    // (never both combined here — there is no preceding text to separate
+    // them from, and this edge case predates this feature).
+    const fallback = memoryNote || usageWarning || null;
+    replySegments = fallback !== null ? [fallback] : null;
+  }
+
   return {
-    // Appended deterministically rather than described by the model, which
-    // never sees the extraction result: this is *data* about the person's own
-    // record, and core rule 2 keeps data out of the persona's hands. It is also
-    // the only reason a wrong supersession is catchable — the person is the one
-    // who can say "no, I never said that", and they can only say it if they are
-    // told.
-    replyText:
-      text.length > 0
-        ? text + memoryNote + usageNote
-        : memoryNote || usageWarning || null,
+    // Equal to `text + memoryNote + usageNote` whenever there's exactly one
+    // segment (no `[[break]]` used, or the feature is disabled) — `.join`
+    // on a one-element array inserts no separator, so this is a strict,
+    // verified-identical superset of the pre-multi-bubble behaviour, not a
+    // different one.
+    replyText: replySegments !== null ? replySegments.join("\n\n") : null,
+    replySegments,
     sticker,
     retract,
     isError: state.isError,
