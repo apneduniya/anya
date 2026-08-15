@@ -302,7 +302,21 @@ Application layout — **built** vs *planned*:
   group-context line when the turn came from a configured group, and recent same-chat message
   history (`history.ts` — raw, mechanical recall from `messages`, quoted as data never
   instruction; a *different, simpler* thing than full provenance-tracked memory recall, which is
-  still a scoped-out gap, see both files' doc comments); `triggers.ts` is the ADR 0013 trigger-rule
+  still a scoped-out gap, see both files' doc comments). **Added 2026-08-16**:
+  `buildCapabilitySummaryBlock` — a real, always-present, per-turn "yes/no" for every gated key in
+  the `CapabilityKey` catalog, closing a gap found investigating a real user report ("why can't she
+  use automations/skills/everything"). Root cause, verified directly against a real production
+  contact: `bio`/`topics` describe Anya's job in generic, always-injected prose ("she knows who's
+  who, what's on the task board"), with zero per-turn grounding — a configured "Creator" contact
+  with zero `role_grants` (being a Creator is presentation-only, never a capability) resolved to an
+  *empty* capability set via `resolveCapabilities`, confirmed directly, yet an earlier real reply to
+  that exact person described "digs up old chat stuff" and "checks the task board" — capabilities
+  `archiveServer`/`rolesServer`'s own server-omission gate in `turn.ts` would never have mounted for
+  them. The gate itself was never wrong; nothing told the model's own *prose* about itself to stay
+  grounded in it. Excludes `ask_own_memory` on purpose — `turn.ts`'s own memory-server comment
+  already establishes that key is vestigial (self-inspection is unconditional now, "a right, not a
+  privilege"), and including it as a real yes/no would misrepresent it, the opposite of this block's
+  purpose. `triggers.ts` is the ADR 0013 trigger-rule
   pipeline (`mentionOrCommandRule`, `createSameSenderContinuationRule`, `createNameKeywordRule`,
   `createReplyToAnyaRule`, `createRelevanceClassifierRule`, composed by `buildGroupTriggerSetup`,
   which reads her name from the character file rather than a literal and puts every soft rule
