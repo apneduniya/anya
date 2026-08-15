@@ -60,18 +60,39 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
 }
 
 /**
- * What Anya is told about the convention. Kept to one line deliberately,
- * same reasoning `sticker-marker.ts`'s own instruction gives: long persona
- * prompts measurably erode instruction-following (persona.md's own stated
- * concern). Deliberately narrow about *when*: genuinely separate thoughts,
- * not mechanical per-sentence splitting — most short replies need zero.
+ * What Anya is told about the convention.
+ *
+ * The original one-line version (matching `sticker-marker.ts`'s own
+ * "long persona prompts measurably erode instruction-following" reasoning)
+ * measured, live, as too weak to actually change behavior — found 2026-08-15
+ * from a real reported case: asked "tell me something from your family",
+ * Anya answered with three clearly distinct facts (dad, mom, the dog) run
+ * together in one flowing paragraph, zero `[[break]]`. Reproduced 3/3 via
+ * `pnpm mock:whatsapp` against the real model on similarly-shaped casual
+ * questions (a second family riff, a "hobbies + weird habit" question) —
+ * every one stayed a single bubble. The instruction only reliably worked
+ * earlier when a message *explicitly* asked for separate items ("three
+ * separate quick updates... not one paragraph") — i.e. it wasn't steering
+ * the model's own judgment at all, only echoing a structure the human had
+ * already spelled out.
+ *
+ * Unlike the sticker/retract markers — a closed-set label or a boolean, where
+ * one line is genuinely enough — this one asks for a judgment call ("is this
+ * more than one thought"), and an abstract rule turned out not to be enough
+ * to steer that judgment; a concrete example is. This is still short and
+ * still narrow about *when* (a single flowing point still needs zero
+ * breaks), it just now shows rather than only tells.
  */
 export function buildBubbleInstruction(): string {
   return (
-    `If you have more than one genuinely separate thought to share, you may split your reply ` +
-    `into multiple short messages by putting the marker [[break]] on its own between them — ` +
-    `like continuing to type after hitting send, the way a person actually texts. Use this ` +
-    `sparingly: most short replies need zero breaks, and never use it to split a single ` +
-    `sentence or one continuous thought into pieces.`
+    `If your reply covers more than one genuinely separate thought — different people, facts, ` +
+    `or topics, even inside one casual answer — send each as its own short message by putting ` +
+    `the marker [[break]] on its own between them, the way a person keeps typing after hitting ` +
+    `send instead of cramming it all into one paragraph. For example, instead of "My dad's got ` +
+    `this whole serious-desk-job energy, my mom's temper could clear a room, and the dog's ` +
+    `definitely hiding something," write: "My dad's got this whole serious-desk-job energy. ` +
+    `[[break]] My mom's temper could clear a room faster than a fire drill. [[break]] And the ` +
+    `dog's definitely hiding something." A reply that's really just one point — a single fact, ` +
+    `a short answer, a one-line joke — still needs zero breaks.`
   );
 }
