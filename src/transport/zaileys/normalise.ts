@@ -17,6 +17,7 @@ import type {
   SupportedImageMimeType,
 } from "../types.js";
 import {
+  messageWithKeySchema,
   repliedMessageContextSchema,
   type ParsedDeletePayload,
   type ParsedMessageContext,
@@ -372,33 +373,29 @@ export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null
 
 /**
  * `ctx` (the zod-parsed `MessageContext`) carries no `.key`-shaped field for
- * an ordinary inbound message — only the delete-event schema does
- * (`schema.ts`'s `deleteKeySchema`) — so this reaches into the raw payload
- * directly, same posture as `toInboundAttachment`/`extractRepliedToAccessor`
- * above. `id`/`remoteJid` must both be non-empty strings or this returns
- * `null` (a message this adapter can't correlate a read receipt to, same
- * "decline rather than fabricate" convention as `toInboundDelete`).
- * `participant` is read only when present — absent in a DM, since
- * `remoteJid` alone already identifies the one other party there.
+ * an ordinary inbound message — only the delete-event schema does — so this
+ * validates the raw payload directly against `schema.ts`'s
+ * `messageWithKeySchema` instead. Unlike `toInboundAttachment`/
+ * `extractRepliedToAccessor`/`extractImageMedia` above, this genuinely is
+ * plain data (three optional strings, no callables `media.buffer()`-style),
+ * so — unlike those three, which have a documented, zod-cannot-validate-a-
+ * method reason to hand-narrow — there was no such reason here (Greptile
+ * P2, PR #12), and a zod schema already existed for the near-identical
+ * delete-event key to reuse.
+ *
+ * `id`/`remoteJid` must both be non-empty strings or this returns `null` (a
+ * message this adapter can't correlate a read receipt to, same "decline
+ * rather than fabricate" convention as `toInboundDelete`). `participant` is
+ * `null` when absent — the ordinary DM case, since `remoteJid` alone already
+ * identifies the one other party there.
  */
 export function extractReadReceiptKey(raw: unknown): InboundMessageKey | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const key = (
-    raw as {
-      key?: { remoteJid?: unknown; id?: unknown; participant?: unknown };
-    }
-  ).key;
-  if (typeof key !== "object" || key === null) return null;
-  const remoteJid = key.remoteJid;
-  const id = key.id;
-  if (typeof remoteJid !== "string" || remoteJid.length === 0) return null;
-  if (typeof id !== "string" || id.length === 0) return null;
-  const participant = key.participant;
-  return {
-    remoteJid,
-    id,
-    participant: typeof participant === "string" ? participant : null,
-  };
+  const parsed = messageWithKeySchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const { remoteJid, id, participant } = parsed.data.key;
+  if (!remoteJid) return null;
+  if (!id) return null;
+  return { remoteJid, id, participant: participant ?? null };
 }
 
 export function toInboundMessage(
