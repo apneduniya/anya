@@ -673,9 +673,16 @@ describe("toInboundMessage — attachment field", () => {
 });
 
 describe("extractReadReceiptKey", () => {
-  it("extracts remoteJid/id from a well-formed DM payload key, with a null participant", () => {
+  // `raw` is always the *original* MessageContext instance zaileys hands
+  // `client.on("message", ...)` — its real key lives behind a `message()`
+  // method (Baileys' own `WAMessage.key`), never a plain top-level `.key`
+  // field. Every fixture below reflects that real shape; see this
+  // function's own doc comment for the live bug this shape mismatch caused.
+  it("extracts remoteJid/id via message().key for a well-formed DM, with a null participant", () => {
     const key = extractReadReceiptKey({
-      key: { remoteJid: "919876543210@s.whatsapp.net", id: "3EB0ABC123", fromMe: false },
+      message: () => ({
+        key: { remoteJid: "919876543210@s.whatsapp.net", id: "3EB0ABC123", fromMe: false },
+      }),
     });
     expect(key).toEqual({
       remoteJid: "919876543210@s.whatsapp.net",
@@ -686,12 +693,14 @@ describe("extractReadReceiptKey", () => {
 
   it("carries a group message's participant through", () => {
     const key = extractReadReceiptKey({
-      key: {
-        remoteJid: "120363012345678901@g.us",
-        id: "3EB0ABC123",
-        fromMe: false,
-        participant: "919876543210@s.whatsapp.net",
-      },
+      message: () => ({
+        key: {
+          remoteJid: "120363012345678901@g.us",
+          id: "3EB0ABC123",
+          fromMe: false,
+          participant: "919876543210@s.whatsapp.net",
+        },
+      }),
     });
     expect(key?.participant).toBe("919876543210@s.whatsapp.net");
   });
@@ -701,25 +710,41 @@ describe("extractReadReceiptKey", () => {
     expect(extractReadReceiptKey("not an object")).toBeNull();
   });
 
-  it("is null when raw carries no key at all", () => {
+  it("is null when raw has no message() method at all", () => {
     expect(extractReadReceiptKey({})).toBeNull();
   });
 
+  it("is null when message() isn't a function", () => {
+    expect(extractReadReceiptKey({ message: "not a function" })).toBeNull();
+  });
+
+  it("is null when message() returns something with no resolvable key", () => {
+    expect(extractReadReceiptKey({ message: () => ({}) })).toBeNull();
+  });
+
   it("is null when key.remoteJid or key.id is missing or empty", () => {
-    expect(extractReadReceiptKey({ key: { id: "3EB0ABC123" } })).toBeNull();
     expect(
-      extractReadReceiptKey({ key: { remoteJid: "919876543210@s.whatsapp.net" } }),
+      extractReadReceiptKey({ message: () => ({ key: { id: "3EB0ABC123" } }) }),
     ).toBeNull();
     expect(
-      extractReadReceiptKey({ key: { remoteJid: "", id: "3EB0ABC123" } }),
+      extractReadReceiptKey({
+        message: () => ({ key: { remoteJid: "919876543210@s.whatsapp.net" } }),
+      }),
+    ).toBeNull();
+    expect(
+      extractReadReceiptKey({
+        message: () => ({ key: { remoteJid: "", id: "3EB0ABC123" } }),
+      }),
     ).toBeNull();
   });
 });
 
 describe("toInboundMessage — readReceiptKey field", () => {
-  it("carries a well-formed key through from the raw payload", () => {
+  it("carries a well-formed key through from raw.message().key", () => {
     const message = toInboundMessage(fixture(), {
-      key: { remoteJid: "120363012345678901@g.us", id: "3EB0ABC123", fromMe: false },
+      message: () => ({
+        key: { remoteJid: "120363012345678901@g.us", id: "3EB0ABC123", fromMe: false },
+      }),
     });
     expect(message?.readReceiptKey).toEqual({
       remoteJid: "120363012345678901@g.us",
