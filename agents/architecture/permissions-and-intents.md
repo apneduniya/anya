@@ -36,11 +36,13 @@ catalog instead — `src/identity/capabilities.ts`'s `CapabilityKey`:
 | `ask_insight_full` | Event analytics, including per-person breakdowns |
 | `notion_write` | Create/edit tasks, assign owners (via a Pipedream connection, plan 0003 — not a dedicated Notion module) |
 | `publish_social` | Post to LinkedIn / X / Instagram |
-| `event_admin` | Change event dates, cancel, override a proactive rule |
+| `event_admin` | Not an event-administration tool — none exists in this codebase. Its real, current effect: counts as "the organiser role" for `"organisers"`-scope memory/workspace visibility only. Does **not** widen chat-history/DM visibility (see `ask_chat_history` row — a bypass here existed once and was removed 2026-08-12; this row and `capabilities.ts`'s own comment both wrongly described it as current until a 2026-08-16 capability audit caught the mismatch) |
 | `memory_promote` | Widen a memory's scope |
 | `ask_rapport_memory` | Query a `rapport`-kind memory about someone *else* — never gates self-inspection |
 | `manage_roles` | Grant or revoke an *existing* role tier (chat-driven, `tools/roles/`'s `grant_role`/`revoke_role`/`add_or_update_member`) — bounded by `role_tiers.rank`, never just this key alone. Does **not** cover creating or re-ranking a tier itself — that remains `pnpm seed:org`-only (a deliberate scope limit: minting a new capability set is riskier than assigning a reviewed one) |
-| `ask_chat_history` | Search the raw chat/attachment archive (`tools/archive/`) — universally granted; the real protection is inside the query, not this key |
+| `ask_chat_history` | Search the raw chat/attachment archive (`tools/archive/`) — gates whether the tool exists at all (every seed profile so far grants it to everyone, a convention, not a code guarantee). The real protection is inside the query: a DM is visible **only to its own participant, no exception at all** — not even `event_admin` |
+
+**2026-08-16 capability audit, verified against every real call site in the code, not assumed**: of the 12 keys above, 6 — `ask_status`, `ask_own_memory`, `ask_insight_summary`, `ask_insight_full`, `notion_write`, `publish_social` — are checked **nowhere in the running code** outside this catalog's own definition. They can be set in a seed profile and look like real permissions, but nothing anywhere consults them; task-app/social-app access is entirely determined by whichever Pipedream connection someone made (`tools/connections/`), unrelated to this catalog. Pending an ADR + removal decision — not yet acted on, flagged here so the table above isn't read as "all 12 do something."
 
 **Which tier holds which key is organization data**, not code — `role_tiers.capabilities` (jsonb),
 set by that organization's profile file and loaded by `pnpm seed:org`

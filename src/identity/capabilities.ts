@@ -37,7 +37,25 @@ export const CAPABILITY_KEYS = [
   /** Post to LinkedIn / X / Instagram. Irreversible and public — see
    * permissions-and-intents.md on why this stays the most tightly held key. */
   "publish_social",
-  /** Change event dates, cancel, override a proactive rule. */
+  /**
+   * Counts as "the organiser role" for memory and workspace visibility:
+   * unlocks every `"organisers"`-scope memory row org-wide (`scope/
+   * visible.ts`'s `case "organisers"`), not just the holder's own, and
+   * feeds the same `isOrganiser` flag into `canAccessWorkspace`.
+   *
+   * The name promises more than this — "change event dates, cancel,
+   * override a proactive rule" was this key's original description, but no
+   * such tool exists anywhere in this codebase (verified 2026-08-16: no
+   * `events` table, nothing in `tools/`/`agent/`/`scheduler/` that changes
+   * or cancels an event). That feature was designed once, never built, and
+   * the key's own description was never corrected to describe what it
+   * actually gates today. Does **not** grant any exception for reading a
+   * private DM through chat-history search — that bypass existed once and
+   * was deliberately removed 2026-08-12 ("the largest privacy surface in
+   * the system", `archive/repository.ts`'s own `ArchiveAsker` doc comment)
+   * — a claim that used to be documented here and in AGENTS.md, corrected
+   * the same day this note was added.
+   */
   "event_admin",
   /** Widen a memory's scope (e.g. private -> group). */
   "memory_promote",
@@ -67,12 +85,17 @@ export const CAPABILITY_KEYS = [
    */
   "manage_roles",
   /** Search the raw chat/attachment archive (`archive/repository.ts`) —
-   * gates whether the tool exists at all, universally granted by default.
-   * The real protection is inside the query itself, not this key: a group
-   * message is visible to any asker; a DM message is visible only to its
-   * own participant or an asker holding `event_admin` (the same "counts as
-   * organiser" rule memory.md's recall path uses) — enforced regardless of
-   * whether this capability is held. */
+   * gates whether the tool exists at all; every real seed profile so far
+   * happens to grant it to every tier, but that's a profile convention,
+   * not something this key's own mounting gate enforces. The real
+   * protection is inside the query itself, not this key: a group message
+   * is visible to any asker; a DM message is visible **only to its own
+   * participant, no exception** — `event_admin` does **not** widen this.
+   * A DM-visibility bypass for an organiser-like role existed once and was
+   * deliberately removed 2026-08-12 as "the largest privacy surface in the
+   * system" (`archive/repository.ts`'s own `ArchiveAsker` doc comment);
+   * this comment previously (wrongly) still described that removed
+   * behavior as current, corrected 2026-08-16. */
   "ask_chat_history",
   /**
    * Run a real shell command via Claude Code's own native `Bash` tool,

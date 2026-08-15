@@ -1,12 +1,15 @@
 /**
  * `searchArchive` — the one entry point the chat archive plan's Phase 2
- * calls for. Filtered by the ASKER's role, same non-negotiable memory.md's
- * recall path is built on: a group message is visible to anyone; a DM
- * message is visible only to its own participant or an asker who counts
- * as "the organiser role" — the exact same `event_admin`-based rule
- * `memory/repository.ts`'s `recallRelevantMemories` uses, reused rather
- * than reinvented, per the archive plan's own "reuses identity/access.ts's
- * resolved role, doesn't reinvent it."
+ * calls for. Filtered by the ASKER's role: a group message is visible to
+ * anyone; a DM message is visible **only to its own participant, no
+ * exception** — no organiser bypass, unlike `memory/repository.ts`'s
+ * `recallRelevantMemories` (which does have one, via `event_admin`, for
+ * `"organisers"`-scope *memories*, a different resource entirely). This
+ * file's own `ArchiveAsker` doc comment below has the full story: an
+ * organiser-role DM exception existed here once too, and was deliberately
+ * removed 2026-08-12 as the largest privacy surface in the system — this
+ * header previously (wrongly) still described that removed exception as
+ * current, corrected 2026-08-16 after the mismatch was found.
  *
  * A DM's `messages.chatId` IS the human participant's own JID — WhatsApp
  * has no separate "room" for a 1:1 chat, the chat id is the peer's jid in

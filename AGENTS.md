@@ -552,9 +552,13 @@ Application layout — **built** vs *planned*:
   "if a person cannot inspect their own record, the record should not exist").
 - **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
   `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
-  only to its own participant or an asker holding `event_admin`, enforced regardless of the
-  `ask_chat_history` capability (which gates whether the tool exists at all, universally granted by
-  default). `send_attachment` retrieves through `attachments/`'s `AttachmentStore` port and re-sends
+  **only to its own participant, no exception** (`event_admin` does not widen this — an organiser-role
+  DM bypass existed here once and was deliberately removed 2026-08-12 as "the largest privacy surface
+  in the system"; this line previously, wrongly, still described that removed bypass as current,
+  corrected 2026-08-16 after a capability audit caught the mismatch against `archive/repository.ts`'s
+  own code), enforced regardless of the `ask_chat_history` capability (which gates whether the tool
+  exists at all — every seed profile so far grants it to everyone, a profile convention, not a code
+  guarantee). `send_attachment` retrieves through `attachments/`'s `AttachmentStore` port and re-sends
   via the injected `whatsapp` transport.
 - **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
   `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all
