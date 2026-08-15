@@ -141,12 +141,34 @@ export async function loadPersona(
  * including what a future attempt at improving reliability further might try.
  *
  * persona.md's warning that long persona prompts erode instruction-
- * following is still true, which is why this is 8, not 12 — the four that
- * still don't ship (retro/telepathy joke, the poster nudge, the web3 lead
- * lookup, jargon confusion) remain genuinely more redundant with what
- * already ships than either of these two were.
+ * following is still true, which is why this was 8, not 12 — the four that
+ * still didn't ship (retro/telepathy joke, the poster nudge, the web3 lead
+ * lookup, jargon confusion) were judged genuinely more redundant with what
+ * already shipped than either of the two above.
+ *
+ * 9 (2026-08-15, later the same day — a correction to the judgment call
+ * directly above, made with real evidence instead of guessing): that
+ * "redundant" call about the retro/telepathy example was wrong specifically
+ * for "~nya". It's the *only* `messageExamples` entry anywhere in the whole
+ * character file that demonstrates the "~nya" flourish `style.chat` names
+ * ("An occasional 'heh' or a '~nya' flourish is fine"), and it was sitting
+ * one slot past the cutoff — meaning the model had never once seen a
+ * concrete rendering of it, only the bare prose rule. A live query against
+ * this chat's own real `messages` history found the result exactly that
+ * absence predicts: 37 of 263 of Anya's own sent messages contain a tilde,
+ * and a meaningful share of those are *malformed* — a bare trailing "~"
+ * with nothing after it ("...meetings after~"), or the two characters
+ * reversed ("nya~" instead of "~nya"). A trailing lone "~" reads to a human
+ * as a cut-off, unfinished message, which is exactly the live complaint
+ * that prompted this investigation. Same root cause `bubble-marker.ts`'s
+ * own documented lesson already names: an abstract style rule alone isn't
+ * reliably enough to steer correct reproduction of a specific token pattern
+ * — it needs at least one concrete example actually reaching the prompt.
+ * Shipping this one costs one more example on top of an already-justified
+ * 8, in exchange for the model finally having a real, correctly-formed
+ * "~nya" to imitate instead of guessing at what two prose words describe.
  */
-export const FEW_SHOT_COUNT = 8;
+export const FEW_SHOT_COUNT = 9;
 
 /**
  * Layer 1 (operational contract) + layer 2 (voice — bio, adjectives,
