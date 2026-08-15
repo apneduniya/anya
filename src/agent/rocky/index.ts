@@ -151,10 +151,22 @@ async function isClaudeCliUsable(
   const savedApiKey = process.env.ANTHROPIC_API_KEY;
   const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
   delete process.env.ANTHROPIC_API_KEY;
+  // Greptile P1, found on the previous PR: only ever SET an override here,
+  // never unset one. `claudeConfigDir` (ANYA_CLAUDE_CONFIG_DIR) null means
+  // "no override" — turn.ts's own sessionEnv expresses that identically, by
+  // simply omitting CLAUDE_CONFIG_DIR from the object it builds, which
+  // leaves whatever the launching process already has in `process.env`
+  // completely untouched. The removed `else { delete ... }` branch did not
+  // mean the same thing: it actively *stripped* an inherited ambient
+  // CLAUDE_CONFIG_DIR (e.g. a `claude-profiles`-style wrapper that exported
+  // one for this whole process) for the duration of the probe only, so the
+  // probe could check a different profile than every real turn actually
+  // uses — a machine relying on an inherited, explicitly-set ambient value
+  // (rather than the `withClaudeProfile` `.default`-file fallback this
+  // deployment happens to use) would have hit exactly the mismatch this
+  // function exists to close.
   if (claudeConfigDir) {
     process.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
-  } else {
-    delete process.env.CLAUDE_CONFIG_DIR;
   }
   let provider: ClaudeCliProvider;
   try {
