@@ -33,11 +33,31 @@ const profile: OrganizationProfile = {
     { slug: "pr", name: "PR", category: "non-tech" },
   ],
 
+  // Operator decision, 2026-08-16: every tier gets every capability in the
+  // catalog, flattened rather than differentiated by seniority — the
+  // authorization axis is "does the tool exist at all," and every real
+  // safety mechanism underneath it stays exactly as strict regardless of
+  // who holds the key: `use_shell` is still unconditionally confirmation-
+  // gated and sandboxed per call (agent/exec-sandbox.ts) whether it's held
+  // by top_lead or member; `publish_social` is still a real, tracked write;
+  // `manage_roles` is still bounded by `rank` below, never by the
+  // capability alone — holding the key only means the tool exists, `rank`
+  // decides what you may actually do with it. "Respecting the scope" is
+  // this second axis, not a reason to withhold the first.
+  //
+  // `rank` (added the same day, `organization-profile.ts`'s own doc comment
+  // has the full mechanism): every tier here defaulted to the DB schema's
+  // own `role_tiers.rank` default (100) before this existed, because
+  // nothing ever set it — which made `manage_roles` structurally inert
+  // regardless of who held it, since no tier ever ranked below another.
+  // Set explicit, distinct values now so it actually does something: lower
+  // = more senior, matching this array's own top-to-bottom order.
   roleTiers: [
     {
       // Org-wide (grants for this tier should be created with domainId: null).
       slug: "top_lead",
       name: "Top Lead",
+      rank: 10,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
@@ -48,7 +68,9 @@ const profile: OrganizationProfile = {
         event_admin: true,
         memory_promote: true,
         ask_rapport_memory: true,
+        manage_roles: true,
         ask_chat_history: true,
+        use_shell: true,
       },
     },
     {
@@ -57,27 +79,40 @@ const profile: OrganizationProfile = {
       // the cross-domain-helper case ADR 0008 was written for.
       slug: "domain_lead",
       name: "Domain Lead",
+      rank: 20,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
         ask_insight_summary: true,
         ask_insight_full: true,
         notion_write: true,
+        publish_social: true,
+        event_admin: true,
+        memory_promote: true,
         ask_rapport_memory: true,
+        manage_roles: true,
         ask_chat_history: true,
+        use_shell: true,
       },
     },
     {
       // Domain-scoped — the small working team within a domain.
       slug: "core",
       name: "Core Member",
+      rank: 30,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
         ask_insight_summary: true,
+        ask_insight_full: true,
         notion_write: true,
+        publish_social: true,
+        event_admin: true,
+        memory_promote: true,
         ask_rapport_memory: true,
+        manage_roles: true,
         ask_chat_history: true,
+        use_shell: true,
       },
     },
     {
@@ -85,14 +120,23 @@ const profile: OrganizationProfile = {
       // student population — no domain, no assumed role_grants row at all.
       slug: "member",
       name: "Member",
+      rank: 40,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
         ask_insight_summary: true,
+        ask_insight_full: true,
+        notion_write: true,
+        publish_social: true,
+        event_admin: true,
+        memory_promote: true,
+        ask_rapport_memory: true,
+        manage_roles: true,
         // Universal, same posture as ask_own_memory — the DM-privacy
         // protection is enforced inside the query itself
         // (archive/repository.ts), not by withholding this capability.
         ask_chat_history: true,
+        use_shell: true,
       },
     },
   ],

@@ -117,17 +117,27 @@ async function seedWithinTransaction(
   }
 
   for (const tier of profile.roleTiers) {
+    // `rank` is a plain overwritable field, unlike `capabilities` (which the
+    // header above documents as accumulate-only elsewhere in this file) —
+    // there's no "additive" reading of authority rank, so re-seeding with a
+    // changed rank must actually apply it, on both insert and conflict.
+    const values = {
+      organizationId: org.id,
+      slug: tier.slug,
+      name: tier.name,
+      capabilities: tier.capabilities,
+      ...(tier.rank !== undefined ? { rank: tier.rank } : {}),
+    };
     await tx
       .insert(roleTiers)
-      .values({
-        organizationId: org.id,
-        slug: tier.slug,
-        name: tier.name,
-        capabilities: tier.capabilities,
-      })
+      .values(values)
       .onConflictDoUpdate({
         target: [roleTiers.organizationId, roleTiers.slug],
-        set: { name: tier.name, capabilities: tier.capabilities },
+        set: {
+          name: tier.name,
+          capabilities: tier.capabilities,
+          ...(tier.rank !== undefined ? { rank: tier.rank } : {}),
+        },
       });
   }
 

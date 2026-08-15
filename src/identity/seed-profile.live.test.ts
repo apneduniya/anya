@@ -14,7 +14,12 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import { chapterGroups, domains, organizations } from "../db/schema.js";
+import {
+  chapterGroups,
+  domains,
+  organizations,
+  roleTiers,
+} from "../db/schema.js";
 import { getChapterGroups } from "./groups.js";
 import type { OrganizationProfile } from "./organization-profile.js";
 import { seedOrganizationProfile } from "./seed-profile.js";
@@ -332,5 +337,91 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
         .delete(organizations)
         .where(eq(organizations.slug, otherSlug));
     }
+  });
+});
+
+/**
+ * `RoleTierProfile.rank` (added 2026-08-16, same day as the `chapter.ts`
+ * operator decision to flatten capabilities across every tier) — a real
+ * gap it closed: nothing in this file's insert/update ever touched
+ * `role_tiers.rank` before, so every real profile got the schema's own
+ * default (100) regardless of tier, which makes `manage_roles` structurally
+ * inert (no tier ever ranks below another). Live rather than a mocked unit
+ * test for the same reason the rest of this file is — the actual DB
+ * default and an `onConflictDoUpdate` round trip are exactly what a mock of
+ * drizzle's query builder wouldn't exercise honestly.
+ */
+describe("seedOrganizationProfile rank (live)", () => {
+  const RANK_SLUG = "seed-profile-rank-live-test";
+
+  afterAll(async () => {
+    await handle.db
+      .delete(organizations)
+      .where(eq(organizations.slug, RANK_SLUG));
+  });
+
+  function rankProfile(rank?: number): OrganizationProfile {
+    return {
+      slug: RANK_SLUG,
+      name: "Seed Profile Rank Live Test",
+      timezone: "Asia/Kolkata",
+      domains: [],
+      roleTiers: [
+        {
+          slug: "top_lead",
+          name: "Top Lead",
+          capabilities: { ask_status: true },
+          ...(rank === undefined ? {} : { rank }),
+        },
+      ],
+    };
+  }
+
+  async function storedRank(organizationId: string): Promise<number> {
+    const row = await handle.db.query.roleTiers.findFirst({
+      where: and(
+        eq(roleTiers.organizationId, organizationId),
+        eq(roleTiers.slug, "top_lead"),
+      ),
+    });
+    if (!row) throw new Error('expected "top_lead" to be seeded');
+    return row.rank;
+  }
+
+  it("defaults to the schema's own rank (100) when a profile omits it", async () => {
+    await handle.db
+      .delete(organizations)
+      .where(eq(organizations.slug, RANK_SLUG));
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(undefined),
+    );
+    expect(await storedRank(organization.id)).toBe(100);
+  });
+
+  it("applies an explicit rank on first insert", async () => {
+    await handle.db
+      .delete(organizations)
+      .where(eq(organizations.slug, RANK_SLUG));
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(10),
+    );
+    expect(await storedRank(organization.id)).toBe(10);
+  });
+
+  it("updates rank on a re-seed, unlike capabilities' additive-only reasoning elsewhere in this file — rank is a plain overwritable field", async () => {
+    await handle.db
+      .delete(organizations)
+      .where(eq(organizations.slug, RANK_SLUG));
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(10),
+    );
+    await seedOrganizationProfile(handle.db, {
+      ...rankProfile(25),
+      slug: RANK_SLUG,
+    });
+    expect(await storedRank(organization.id)).toBe(25);
   });
 });

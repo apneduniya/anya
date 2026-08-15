@@ -22,11 +22,30 @@ export interface RoleTierProfile {
   readonly name: string;
   /**
    * Only the keys this tier is granted need appear; omitted keys are `false`.
-   * Deliberately no rank/inheritance between tiers (ADR 0008's rejected
-   * alternative) — list every key a tier needs explicitly, even ones that
-   * "obviously" a more senior tier would also want.
+   * Deliberately no *capability* rank/inheritance between tiers (ADR 0008's
+   * rejected alternative) — list every key a tier needs explicitly, even
+   * ones that "obviously" a more senior tier would also want. Not to be
+   * confused with `rank` below, a completely different mechanism this
+   * paragraph predates.
    */
   readonly capabilities: Partial<Record<CapabilityKey, boolean>>;
+  /**
+   * Numerically lower = more senior — `role-authority.ts`'s own authority
+   * bound for `manage_roles`: you may only assign a tier *strictly below*
+   * your own best rank, never equal or above (the Discord rule this
+   * codebase copies). Unrelated to the capability note above; a tier can
+   * hold every capability in the catalog and still have no authority to
+   * assign roles if every tier shares one rank.
+   *
+   * Optional, defaulting to the schema's own `role_tiers.rank` default
+   * (100) when omitted — which was, in practice, every tier in every real
+   * profile before this field existed, since nothing ever set it. That
+   * default makes `manage_roles` structurally inert regardless of who
+   * holds it: nothing ever ranks below anything else, so nobody can ever
+   * assign any tier at all. Set explicit, distinct values (lower for more
+   * senior tiers) if `manage_roles` is meant to actually do anything.
+   */
+  readonly rank?: number;
 }
 
 export interface GroupProfile {
