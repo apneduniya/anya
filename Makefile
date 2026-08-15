@@ -9,23 +9,32 @@
 # `make start` is the one command this whole file exists for: same on your
 # laptop and the VM, boots Anya, and tails logs so a QR code or pairing code
 # shows up the moment it's ready.
+#
+# Locally (not on a provisioned VM), pass MODE=host to run bare-metal instead
+# of Docker — e.g. `make start MODE=host`. Default is MODE=docker. Run
+# `make pros-cons` for an honest comparison of the two before choosing.
 
-.PHONY: start stop restart status logs build migrate seed health test typecheck lint check shell clean
+.PHONY: start stop restart status logs pros-cons build migrate seed health test typecheck lint check shell clean
 
-start: ## Start Anya (Docker locally, systemd on a provisioned VM) and tail logs.
-	@./scripts/start.sh start
+MODE ?= docker
 
-stop: ## Stop Anya.
-	@./scripts/start.sh stop
+start: ## Start Anya. MODE=docker (default) or MODE=host — see `make pros-cons`.
+	@ANYA_LOCAL_MODE=$(MODE) ./scripts/start.sh start
+
+stop: ## Stop Anya. MODE=host has no separate daemon to stop — Ctrl-C its terminal instead.
+	@ANYA_LOCAL_MODE=$(MODE) ./scripts/start.sh stop
 
 restart: ## Restart Anya (picks up an .env change — neither Docker nor systemd hot-reload it).
-	@./scripts/start.sh restart
+	@ANYA_LOCAL_MODE=$(MODE) ./scripts/start.sh restart
 
 status: ## Show whether Anya is currently running.
-	@./scripts/start.sh status
+	@ANYA_LOCAL_MODE=$(MODE) ./scripts/start.sh status
 
 logs: ## Tail Anya's logs without restarting anything.
-	@./scripts/start.sh logs
+	@ANYA_LOCAL_MODE=$(MODE) ./scripts/start.sh logs
+
+pros-cons: ## Docker vs bare-metal (MODE=host) locally — an honest comparison, not a default opinion.
+	@./scripts/start.sh pros-cons
 
 build: ## Build the local Docker image (docker-compose.yml / Dockerfile).
 	docker compose build

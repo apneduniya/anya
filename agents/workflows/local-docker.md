@@ -66,6 +66,30 @@ doesn't isolate here.
 The raw `docker compose` commands below still work exactly as documented — `make start` is a thin,
 tested wrapper around them, not a replacement mechanism.
 
+### `MODE=host` — running bare-metal instead of Docker, locally
+
+Locally (not on a provisioned VM — that always stays systemd, see below), `make start` also
+supports a genuine, fully-supported bare-metal alternative to Docker:
+
+```
+make start MODE=host   # pnpm install --frozen-lockfile && pnpm build, then node --env-file=.env dist/index.js
+make status MODE=host  # pgrep-based check — no daemon to ask otherwise
+make pros-cons          # a real comparison table, not a default opinion baked in silently
+```
+
+`MODE=host` is not a fallback or a lesser-supported path — see `make pros-cons`'s own output for
+the actual trade-offs. The short version: bare-metal needs no separate `claude-cli` login (it
+reuses whatever session your shell already has) and has no image-build step, so it's genuinely
+lower-friction right now. Docker's one concrete advantage is containing Anya's own `Bash` tool to
+the bind-mounted paths *if* `use_shell` is ever granted to a role tier — nobody has it today, so
+this is future-proofing, not a live difference. Neither mode gives Anya any way to see your screen
+or use a camera/microphone — this codebase has no such tool at all, in either mode; `MODE=host`
+does not "expose your screen" any more than Docker does.
+
+`stop`/`logs`/`restart` under `MODE=host` print an honest note rather than faking behaviour that
+doesn't apply: bare-metal is a plain foreground process attached to whatever terminal started it
+(Ctrl-C stops it), not a managed daemon the way Docker/systemd are.
+
 ## Real QR-code rendering (added 2026-08-15)
 
 `WHATSAPP_AUTH_METHOD=qr` now actually prints a scannable QR to the terminal/log output —
