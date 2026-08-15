@@ -1,21 +1,30 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "../config/index.js";
+import type { Db } from "../db/index.js";
 import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
-import type { InboundMessage } from "../transport/types.js";
+import type { InboundMessage, RepliedToMessage } from "../transport/types.js";
 import {
   buildGroupTriggerSetup,
   createNameKeywordRule,
   createRelevanceClassifierRule,
+  createReplyToAnyaRule,
+  createSameSenderContinuationRule,
   evaluateTriggers,
   mentionOrCommandRule,
   type TriggerRule,
 } from "./triggers.js";
 import { createChatCooldown } from "./cooldown.js";
 import { createRelevanceGate } from "./relevance.js";
+import { createReplyDirectednessGate } from "./reply-directedness.js";
 
 const log = createLogger({ level: "silent", pretty: false });
 const clock = () => new Date(0);
+/** Never actually invoked in these tests — every rule that needs `db` is
+ * given an injectable seam (`checkContinuation`) instead, same reasoning as
+ * `relevance.ts`'s `classify` override. Only stands in for the parameter's
+ * type. */
+const FAKE_DB = {} as unknown as Db;
 
 function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
   return {
@@ -31,6 +40,8 @@ function message(overrides: Partial<InboundMessage> = {}): InboundMessage {
     attachment: null,
     isMentioned: false,
     isCommand: false,
+    mentionedJids: [],
+    repliedTo: null,
     sentAt: new Date(),
     raw: {},
     ...overrides,
@@ -43,6 +54,7 @@ describe("evaluateTriggers", () => {
     const result = await evaluateTriggers(rules, {
       message: message(),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(result).toEqual({ triggered: false, rule: "none" });
   });
@@ -59,6 +71,7 @@ describe("evaluateTriggers", () => {
     const result = await evaluateTriggers(rules, {
       message: message(),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(result.rule).toBe("first");
     expect(secondRuleCalled).toBe(false);
@@ -70,6 +83,7 @@ describe("mentionOrCommandRule", () => {
     const verdict = await mentionOrCommandRule({
       message: message({ isMentioned: true }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toEqual({ triggered: true, rule: "mention_or_command" });
   });
@@ -78,6 +92,7 @@ describe("mentionOrCommandRule", () => {
     const verdict = await mentionOrCommandRule({
       message: message({ isCommand: true }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict?.triggered).toBe(true);
   });
@@ -86,6 +101,7 @@ describe("mentionOrCommandRule", () => {
     const verdict = await mentionOrCommandRule({
       message: message(),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toBeNull();
   });
@@ -99,6 +115,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: "does ANYA know the venue" }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toEqual({ triggered: true, rule: "name_keyword" });
   });
@@ -107,6 +124,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: "the ananya design is done" }), // "ananya", not "anya"
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toBeNull();
   });
@@ -115,6 +133,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: null }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toBeNull();
   });
@@ -123,6 +142,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: "thanks anya." }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toEqual({ triggered: true, rule: "name_keyword" });
   });
@@ -137,6 +157,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toBeNull();
   });
@@ -147,6 +168,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule("アーニャ")({
       message: message({ text: "アーニャ、会場どこ" }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toEqual({ triggered: true, rule: "name_keyword" });
   });
@@ -156,6 +178,7 @@ describe("createNameKeywordRule", () => {
     const ctx = {
       message: message({ text: "anya what's the status" }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     };
 
     expect(await rule(ctx)).toEqual({ triggered: true, rule: "name_keyword" });
@@ -173,14 +196,301 @@ describe("createNameKeywordRule", () => {
     const inChatA = {
       message: message({ text: "anya?", chatId: toJid("111@g.us") }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     };
     const inChatB = {
       message: message({ text: "anya?", chatId: toJid("222@g.us") }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     };
 
     expect((await rule(inChatA))?.triggered).toBe(true);
     expect((await rule(inChatB))?.triggered).toBe(true);
+  });
+});
+
+describe("createSameSenderContinuationRule", () => {
+  const freshRule = (
+    overrides: {
+      windowMinutes?: number;
+      volumeThreshold?: number;
+      checkContinuation?: (
+        ...args: Parameters<
+          NonNullable<
+            Parameters<typeof createSameSenderContinuationRule>[0]["checkContinuation"]
+          >
+        >
+      ) => Promise<boolean>;
+    } = {},
+  ) =>
+    createSameSenderContinuationRule({
+      db: FAKE_DB,
+      windowMinutes: overrides.windowMinutes ?? 5,
+      volumeThreshold: overrides.volumeThreshold ?? 30,
+      clock,
+      log,
+      checkContinuation: overrides.checkContinuation ?? (async () => true),
+    });
+
+  it("triggers when the DB says this is a continuation", async () => {
+    const verdict = await freshRule()({
+      message: message(),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toEqual({
+      triggered: true,
+      rule: "same_sender_continuation",
+    });
+  });
+
+  it("returns null (not a definitive decline) when the DB says this isn't a continuation", async () => {
+    const rule = freshRule({ checkContinuation: async () => false });
+    const verdict = await rule({
+      message: message(),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+  });
+
+  /**
+   * The direct regression test for the reported bug: someone says "anya"
+   * once (opening the shared cooldown), then continues without repeating her
+   * name. The old design blocked every such follow-up for
+   * `ANYA_RELEVANCE_COOLDOWN_MINUTES`, making natural conversation
+   * impossible. This rule must fire regardless, because it never consults
+   * the shared cooldown at all — it's a different anti-spam mechanism
+   * entirely (self-limiting by construction, per its own doc comment).
+   */
+  it("fires even while the shared ChatCooldown is already active from an earlier trigger", async () => {
+    const cooldown = createChatCooldown(5 * 60_000);
+    cooldown.start(clock, "999@g.us");
+    expect(cooldown.isBlocked(clock, "999@g.us")).toBe(true);
+
+    const verdict = await freshRule()({
+      message: message({ chatId: toJid("999@g.us") }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-2",
+    });
+    expect(verdict?.triggered).toBe(true);
+  });
+
+  it("skips the DB check entirely (returns null) when over the volume threshold", async () => {
+    let checkCalled = false;
+    const rule = freshRule({
+      volumeThreshold: 30,
+      checkContinuation: async () => {
+        checkCalled = true;
+        return true;
+      },
+    });
+
+    const verdict = await rule({
+      message: message(),
+      recentMessageCount: 31,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+    expect(checkCalled).toBe(false);
+  });
+
+  it("passes a since-window computed from windowMinutes and the current clock", async () => {
+    let sinceSeen: Date | null = null;
+    const rule = createSameSenderContinuationRule({
+      db: FAKE_DB,
+      windowMinutes: 5,
+      volumeThreshold: 30,
+      clock: () => new Date(600_000),
+      log,
+      checkContinuation: async (_db, _chatId, _senderJid, since) => {
+        sinceSeen = since;
+        return true;
+      },
+    });
+
+    await rule({
+      message: message(),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(sinceSeen).toEqual(new Date(600_000 - 5 * 60_000));
+  });
+
+  it("passes the recordedMessageId through as excludeMessageId, including null", async () => {
+    let excludeSeen: string | null | undefined;
+    const rule = freshRule({
+      checkContinuation: async (
+        _db,
+        _chatId,
+        _senderJid,
+        _since,
+        excludeMessageId,
+      ) => {
+        excludeSeen = excludeMessageId;
+        return true;
+      },
+    });
+
+    await rule({
+      message: message(),
+      recentMessageCount: 1,
+      recordedMessageId: null,
+    });
+    expect(excludeSeen).toBeNull();
+  });
+});
+
+describe("createReplyToAnyaRule", () => {
+  function repliedTo(value: RepliedToMessage | null) {
+    return async () => value;
+  }
+
+  const freshRule = (
+    classify?: () => Promise<{ score: number; reason: string }>,
+  ) =>
+    createReplyToAnyaRule({
+      gate: createReplyDirectednessGate({
+        apiKey: "unused",
+        model: "unused",
+        thresholdScore: 65,
+        cooldown: createChatCooldown(60_000),
+        classify: classify ?? (async () => ({ score: 90, reason: "continuation" })),
+      }),
+      clock,
+      log,
+    });
+
+  it("triggers when the gate says triggered", async () => {
+    const verdict = await freshRule()({
+      message: message({
+        text: "which one is closest to done?",
+        repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
+      }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toEqual({
+      triggered: true,
+      rule: "reply_to_anya",
+      detail: "continuation",
+    });
+  });
+
+  it("has no opinion when the message has no repliedTo capability at all", async () => {
+    const verdict = await freshRule()({
+      message: message({ repliedTo: null }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+  });
+
+  it("has no opinion when repliedTo() resolves null — not actually a reply", async () => {
+    const verdict = await freshRule()({
+      message: message({ repliedTo: repliedTo(null) }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+  });
+
+  it("has no opinion when the reply quotes a human, not Anya", async () => {
+    const verdict = await freshRule()({
+      message: message({
+        repliedTo: repliedTo({ isFromMe: false, text: "someone else's message" }),
+      }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+  });
+
+  it("has no opinion when the quoted Anya message had no text (e.g. a sticker)", async () => {
+    const verdict = await freshRule()({
+      message: message({
+        repliedTo: repliedTo({ isFromMe: true, text: null }),
+      }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+  });
+
+  it("has no opinion on a null-text message", async () => {
+    const verdict = await freshRule()({
+      message: message({
+        text: null,
+        repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
+      }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+  });
+
+  /**
+   * The free pre-filter: an explicit @-mention of someone else is a stronger,
+   * already-computed signal of the real addressee than the reply-quote is of
+   * Anya — this must skip the classifier call outright, never merely score
+   * it low, since the whole point is to spend zero cost on the "Rahul,
+   * that's still wrong" case.
+   */
+  it("skips the classifier entirely when another JID is explicitly @-mentioned", async () => {
+    let classifyCalled = false;
+    const rule = createReplyToAnyaRule({
+      gate: createReplyDirectednessGate({
+        apiKey: "unused",
+        model: "unused",
+        thresholdScore: 65,
+        cooldown: createChatCooldown(60_000),
+        classify: async () => {
+          classifyCalled = true;
+          return { score: 90, reason: "n/a" };
+        },
+      }),
+      clock,
+      log,
+    });
+
+    const verdict = await rule({
+      message: message({
+        text: "Rahul, that's still wrong",
+        mentionedJids: [toJid("919888888888@s.whatsapp.net")],
+        repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
+      }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
+    expect(classifyCalled).toBe(false);
+  });
+
+  it("does not skip when Anya herself is the only mentioned JID", async () => {
+    const verdict = await freshRule()({
+      message: message({
+        text: "@anya thanks, got it",
+        mentionedJids: [toJid("anya@s.whatsapp.net")],
+        repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
+      }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict?.triggered).toBe(true);
+  });
+
+  it("returns null when the gate declines (below threshold or on cooldown)", async () => {
+    const verdict = await freshRule(async () => ({
+      score: 10,
+      reason: "addressed to someone else",
+    }))({
+      message: message({
+        repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
+      }),
+      recentMessageCount: 1,
+      recordedMessageId: "msg-1",
+    });
+    expect(verdict).toBeNull();
   });
 });
 
@@ -203,6 +513,7 @@ describe("createRelevanceClassifierRule", () => {
     const verdict = await rule({
       message: message(),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toEqual({
       triggered: true,
@@ -233,6 +544,7 @@ describe("createRelevanceClassifierRule", () => {
     const verdict = await rule({
       message: message(),
       recentMessageCount: 31,
+      recordedMessageId: null,
     });
     expect(verdict).toBeNull();
     expect(classifyCalled).toBe(false);
@@ -256,6 +568,7 @@ describe("createRelevanceClassifierRule", () => {
     const verdict = await rule({
       message: message({ text: null }),
       recentMessageCount: 1,
+      recordedMessageId: null,
     });
     expect(verdict).toBeNull();
   });
@@ -265,6 +578,9 @@ function fakeConfig(overrides: {
   relevanceEnabled?: boolean;
   nameKeywordEnabled?: boolean;
   openaiApiKey?: string;
+  continuationEnabled?: boolean;
+  sameSenderEnabled?: boolean;
+  replyToAnyaEnabled?: boolean;
 }): Config {
   return {
     relevance: {
@@ -274,6 +590,13 @@ function fakeConfig(overrides: {
       volumeThreshold: 30,
       volumeWindowMinutes: 60,
       nameKeywordEnabled: overrides.nameKeywordEnabled ?? true,
+    },
+    continuation: {
+      enabled: overrides.continuationEnabled ?? false,
+      sameSenderEnabled: overrides.sameSenderEnabled ?? true,
+      sameSenderWindowMinutes: 5,
+      replyToAnyaEnabled: overrides.replyToAnyaEnabled ?? true,
+      replyToAnyaThreshold: 65,
     },
     model: {
       openaiApiKey: overrides.openaiApiKey ?? "",
@@ -287,7 +610,7 @@ describe("buildGroupTriggerSetup", () => {
   it("always includes mentionOrCommandRule first", async () => {
     const { rules } = await buildGroupTriggerSetup(
       fakeConfig({ nameKeywordEnabled: false }),
-      { clock, log },
+      { clock, log, db: FAKE_DB },
     );
     expect(rules).toHaveLength(1);
     expect(rules[0]).toBe(mentionOrCommandRule);
@@ -296,7 +619,7 @@ describe("buildGroupTriggerSetup", () => {
   it("adds the name-keyword rule when enabled", async () => {
     const { rules } = await buildGroupTriggerSetup(
       fakeConfig({ nameKeywordEnabled: true }),
-      { clock, log },
+      { clock, log, db: FAKE_DB },
     );
     expect(rules).toHaveLength(2);
   });
@@ -308,7 +631,7 @@ describe("buildGroupTriggerSetup", () => {
         relevanceEnabled: true,
         openaiApiKey: "",
       }),
-      { clock, log },
+      { clock, log, db: FAKE_DB },
     );
     expect(withoutKey.rules).toHaveLength(1); // classifier rule skipped, key missing
 
@@ -318,7 +641,7 @@ describe("buildGroupTriggerSetup", () => {
         relevanceEnabled: true,
         openaiApiKey: "sk-real-key",
       }),
-      { clock, log },
+      { clock, log, db: FAKE_DB },
     );
     expect(withKey.rules).toHaveLength(2);
   });
@@ -327,7 +650,63 @@ describe("buildGroupTriggerSetup", () => {
     const { volumeTracker } = await buildGroupTriggerSetup(fakeConfig({}), {
       clock,
       log,
+      db: FAKE_DB,
     });
     expect(volumeTracker.recordAndCount(clock, "chat-1")).toBe(1);
+  });
+
+  it("adds neither continuation rule when the master switch is off, even with both sub-rules enabled", async () => {
+    const { rules } = await buildGroupTriggerSetup(
+      fakeConfig({
+        nameKeywordEnabled: false,
+        continuationEnabled: false,
+        sameSenderEnabled: true,
+        replyToAnyaEnabled: true,
+        openaiApiKey: "sk-real-key",
+      }),
+      { clock, log, db: FAKE_DB },
+    );
+    expect(rules).toHaveLength(1); // mentionOrCommandRule only
+  });
+
+  it("adds the same-sender continuation rule right after mentionOrCommandRule, before name-keyword", async () => {
+    const { rules } = await buildGroupTriggerSetup(
+      fakeConfig({
+        nameKeywordEnabled: true,
+        continuationEnabled: true,
+        sameSenderEnabled: true,
+        replyToAnyaEnabled: false,
+      }),
+      { clock, log, db: FAKE_DB },
+    );
+    // mentionOrCommandRule, same-sender continuation, name-keyword.
+    expect(rules).toHaveLength(3);
+    expect(rules[0]).toBe(mentionOrCommandRule);
+  });
+
+  it("adds the reply-to-Anya rule only when enabled AND a real API key is configured", async () => {
+    const withoutKey = await buildGroupTriggerSetup(
+      fakeConfig({
+        nameKeywordEnabled: false,
+        continuationEnabled: true,
+        sameSenderEnabled: false,
+        replyToAnyaEnabled: true,
+        openaiApiKey: "",
+      }),
+      { clock, log, db: FAKE_DB },
+    );
+    expect(withoutKey.rules).toHaveLength(1); // rule skipped, key missing
+
+    const withKey = await buildGroupTriggerSetup(
+      fakeConfig({
+        nameKeywordEnabled: false,
+        continuationEnabled: true,
+        sameSenderEnabled: false,
+        replyToAnyaEnabled: true,
+        openaiApiKey: "sk-real-key",
+      }),
+      { clock, log, db: FAKE_DB },
+    );
+    expect(withKey.rules).toHaveLength(2);
   });
 });

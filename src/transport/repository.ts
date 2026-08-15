@@ -9,7 +9,7 @@
  * with a fixed clock and a disposable test database, no vendor and no live
  * process involved.
  */
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
@@ -386,4 +386,53 @@ export async function countMessagesSince(
       ),
     );
   return row?.count ?? 0;
+}
+
+/**
+ * Whether this chat's most recent message (other than the one just recorded)
+ * was Anya replying to `senderJid`, within `since`, with nobody else having
+ * spoken since — the free, DB-backed signal behind
+ * `agent/triggers.ts`'s `createSameSenderContinuationRule`: "Anya's last
+ * action in this chat was replying to this exact person, and this is them
+ * continuing that exchange," as opposed to a fresh, unprompted interjection.
+ *
+ * Ordered by `createdAt` (this process's own insertion order), **not**
+ * `sentAt` — same reasoning as `loadLastOutboundRun`'s own header comment
+ * just above: `sentAt` is WhatsApp's vendor timestamp for an inbound row but
+ * this process's own clock for an outbound one, so the two aren't
+ * comparable, and a delayed delivery or skewed device clock can reorder
+ * them. Insertion order can't drift that way — it's the order this process
+ * actually observed the conversation in, which is exactly the order "did
+ * Anya just reply to this person" needs.
+ *
+ * `excludeMessageId` must be the id `recordInboundMessage` returned for
+ * *this* message. By the time trigger evaluation runs, the current message
+ * is already the most recent row in `messages` for this chat — a query for
+ * "the last message here" without excluding it would always see the current
+ * message itself (never Anya) as most recent, and this would silently never
+ * fire. A `null` (a deduplicated redelivery, `recordInboundMessage` finding
+ * no fresh row to return an id for) has nothing to exclude, so this declines
+ * outright rather than risk exactly that silent-never-fire failure mode.
+ */
+export async function isContinuationOfAnyaReply(
+  db: Db,
+  chatId: Jid,
+  senderJid: Jid,
+  since: Date,
+  excludeMessageId: string | null,
+): Promise<boolean> {
+  if (excludeMessageId === null) return false;
+
+  const recent = await db
+    .select({ senderJid: messages.senderJid, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), ne(messages.id, excludeMessageId)))
+    .orderBy(desc(messages.createdAt))
+    .limit(2);
+
+  const [last, secondLast] = recent;
+  if (last === undefined || secondLast === undefined) return false;
+  if (last.senderJid !== ANYA_CONTACT_JID) return false;
+  if (last.createdAt.getTime() < since.getTime()) return false;
+  return secondLast.senderJid === senderJid;
 }

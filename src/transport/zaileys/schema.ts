@@ -60,9 +60,33 @@ export const messageContextSchema = z.object({
   /** Computed by zaileys from `ClientOptions.commandPrefix` (`client.ts`). */
   isPrefix: z.boolean(),
   timestamp: z.number().int().positive(),
+  /** Every @-tagged JID as a raw string (verified against `MessageContext
+   * .mentions: string[]` in `dist/events/context.d.ts`) — `normalise.ts`'s
+   * `toMentionedJids` maps each through `toJid`, dropping anything that
+   * doesn't parse rather than throwing. */
+  mentions: z.array(z.string()).default([]),
 });
 
 export type ParsedMessageContext = z.infer<typeof messageContextSchema>;
+
+/**
+ * What `MessageContext.replied()` resolves to, once actually called — parsed
+ * lazily at call time by `normalise.ts`'s `extractRepliedToAccessor`, never at
+ * message-arrival time (this codebase's own rule that an adapter validates
+ * only what it reads, and `replied()` is read only by the one new trigger
+ * rule that needs it). `text` mirrors `messageContextSchema`'s own field —
+ * always a string on the wire, `""` for a non-text quoted message, normalised
+ * to `null` the same way `toInboundMessage` already does for the outer
+ * message's own `text`.
+ */
+export const repliedMessageContextSchema = z.object({
+  isFromMe: z.boolean(),
+  text: z.string(),
+});
+
+export type ParsedRepliedMessageContext = z.infer<
+  typeof repliedMessageContextSchema
+>;
 
 /** Mirrors `ConnectionEventMap["disconnect"]` (`client/types.ts`). */
 export const disconnectPayloadSchema = z.object({

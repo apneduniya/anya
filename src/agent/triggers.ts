@@ -14,7 +14,9 @@
  */
 import type { Config } from "../config/index.js";
 import { isTriggered } from "../identity/trigger.js";
-import type { InboundMessage } from "../transport/types.js";
+import type { Db } from "../db/index.js";
+import { ANYA_CONTACT_JID, isContinuationOfAnyaReply } from "../transport/repository.js";
+import type { InboundMessage, Jid } from "../transport/types.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import { createChatCooldown, type ChatCooldown } from "./cooldown.js";
@@ -24,6 +26,10 @@ import {
 } from "./message-volume.js";
 import { loadPersona } from "./persona/index.js";
 import { createRelevanceGate, type RelevanceGate } from "./relevance.js";
+import {
+  createReplyDirectednessGate,
+  type ReplyDirectednessGate,
+} from "./reply-directedness.js";
 
 export interface TriggerEvalContext {
   readonly message: InboundMessage;
@@ -32,6 +38,16 @@ export interface TriggerEvalContext {
    * wants to reason about how busy the conversation currently is, not just
    * the relevance-classifier rule. */
   readonly recentMessageCount: number;
+  /**
+   * The id `recordInboundMessage` returned for *this* message — `null` on a
+   * deduplicated redelivery. `createSameSenderContinuationRule` needs this to
+   * exclude the current message from its own "what was the last message in
+   * this chat" query: by the time trigger evaluation runs, this message is
+   * already the most recent row in `messages`, so without excluding it, that
+   * query would always see the current message itself (never Anya) as most
+   * recent, and the rule would silently never fire.
+   */
+  readonly recordedMessageId: string | null;
 }
 
 export interface TriggerVerdict {
@@ -125,6 +141,158 @@ export function createNameKeywordRule(
 }
 
 /**
+ * The free, DB-backed continuation rule: if the last message in this chat
+ * was Anya replying to *this exact sender*, and nobody else has spoken
+ * since, their next message counts as continuing that exchange — ordinary
+ * back-and-forth, not a fresh, unprompted interjection.
+ *
+ * Deliberately **bypasses the shared `ChatCooldown` entirely**, unlike every
+ * other soft rule in this pipeline. The cooldown's purpose is rate-limiting
+ * *unprompted* interjections into a conversation nobody invited Anya into;
+ * this rule only ever fires for the one sender she just replied to,
+ * continuing a conversation she's already in. It's self-limiting by
+ * construction: it can only keep firing across an unbroken chain of (Anya
+ * reply → that sender's next message) pairs, only within `windowMinutes` of
+ * her last reply, and only while chat volume stays under the same volume
+ * cap the relevance rule already uses — reused, not duplicated.
+ *
+ * Must run **before** `createNameKeywordRule` in the composed pipeline
+ * (`buildGroupTriggerSetup`) — that rule returns a *definitive*
+ * `{triggered: false, detail: "on cooldown"}` when the text says her name
+ * but the shared cooldown is open, and `evaluateTriggers` stops at the first
+ * non-null verdict. Running this rule first sidesteps that entirely, since
+ * it never consults the shared cooldown at all.
+ *
+ * Returns `null` (not a definitive decline) whenever it doesn't apply — over
+ * the volume cap, no recorded message id to exclude, or the DB says this
+ * isn't actually a continuation — so a rule appended after this one still
+ * gets a chance, same "doesn't apply" convention `createRelevanceClassifierRule`
+ * already follows for its own volume cap.
+ */
+export function createSameSenderContinuationRule(deps: {
+  db: Db;
+  windowMinutes: number;
+  volumeThreshold: number;
+  clock: Clock;
+  log: Logger;
+  /** Overridable for tests only — defaults to the real, Postgres-backed
+   * `isContinuationOfAnyaReply`. Same reasoning `relevance.ts`'s own
+   * `classify` seam exists: the volume-cap/window logic here is pure and
+   * worth testing without a live database (this repo's own convention —
+   * `repository.live.test.ts`'s header notes there is no DB-mocking
+   * convention to fall back on instead). */
+  checkContinuation?: (
+    db: Db,
+    chatId: Jid,
+    senderJid: Jid,
+    since: Date,
+    excludeMessageId: string | null,
+  ) => Promise<boolean>;
+}): TriggerRule {
+  const checkContinuation = deps.checkContinuation ?? isContinuationOfAnyaReply;
+
+  return async (ctx) => {
+    if (ctx.recentMessageCount > deps.volumeThreshold) {
+      deps.log.debug(
+        {
+          chatId: ctx.message.chatId,
+          recentMessageCount: ctx.recentMessageCount,
+          volumeThreshold: deps.volumeThreshold,
+        },
+        "agent: same-sender continuation rule skipped — chat volume over threshold",
+      );
+      return null;
+    }
+
+    const since = new Date(
+      deps.clock().getTime() - deps.windowMinutes * 60_000,
+    );
+    const isContinuation = await checkContinuation(
+      deps.db,
+      ctx.message.chatId,
+      ctx.message.senderJid,
+      since,
+      ctx.recordedMessageId,
+    );
+    if (!isContinuation) return null;
+
+    return { triggered: true, rule: "same_sender_continuation" };
+  };
+}
+
+/**
+ * The classifier-judged rule for a WhatsApp reply-quote to one of Anya's own
+ * messages — a strong signal, not proof (`reply-directedness.ts`'s own
+ * header comment has the full "Rahul, that's still wrong" reasoning).
+ *
+ * **This rule does consult and hold the shared `ChatCooldown`** — unlike
+ * `createSameSenderContinuationRule` above, a reply-quote isn't necessarily
+ * part of an already-active exchange (someone could reply-quote a
+ * months-old message out of the blue), so it needs the same anti-spam
+ * backstop name-keyword and relevance already share.
+ *
+ * Free pre-filter, no classifier call spent: if the message @-mentions any
+ * JID other than Anya's own, someone was explicitly tagged, which is a
+ * stronger and already-computed signal of the real addressee than the
+ * reply-quote is of Anya — skip outright.
+ *
+ * Returns `null` whenever it doesn't apply at all (no `repliedTo` capability,
+ * not actually a reply, replies to a human rather than Anya, an explicit
+ * other mention, or the quoted message had no text to judge directedness
+ * against) or when the classifier itself doesn't trigger (whether from
+ * cooldown or a low score) — same "doesn't apply, let the next rule try"
+ * convention every other soft rule in this file follows.
+ */
+export function createReplyToAnyaRule(deps: {
+  gate: ReplyDirectednessGate;
+  clock: Clock;
+  log: Logger;
+}): TriggerRule {
+  return async (ctx) => {
+    const { message } = ctx;
+    if (message.repliedTo === null || message.text === null) return null;
+
+    if (
+      message.mentionedJids.some((jid) => jid !== ANYA_CONTACT_JID)
+    ) {
+      deps.log.debug(
+        { chatId: message.chatId },
+        "agent: reply-to-Anya rule skipped — another person was explicitly @-mentioned",
+      );
+      return null;
+    }
+
+    const replied = await message.repliedTo();
+    if (replied === null || !replied.isFromMe) return null;
+    if (replied.text === null) return null;
+
+    const evaluation = await deps.gate.evaluate(
+      deps.clock,
+      deps.log,
+      message.chatId,
+      { replyText: message.text, anyaMessageText: replied.text },
+    );
+    deps.log.debug(
+      {
+        chatId: message.chatId,
+        score: evaluation.score,
+        reason: evaluation.reason,
+        triggered: evaluation.triggered,
+      },
+      "agent: reply-to-Anya rule evaluated",
+    );
+    if (evaluation.triggered) {
+      return {
+        triggered: true,
+        rule: "reply_to_anya",
+        detail: evaluation.reason,
+      };
+    }
+    return null;
+  };
+}
+
+/**
  * The paid rule: `relevance.ts`'s classifier, gated by a message-volume cap
  * on top of its own per-chat cooldown — the cost control asked for
  * directly: an intensely busy chat skips the classifier call entirely
@@ -197,14 +365,30 @@ export interface GroupTriggerSetup {
  */
 export async function buildGroupTriggerSetup(
   config: Config,
-  deps: { clock: Clock; log: Logger },
+  deps: { clock: Clock; log: Logger; db: Db },
 ): Promise<GroupTriggerSetup> {
   const rules: TriggerRule[] = [mentionOrCommandRule];
 
-  // One cooldown, shared by every soft rule below — see `cooldown.ts`.
+  // One cooldown, shared by every soft rule below except the same-sender
+  // continuation rule (deliberately — see that rule's own doc comment).
   const cooldown = createChatCooldown(
     config.relevance.cooldownMinutes * 60_000,
   );
+
+  // Must precede `createNameKeywordRule` below — see
+  // `createSameSenderContinuationRule`'s own doc comment for why the
+  // ordering is load-bearing, not arbitrary.
+  if (config.continuation.enabled && config.continuation.sameSenderEnabled) {
+    rules.push(
+      createSameSenderContinuationRule({
+        db: deps.db,
+        windowMinutes: config.continuation.sameSenderWindowMinutes,
+        volumeThreshold: config.relevance.volumeThreshold,
+        clock: deps.clock,
+        log: deps.log,
+      }),
+    );
+  }
 
   if (config.relevance.nameKeywordEnabled) {
     // Her name comes from the character file that owns her identity, not a
@@ -212,6 +396,26 @@ export async function buildGroupTriggerSetup(
     // still watched for "anya" would fail silently.
     const persona = await loadPersona();
     rules.push(createNameKeywordRule(persona.name, cooldown, deps.clock));
+  }
+
+  if (config.continuation.enabled && config.continuation.replyToAnyaEnabled) {
+    if (!config.model.openaiApiKey) {
+      deps.log.warn(
+        {},
+        "agent: ANYA_CONTINUATION_REPLY_TO_ANYA_ENABLED is true but OPENAI_API_KEY " +
+          "is not set — the classifier rule calls OpenAI directly — skipping this rule",
+      );
+    } else {
+      const gate = createReplyDirectednessGate({
+        apiKey: config.model.openaiApiKey,
+        model: config.model.cheap,
+        thresholdScore: config.continuation.replyToAnyaThreshold,
+        cooldown,
+      });
+      rules.push(
+        createReplyToAnyaRule({ gate, clock: deps.clock, log: deps.log }),
+      );
+    }
   }
 
   if (config.relevance.enabled) {

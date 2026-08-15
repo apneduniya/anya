@@ -89,4 +89,196 @@ describe("createMockTransport (mock-specific driver surface)", () => {
 
     expect(received).toEqual([{ isMentioned: false, isCommand: false }]);
   });
+
+  it("defaults mentionedJids to an empty array and repliedTo to a callable accessor", async () => {
+    const transport = createMockTransport(testSeed());
+    const received: Array<{
+      mentionedJids: readonly string[];
+      repliedTo: unknown;
+    }> = [];
+    transport.onMessage((m) =>
+      received.push({ mentionedJids: m.mentionedJids, repliedTo: m.repliedTo }),
+    );
+
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "plain text",
+    });
+
+    expect(received[0]?.mentionedJids).toEqual([]);
+    expect(typeof received[0]?.repliedTo).toBe("function");
+  });
+
+  it("carries mentionedJids through when given", async () => {
+    const transport = createMockTransport(testSeed());
+    const received: (readonly string[])[] = [];
+    transport.onMessage((m) => received.push(m.mentionedJids));
+
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "@anya thanks",
+      mentionedJids: [toJid("anya@s.whatsapp.net")],
+    });
+
+    expect(received).toEqual([["anya@s.whatsapp.net"]]);
+  });
+
+  it("logs every send() in replyableMessages as isFromMe: true", async () => {
+    const transport = createMockTransport(testSeed());
+    await transport.start();
+    await transport.send(groupJid, "3 tasks are open");
+
+    expect(transport.replyableMessages).toEqual([
+      {
+        id: expect.any(String),
+        chatId: groupJid,
+        isFromMe: true,
+        text: "3 tasks are open",
+      },
+    ]);
+  });
+
+  it("logs every receiveMessage() in replyableMessages as isFromMe: false", async () => {
+    const transport = createMockTransport(testSeed());
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "hello",
+    });
+
+    expect(transport.replyableMessages).toEqual([
+      { id: expect.any(String), chatId: groupJid, isFromMe: false, text: "hello" },
+    ]);
+  });
+
+  it("resolves repliedTo to Anya's own prior message via replyTo: { kind: 'anya', index }", async () => {
+    const transport = createMockTransport(testSeed());
+    await transport.start();
+    await transport.send(groupJid, "3 tasks are open: venue, speakers, swag.");
+
+    const received: Array<{
+      isFromMe: boolean;
+      text: string | null;
+    } | null> = [];
+    transport.onMessage((m) => {
+      m.repliedTo?.().then((r) => received.push(r));
+    });
+
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "which one is closest to done?",
+      replyTo: { kind: "anya", index: 0 },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([
+      { isFromMe: true, text: "3 tasks are open: venue, speakers, swag." },
+    ]);
+  });
+
+  it("resolves repliedTo to a prior human message via replyTo: { kind: 'human', index }", async () => {
+    const transport = createMockTransport(testSeed());
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "Rahul, that's still wrong",
+    });
+
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
+      [];
+    transport.onMessage((m) => {
+      m.repliedTo?.().then((r) => received.push(r));
+    });
+
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "actually never mind",
+      replyTo: { kind: "human", index: 0 },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([
+      { isFromMe: false, text: "Rahul, that's still wrong" },
+    ]);
+  });
+
+  it("resolves repliedTo to null when no replyTo was given at all", async () => {
+    const transport = createMockTransport(testSeed());
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
+      [];
+    transport.onMessage((m) => {
+      m.repliedTo?.().then((r) => received.push(r));
+    });
+
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "just chatting",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([null]);
+  });
+
+  it("resolves repliedTo to null for an out-of-range index — a REPL typo, not a crash", async () => {
+    const transport = createMockTransport(testSeed());
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
+      [];
+    transport.onMessage((m) => {
+      m.repliedTo?.().then((r) => received.push(r));
+    });
+
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "replying to nothing that exists",
+      replyTo: { kind: "anya", index: 5 },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([null]);
+  });
+
+  it("numbers replyableMessages independently per chat", async () => {
+    const otherGroupJid = toJid("999900000002@g.us");
+    const transport = createMockTransport({
+      contacts: testSeed().contacts,
+      groups: [
+        ...testSeed().groups,
+        { jid: otherGroupJid, name: "Other Group", participants: [] },
+      ],
+    });
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: groupJid,
+      text: "in the first group",
+    });
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: otherGroupJid,
+      text: "in the other group",
+    });
+
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
+      [];
+    transport.onMessage((m) => {
+      m.repliedTo?.().then((r) => received.push(r));
+    });
+
+    // index 0 in otherGroupJid must resolve to the message actually sent
+    // there, not the first message in `groupJid` sent earlier overall.
+    transport.receiveMessage({
+      senderJid: priyaJid,
+      chatId: otherGroupJid,
+      text: "replying within the other group",
+      replyTo: { kind: "human", index: 0 },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([{ isFromMe: false, text: "in the other group" }]);
+  });
 });

@@ -25,6 +25,7 @@ import type {
   InboundDelete,
   InboundMessage,
   Jid,
+  RepliedToAccessor,
   SendAttachmentOptions,
   SendOptions,
   SendResult,
@@ -61,6 +62,23 @@ export interface ReceiveMessageInput {
    * rather than trying to parse it out of free text. */
   readonly isMentioned?: boolean;
   readonly isCommand?: boolean;
+  /** Raw @-tagged JIDs for this mock message — the mock's own convention,
+   * not a reproduction of WhatsApp's real @mention wire format. Distinct
+   * from `isMentioned` (specifically "was Anya tagged"); mirrors
+   * `InboundMessage.mentionedJids`. */
+  readonly mentionedJids?: readonly Jid[];
+  /**
+   * References a prior entry in `replyableMessages`, addressed by direction
+   * + a same-direction, same-chat index — `kind: "anya"` and `kind:
+   * "human"` are numbered independently, matching the REPL's `:reply a<N>` /
+   * `:reply <N>` syntax (`scripts/mock-whatsapp.ts`). Resolves to `null` at
+   * `repliedTo()` call time if the referenced index doesn't exist — a REPL
+   * typo, not a crash.
+   */
+  readonly replyTo?: {
+    readonly kind: "anya" | "human";
+    readonly index: number;
+  };
 }
 
 /** One prior `receiveMessage` call, kept only so `:delete <N>` (the REPL's
@@ -70,6 +88,33 @@ export interface ReceivedMessageRecord {
   readonly id: string;
   readonly chatId: Jid;
   readonly senderJid: Jid;
+}
+
+/**
+ * One prior message in either direction, kept so `receiveMessage`'s
+ * `replyTo` input (and the REPL's `:reply`/`:reply a` commands) can name a
+ * quotable message by a short recent index rather than a raw id — parallel
+ * to but distinct from `ReceivedMessageRecord`/`receivedMessages` (which
+ * only ever covers the human→Anya direction, for `:delete <N>`): the core
+ * reply scenario this exists for requires referencing one of *Anya's own*
+ * sent messages, which nothing else here indexes.
+ */
+export interface ReplyableMessageRecord {
+  readonly id: string;
+  readonly chatId: Jid;
+  readonly isFromMe: boolean;
+  readonly text: string;
+}
+
+function findReplyTarget(
+  records: readonly ReplyableMessageRecord[],
+  chatId: Jid,
+  isFromMe: boolean,
+  index: number,
+): ReplyableMessageRecord | undefined {
+  return records.filter(
+    (record) => record.chatId === chatId && record.isFromMe === isFromMe,
+  )[index];
 }
 
 export interface MockTransport extends WhatsAppTransport {
@@ -87,6 +132,9 @@ export interface MockTransport extends WhatsAppTransport {
    * — the REPL prints `[msg #N]` after each one so an operator has
    * something to reference. */
   readonly receivedMessages: readonly ReceivedMessageRecord[];
+  /** Every text message sent in either direction this session, oldest
+   * first — see `ReplyableMessageRecord`'s own doc comment. */
+  readonly replyableMessages: readonly ReplyableMessageRecord[];
   readonly contacts: readonly MockContact[];
   readonly groups: readonly MockGroup[];
   readonly sentMessages: readonly { chatId: Jid; text: string }[];
@@ -125,6 +173,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
   const deleteHandlers = new Set<(event: InboundDelete) => void>();
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const receivedMessages: ReceivedMessageRecord[] = [];
+  const replyableMessages: ReplyableMessageRecord[] = [];
   const sent: { chatId: Jid; text: string }[] = [];
   const sentStickers: { chatId: Jid; source: Buffer }[] = [];
   const deletedMessages: { chatId: Jid; providerMessageId: string }[] = [];
@@ -184,10 +233,17 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         });
       }
       sent.push({ chatId, text });
+      const providerMessageId = randomUUID();
+      replyableMessages.push({
+        id: providerMessageId,
+        chatId,
+        isFromMe: true,
+        text,
+      });
       process.stdout.write(
         `\n[Anya → ${chatNameFor(seed, chatId)}]: ${text}\n> `,
       );
-      return { providerMessageId: randomUUID() };
+      return { providerMessageId };
     },
 
     async deleteMessage(chatId: Jid, providerMessageId: string) {
@@ -247,6 +303,21 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
 
     receiveMessage(input: ReceiveMessageInput) {
       const messageId = randomUUID();
+      const replyTo = input.replyTo;
+      const repliedTo: RepliedToAccessor = async () => {
+        if (replyTo === undefined) return null;
+        const target = findReplyTarget(
+          replyableMessages,
+          input.chatId,
+          replyTo.kind === "anya",
+          replyTo.index,
+        );
+        if (target === undefined) return null;
+        return {
+          isFromMe: target.isFromMe,
+          text: target.text.length > 0 ? target.text : null,
+        };
+      };
       const message: InboundMessage = {
         id: messageId,
         chatId: input.chatId,
@@ -264,6 +335,8 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         attachment: null,
         isMentioned: input.isMentioned ?? false,
         isCommand: input.isCommand ?? false,
+        mentionedJids: input.mentionedJids ?? [],
+        repliedTo,
         sentAt: new Date(),
         raw: { mock: true },
       };
@@ -271,6 +344,12 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         id: messageId,
         chatId: message.chatId,
         senderJid: message.senderJid,
+      });
+      replyableMessages.push({
+        id: messageId,
+        chatId: message.chatId,
+        isFromMe: false,
+        text: input.text,
       });
       process.stdout.write(`[msg #${receivedMessages.length - 1}]\n`);
       for (const handler of messageHandlers) handler(message);
@@ -309,6 +388,10 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
 
     get receivedMessages() {
       return receivedMessages;
+    },
+
+    get replyableMessages() {
+      return replyableMessages;
     },
   };
 }

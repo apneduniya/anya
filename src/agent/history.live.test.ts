@@ -37,6 +37,8 @@ function baseMessage(overrides: Partial<InboundMessage>): InboundMessage {
     attachment: null,
     isMentioned: false,
     isCommand: false,
+    mentionedJids: [],
+    repliedTo: null,
     sentAt: new Date(),
     raw: {},
     ...overrides,

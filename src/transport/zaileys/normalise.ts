@@ -3,7 +3,7 @@
  * Anya's own `InboundMessage`. No I/O, no logging — every function here is
  * fixture-testable with a plain object, no live connection.
  */
-import { toJid } from "../jid.js";
+import { toJid, type Jid } from "../jid.js";
 import type {
   AttachmentKind,
   InboundAttachment,
@@ -12,9 +12,14 @@ import type {
   InboundMessage,
   InboundVoiceNote,
   MessageKind,
+  RepliedToAccessor,
   SupportedImageMimeType,
 } from "../types.js";
-import type { ParsedDeletePayload, ParsedMessageContext } from "./schema.js";
+import {
+  repliedMessageContextSchema,
+  type ParsedDeletePayload,
+  type ParsedMessageContext,
+} from "./schema.js";
 import { computeZaileysUniqueId } from "./unique-id.js";
 
 /**
@@ -312,6 +317,58 @@ export function toInboundDelete(
   };
 }
 
+/**
+ * Maps each raw @-tagged string onto a `Jid`, dropping (not throwing on) any
+ * entry `toJid` rejects — same "degrade safely" convention `toMessageKind`
+ * already follows for an unmapped `chatType`, applied here because a
+ * malformed single mention string is not a reason to fail normalising the
+ * whole message.
+ */
+export function toMentionedJids(mentions: readonly string[]): Jid[] {
+  const jids: Jid[] = [];
+  for (const raw of mentions) {
+    try {
+      jids.push(toJid(raw));
+    } catch {
+      continue;
+    }
+  }
+  return jids;
+}
+
+/**
+ * Reads `raw.replied` off the not-zod-parsed context (same reasoning as
+ * `extractImageMedia`: this is a live method, not data `messageContextSchema`
+ * can validate up front) and wraps it in a `RepliedToAccessor` that validates
+ * whatever it resolves to only at call time — `repliedMessageContextSchema`
+ * parsed lazily, never at message-arrival time. Returns `null` when the raw
+ * context carries no callable `replied` at all (a capability gap, not "not a
+ * reply" — the transport-level `null` `InboundMessage.repliedTo` case).
+ *
+ * A resolved shape that fails `repliedMessageContextSchema` (would mean
+ * zaileys handed back something not actually `MessageContext`-shaped)
+ * degrades to `null` from the accessor itself, same "not a reply" signal as
+ * `replied()` genuinely resolving to `null` — a schema mismatch here isn't a
+ * reason to throw out of a lazily-invoked accessor deep in trigger
+ * evaluation.
+ */
+export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const replied = (raw as { replied?: unknown }).replied;
+  if (typeof replied !== "function") return null;
+  const boundReplied = replied.bind(raw) as () => Promise<unknown>;
+  return async () => {
+    const resolved = await boundReplied();
+    if (resolved === null || resolved === undefined) return null;
+    const parsed = repliedMessageContextSchema.safeParse(resolved);
+    if (!parsed.success) return null;
+    return {
+      isFromMe: parsed.data.isFromMe,
+      text: parsed.data.text.length > 0 ? parsed.data.text : null,
+    };
+  };
+}
+
 export function toInboundMessage(
   ctx: ParsedMessageContext,
   raw: unknown,
@@ -331,6 +388,8 @@ export function toInboundMessage(
     attachment: toInboundAttachment(raw),
     isMentioned: ctx.isTagMe,
     isCommand: ctx.isPrefix,
+    mentionedJids: toMentionedJids(ctx.mentions),
+    repliedTo: extractRepliedToAccessor(raw),
     sentAt: new Date(ctx.timestamp),
     raw,
   };

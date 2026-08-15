@@ -371,6 +371,7 @@ export function handleIncomingMessage(
       const verdict = await evaluateTriggers(deps.groupTriggerRules, {
         message,
         recentMessageCount,
+        recordedMessageId: sourceMessageId,
       });
       if (verdict.triggered) {
         deps.log.debug(
