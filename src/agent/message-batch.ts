@@ -164,10 +164,11 @@ export interface MessageBatcher {
  * Identity fields (`id`, `chatId`, `senderJid`, `image`, `voiceNote`, ...)
  * are taken from the **last** bubble — the same "most recent message for
  * reply threading and IDs" convention OpenClaw's own real implementation
- * uses. `isMentioned`/`isCommand` are OR'd and `mentionedJids` unioned
- * across the whole group instead: a mention or command anywhere in a burst
- * should count for the merged turn, not only if it happened to land in the
- * final bubble.
+ * uses. `isMentioned`/`isCommand` are OR'd across the whole group instead: a
+ * mention or command anywhere in a burst should count for the merged turn,
+ * not only if it happened to land in the final bubble. `mentionedJids` is
+ * scoped more narrowly than a blind union — see its own inline comment
+ * below for why.
  *
  * `repliedTo` needs more than "pick one bubble's accessor" (Greptile P1
  * twice over, PR #20's own review, both verified real): the first attempt
@@ -200,8 +201,33 @@ export function mergeBatchMessages(group: BatchGroup): InboundMessage {
     .join("\n");
   const isMentioned = group.some((entry) => entry.message.isMentioned);
   const isCommand = group.some((entry) => entry.message.isCommand);
+  // Greptile P1 (round 4), verified real: `mentionedJids` has exactly one
+  // consumer in this whole codebase — `triggers.ts`'s `createReplyToAnyaRule`
+  // — and that rule's own pre-filter ("does *this* reply-quote's message
+  // *also* explicitly mention someone else, meaning it's probably not meant
+  // for Anya") only makes sense correlated with a single original message.
+  // A blind union across the whole batch broke that: one bubble genuinely,
+  // cleanly replying to Anya, plus a completely unrelated bubble mentioning
+  // some other participant, would union that other JID in and make the
+  // rule's synchronous pre-filter bail before it ever resolved the clean
+  // reply-quote at all. Restricted to bubbles that themselves carry a
+  // `repliedTo` — a plain bubble with no reply-quote of its own has nothing
+  // to do with this rule's correlation and must not be able to poison a
+  // genuine, unrelated reply elsewhere in the same burst. (A narrower,
+  // still-real edge case this doesn't fully close: a *different*
+  // reply-quoting bubble that mentions the very person *it* replied to can
+  // still poison an otherwise-clean Anya reply in a third bubble — fully
+  // closing that needs correlating with whichever bubble's repliedTo the
+  // async resolution below actually selects as the winner, which the rule's
+  // own synchronous, pre-resolution pre-filter structurally can't do. Not
+  // fixed here — no report of it, and chasing an unreported, more contrived
+  // nesting risks the same pattern already seen three times on this file.)
   const mentionedJids = [
-    ...new Set(group.flatMap((entry) => entry.message.mentionedJids)),
+    ...new Set(
+      group
+        .filter((entry) => entry.message.repliedTo !== null)
+        .flatMap((entry) => entry.message.mentionedJids),
+    ),
   ];
   const repliedTo = mergedRepliedTo(group);
 

@@ -380,10 +380,10 @@ Application layout — **built** vs *planned*:
   unlike a rapid-fire run of short text corrections). `mergeBatchMessages` collapses a batch into
   one synthetic `InboundMessage` for the trigger gate and `runTurn` (identity fields — id, image,
   voiceNote, etc. — from the *last* bubble, same "most recent message for reply threading"
-  convention OpenClaw uses; `isMentioned`/`isCommand`/`mentionedJids` OR'd/unioned across the whole
-  group instead, so a mention anywhere in a burst still counts). **`repliedTo` took three rounds to
-  get right** (Greptile P1 three times over, PR #20's own review, all confirmed real, all fixed the
-  same day). Round one: a `{ ...last, ... }` spread alone silently erased a genuine reply-quote to
+  convention OpenClaw uses; `isMentioned`/`isCommand` OR'd across the whole group instead, so a
+  mention or command anywhere in a burst still counts). **`repliedTo`/`mentionedJids` took four
+  rounds to get right** (Greptile P1 four times over, PR #20's own review, all confirmed real, all
+  fixed the same day). Round one: a `{ ...last, ... }` spread alone silently erased a genuine reply-quote to
   Anya the moment it was followed by even one plain, unquoted bubble in the same burst, since the
   *last* bubble's own `repliedTo` is `null` in that case — fixed by taking the first non-null one
   in the batch instead. Round two, on that same fix: `triggers.ts`'s `createReplyToAnyaRule` checks
@@ -401,7 +401,24 @@ Application layout — **built** vs *planned*:
   specifically — `mergedRepliedTo` defers that resolution, trying each bubble's own accessor in
   arrival order and returning the first one that resolves to **both** `isFromMe: true` and real
   text, falling back to whichever resolved first only if none did (preserving the original
-  single-bubble "replied to a human, not Anya" no-op). `handle-message.ts`'s
+  single-bubble "replied to a human, not Anya" no-op). Round four, a level up from all three: found
+  `mentionedJids` has exactly **one** real consumer anywhere in this codebase — `createReplyToAnyaRule`'s
+  own pre-filter, `message.mentionedJids.some(jid => jid !== ANYA_CONTACT_JID)`, checked
+  *synchronously, before* `repliedTo()` is ever resolved — and that pre-filter's whole premise ("does
+  *this* reply-quote's message also explicitly mention someone else, meaning it's probably not meant
+  for Anya") only makes sense correlated within one original message. A blind union across the whole
+  batch broke that: a bubble genuinely, cleanly replying to Anya, plus a completely unrelated bubble
+  mentioning some other participant, unioned that JID in and made the synchronous pre-filter bail
+  before the clean reply-quote was ever even resolved. Fixed by restricting the union to bubbles that
+  themselves carry a `repliedTo` — a plain bubble with no reply-quote of its own has nothing to do
+  with this rule's correlation and must not poison an unrelated reply elsewhere in the burst.
+  Disclosed as still imperfect rather than claimed complete: a *different* reply-quoting bubble that
+  mentions the very person *it* replied to can still poison an otherwise-clean Anya reply in a third
+  bubble — fully closing that needs correlating with whichever bubble's `repliedTo` the async
+  resolution actually selects as the winner, which the rule's synchronous, pre-resolution pre-filter
+  structurally can't do; not fixed, since nothing has reported it and the codebase's own repeated
+  lesson from rounds one through three is not to chase an unreported, more contrived nesting on
+  spec. `handle-message.ts`'s
   `handleIncomingMessage` records + captures each raw bubble immediately as before (archive fidelity
   unaffected — only *when a turn starts* and *what text feeds it* changed), then hands each bubble
   to the batcher; the extracted `processTurnForBatch` (previously inlined in `handleIncomingMessage`

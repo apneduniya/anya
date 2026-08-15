@@ -261,4 +261,40 @@ describe("mergeBatchMessages", () => {
     ]);
     expect(merged.repliedTo).toBe(onlyAccessor);
   });
+
+  // Greptile P1, round 4: mentionedJids has exactly one real consumer
+  // (createReplyToAnyaRule's own pre-filter), and that pre-filter's
+  // correlation only makes sense within a single original message. An
+  // unrelated bubble mentioning someone else must not poison a genuinely
+  // clean reply-quote to Anya sitting in a different bubble of the same
+  // burst.
+  it("does not let an unrelated bubble's mention poison a clean reply-quote to Anya elsewhere in the batch", () => {
+    const repliedToAnyaCleanly = entry({
+      text: "ok but anya what about the venue",
+      repliedTo: repliesToAnya("venue's still open"),
+      mentionedJids: [],
+    });
+    const unrelatedMention = entry({
+      text: "@rahul check this out",
+      mentionedJids: ["919000000009@s.whatsapp.net"],
+    });
+    const merged = mergeBatchMessages([
+      repliedToAnyaCleanly,
+      unrelatedMention,
+    ]);
+    expect(merged.mentionedJids).toEqual([]);
+  });
+
+  it("still includes a mention that co-occurs in the same bubble as its own reply-quote", () => {
+    const repliedAndMentionedTogether = entry({
+      text: "@rahul what do you think about this",
+      repliedTo: repliesToAnya(),
+      mentionedJids: ["919000000009@s.whatsapp.net"],
+    });
+    const merged = mergeBatchMessages([
+      entry({ text: "hey" }),
+      repliedAndMentionedTogether,
+    ]);
+    expect(merged.mentionedJids).toEqual(["919000000009@s.whatsapp.net"]);
+  });
 });
