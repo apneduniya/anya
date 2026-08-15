@@ -60,6 +60,16 @@ export interface RolesToolServerInput {
    * the sync pipeline's removal (plan 0003) while the rest of `directory/`
    * did not. */
   readonly defaultCountry: string;
+  /** Is `callerJid` one of `config.whatsapp.creatorJids`? Real, elevated
+   * authority — skips both the `manage_roles` capability check and the
+   * rank check in `checkAuthority` below entirely, rather than merely
+   * holding the capability (which the organiser DM already does, but that
+   * alone doesn't help: `role-authority.ts`'s rank check still needs a real
+   * `role_grants` row to resolve a rank from, and neither the organiser nor
+   * a creator has one). This is the concrete mechanism that lets a creator
+   * mint the very first role tier in an organization, which nothing else
+   * in this codebase can currently do through chat. */
+  readonly callerIsCreator: boolean;
 }
 
 const targetSchema = z.discriminatedUnion("kind", [
@@ -169,9 +179,17 @@ async function checkAuthority(
   callerJid: Jid,
   targetDomainId: string | null,
   targetTierRank: number,
+  callerIsCreator: boolean,
 ): Promise<
   { readonly ok: true } | { readonly ok: false; readonly message: string }
 > {
+  // A creator's authority is unconditional — no capability check, no rank
+  // check. Neither the capability alone (which the organiser DM already
+  // holds) nor a real rank (which nothing grants either of them) would
+  // otherwise let a creator assign the very first role tier in a fresh
+  // organization; this is the one deliberate bypass of both checks below.
+  if (callerIsCreator) return { ok: true };
+
   const capabilities = await resolveCapabilities(
     db,
     organizationId,
@@ -204,7 +222,7 @@ async function checkAuthority(
 export async function startRolesToolServer(
   input: RolesToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId } = input;
+  const { db, callerJid, organizationId, callerIsCreator } = input;
   const mcp = new McpServer({ name: ROLES_MCP_SERVER_NAME, version: "1.0.0" });
 
   mcp.registerTool(
@@ -254,6 +272,7 @@ export async function startRolesToolServer(
         callerJid,
         resolved.domainId,
         tier.rank,
+        callerIsCreator,
       );
       if (!authority.ok) {
         return { content: [{ type: "text", text: authority.message }] };
@@ -343,6 +362,7 @@ export async function startRolesToolServer(
         callerJid,
         resolved.domainId,
         tier.rank,
+        callerIsCreator,
       );
       if (!authority.ok) {
         return { content: [{ type: "text", text: authority.message }] };

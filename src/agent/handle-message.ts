@@ -106,6 +106,11 @@ export interface MessageHandlerDeps {
    * `configuredGroupJid: null` used to carry. */
   readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
+  /** `config.whatsapp.creatorJids`, resolved to real `Jid`s at boot — real,
+   * elevated authority, deliberately separate from the DB's own
+   * presentation-only `organizations.creatorContacts`. Empty means nobody
+   * configured one. */
+  readonly configuredCreatorJids: ReadonlySet<Jid>;
   readonly pipedream: PipedreamConfig | null;
   readonly mintPipedreamToken: RunTurnDeps["mintPipedreamToken"];
   readonly mcpAccountSource: RunTurnDeps["mcpAccountSource"];
@@ -310,6 +315,12 @@ export async function processTurnForBatch(
       !message.isGroup &&
       deps.configuredOrganiserDmJid !== null &&
       message.chatId === deps.configuredOrganiserDmJid;
+    // Real, elevated authority (config/index.ts's `creatorJids` doc comment
+    // has the full mechanism) — a DM check, same shape as the organiser DM
+    // above, deliberately independent of `isFromCreatorContact` below
+    // (the existing, unchanged, presentation-only DB honorific).
+    const isFromCreatorJid =
+      !message.isGroup && deps.configuredCreatorJids.has(message.chatId);
 
     // A "Creator" contact (`organizations.creatorContacts`) gets the same
     // DM admission and mention-free treatment as the organiser DM.
@@ -390,7 +401,12 @@ export async function processTurnForBatch(
     // messaging her repeatedly, and going over it is said out loud rather than
     // met with silence — being ignored by a bot you were just talking to reads
     // as broken.
-    if (isFromOrganiserDm || isFromCreatorContact || isFromKnownMemberDm) {
+    if (
+      isFromOrganiserDm ||
+      isFromCreatorJid ||
+      isFromCreatorContact ||
+      isFromKnownMemberDm
+    ) {
       const recentDms = deps.dmVolumeTracker.recordAndCount(
         deps.clock,
         message.chatId,
@@ -505,6 +521,7 @@ export async function processTurnForBatch(
     } else {
       triggered =
         isFromOrganiserDm ||
+        isFromCreatorJid ||
         isFromCreatorContact ||
         isFromKnownMemberDm ||
         isTriggered(message);
@@ -552,6 +569,7 @@ export async function processTurnForBatch(
     // treats an explicit `undefined` differently from an absent key.
     const capabilities = await resolveAccess(deps.db, {
       isFromOrganiserDm,
+      isFromCreatorJid,
       organization: deps.organization,
       contactJid: message.senderJid,
       ...(group?.domainId ? { domainId: group.domainId } : {}),
@@ -594,6 +612,7 @@ export async function processTurnForBatch(
         image: message.image,
         voiceNote: message.voiceNote,
         capabilities,
+        isCreator: isFromCreatorJid,
         group,
         providerMessageId: message.id,
         sourceMessageId,

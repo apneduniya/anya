@@ -98,6 +98,7 @@ function baseDeps(
     },
     configuredGroups: new Map([[groupJid, testGroup]]),
     configuredOrganiserDmJid: null,
+    configuredCreatorJids: new Set(),
     pipedream: null,
     mintPipedreamToken: () =>
       Promise.reject(

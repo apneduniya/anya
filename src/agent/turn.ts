@@ -691,6 +691,7 @@ export async function runTurn(
         callerJid: input.senderJid,
         organizationId: deps.organizationId,
         defaultCountry: deps.defaultCountry,
+        callerIsCreator: input.isCreator,
       });
     } catch (err: unknown) {
       deps.log.error(

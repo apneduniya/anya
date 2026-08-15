@@ -211,6 +211,38 @@ const schema = z.object({
        */
       groupJid: z.string().default(""),
       organiserDmJid: z.string().default(""),
+      /**
+       * Real, elevated authority — a strict superset of the organiser DM,
+       * not a second copy of it. Plural, since a chapter's founders are
+       * rarely one person. Comma-separated (no existing precedent in this
+       * file for a multi-value env var; this establishes one). Trimmed and
+       * empty-entries-dropped so a trailing comma or stray space doesn't
+       * silently produce a blank JID that then fails `toJid()` at boot.
+       *
+       * Deliberately separate from `organizations.creatorContacts` (the
+       * existing, unchanged, presentation-only "you may call them Creator"
+       * honorific stored per-org in the database) — that field grants
+       * nothing today and still won't after this exists; this is the new,
+       * real mechanism. `identity/access.ts`'s `resolveAccess` grants every
+       * capability to anyone here, same bypass the organiser DM already
+       * gets; `tools/roles/server.ts`'s rank check is additionally skipped
+       * entirely for a creator, which the organiser DM's own bypass does
+       * NOT get — the organiser DM holds `manage_roles` as a capability but
+       * has no `role_grants` row of its own, so its rank resolves to `null`
+       * and it can never actually assign a role via chat (a real, disclosed,
+       * pre-existing gap, not something this field's own addition changes).
+       * That asymmetry is deliberate: it's the concrete "creator can do
+       * something the organiser can't" the operator asked for.
+       */
+      creatorJids: z
+        .string()
+        .default("")
+        .transform((v) =>
+          v
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0),
+        ),
       authMethod: z.enum(["pairing", "qr"]).default("pairing"),
       /**
        * zaileys computes `MessageContext.isPrefix` from this itself — the
@@ -463,6 +495,7 @@ function read(env: NodeJS.ProcessEnv) {
       sessionDir: env.WHATSAPP_SESSION_DIR,
       groupJid: env.WHATSAPP_GROUP_JID,
       organiserDmJid: env.ANYA_ORGANISER_DM_JID,
+      creatorJids: env.ANYA_CREATOR_JIDS,
       authMethod: env.WHATSAPP_AUTH_METHOD,
       phoneNumber: env.WHATSAPP_PHONE_NUMBER,
       commandPrefix: env.WHATSAPP_COMMAND_PREFIX,

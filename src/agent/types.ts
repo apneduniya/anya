@@ -29,6 +29,17 @@ export interface AgentTurnInput {
    * already follows, never here in the input itself. */
   readonly voiceNote: InboundVoiceNote | null;
   readonly capabilities: ReadonlySet<CapabilityKey>;
+  /** Is this turn from one of `config.whatsapp.creatorJids`? Carried
+   * separately from `capabilities` (which already contains every key for a
+   * creator, same as the organiser DM) because `manage_roles` alone isn't
+   * enough to actually assign a role — `role-authority.ts`'s rank check
+   * also applies, and neither a creator nor an organiser holds a real
+   * `role_grants` row for that check to resolve a rank from. This flag is
+   * what lets `turn.ts` tell `tools/roles/server.ts` to skip that check
+   * entirely for a creator specifically (not for the organiser DM — see
+   * `config/index.ts`'s `creatorJids` doc comment for why that asymmetry
+   * is deliberate). */
+  readonly isCreator: boolean;
   /** `null` for a DM (the organiser DM has no group to name) or when
    * multi-group support isn't configured for this org yet — `context.ts`
    * only injects a group-context line when this is non-null. */

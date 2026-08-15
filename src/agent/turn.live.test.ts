@@ -97,6 +97,7 @@ function turnInput(
     image: null,
     voiceNote: null,
     capabilities: new Set(),
+    isCreator: false,
     group: null,
     providerMessageId: null,
     // `null` deliberately — no `messages` row exists for these fixtures, so

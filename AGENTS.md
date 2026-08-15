@@ -121,7 +121,25 @@ Application layout — **built** vs *planned*:
   additive-only and idempotent by construction, never demoting, and `bulkRevokeRole` only ever
   touches `source: "manual"` rows, so a chat-driven revoke can never fight the next scheduled
   directory sync); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
-  delegates); `organization.ts` (`getOrganization` — finds the deployment's one org row);
+  delegates). **Added 2026-08-16, a real mechanism, not a cosmetic label**: `config.whatsapp
+  .creatorJids` (`ANYA_CREATOR_JIDS`, `AccessContext.isFromCreatorJid`) gets the identical
+  unconditional full-`CAPABILITY_KEYS` bypass the organiser DM gets, in `resolveAccess`'s same
+  `if` — but a creator is strictly senior to the organiser DM, not merely equal to it:
+  `tools/roles/server.ts`'s `checkAuthority` also skips the rank check entirely for a creator
+  (`callerIsCreator`, threaded from `AgentTurnInput.isCreator` through `turn.ts`'s
+  `startRolesToolServer` call), which the organiser DM does NOT get. This closes a real,
+  verified bootstrapping gap: the organiser DM has no `role_grants` row of its own, so
+  `role-authority.ts`'s `loadBestRankForDomain` returns `null` for it and `canAssignRank(null,
+  ...)` always refuses — meaning the organiser DM structurally cannot grant the very first role
+  tier through chat, in a fresh organization. A creator can, by design, since this is exactly the
+  bootstrapping case the mechanism exists to solve. Deliberately separate from
+  `organizations.creatorContacts` (unchanged, still presentation-only — the "Creator" honorific
+  in `context.ts` and the mention-free DM trigger bypass in `handle-message.ts`, never a
+  capability): a phone number in `creatorContacts` says nothing about what someone may *do*, and
+  conflating the two would have silently handed real authority to whoever a prior, purely
+  cosmetic decision happened to name. No DB migration — `ANYA_CREATOR_JIDS` is config, read the
+  same defensive way `ANYA_ORGANISER_DM_JID` already is, so it keeps working even before an
+  organization is seeded or the grants table is empty; `organization.ts` (`getOrganization` — finds the deployment's one org row);
   `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
   maps, groups) loaded by `scripts/seed-organization.ts` via `seed-profile.ts`
   (`seedOrganizationProfile` — upserts by natural key; `groups` additionally *converges*, deleting
@@ -713,6 +731,7 @@ revisit trigger.
 | 0015 | One visibility vocabulary (`src/scope/`) for every resource — `TurnScope`/`ResourceScope`/`GrantSubject`, `visibleTo` as the one predicate every scoped read now calls, `insertGrant`/`canShare` as the one share path — replacing three hand-written, already-drifted copies of the same rule (formalizes plan 0001) |
 | 0016 | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it (formalizes plan 0003) |
 | 0017 | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output (formalizes plan 0004) |
+| 0018 | `ANYA_CREATOR_JIDS`: a real, config-based authority tier strictly above the organiser DM — the same unconditional full-capability bypass, plus immunity from `tools/roles/server.ts`'s rank check the organiser DM structurally lacks (it holds no `role_grants` row to resolve a rank from, so it cannot bootstrap the first role tier through chat; a creator can). `organizations.creatorContacts` stays unchanged and separate — presentation-only, never a capability |
 
 ## Core Architectural Rules
 

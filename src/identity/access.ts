@@ -22,6 +22,12 @@ import type { Jid } from "../transport/types.js";
 export interface AccessContext {
   /** Is this a DM from the pre-configured organiser JID (config.whatsapp.organiserDmJid)? */
   readonly isFromOrganiserDm: boolean;
+  /** Is this a DM from one of `config.whatsapp.creatorJids`? Real, elevated
+   * authority — deliberately separate from `organizations.creatorContacts`
+   * (presentation-only, grants nothing, unchanged by this field's
+   * existence). Gets the exact same unconditional capability bypass the
+   * organiser DM gets, below. */
+  readonly isFromCreatorJid: boolean;
   /** `null` if no organization has been seeded yet (identity/organization.ts). */
   readonly organization: Organization | null;
   readonly contactJid: Jid;
@@ -45,7 +51,8 @@ export async function resolveAccess(
   db: Db,
   ctx: AccessContext,
 ): Promise<ReadonlySet<CapabilityKey>> {
-  if (ctx.isFromOrganiserDm) return new Set(CAPABILITY_KEYS);
+  if (ctx.isFromOrganiserDm || ctx.isFromCreatorJid)
+    return new Set(CAPABILITY_KEYS);
   if (ctx.organization === null) return new Set();
   return resolveCapabilities(
     db,

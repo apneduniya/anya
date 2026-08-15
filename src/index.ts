@@ -219,6 +219,23 @@ async function start({
     }
   }
 
+  // Same validation posture as `configuredOrganiserDmJid` above, applied to
+  // each entry — an invalid JID here is a config mistake worth failing loud
+  // on at startup, not silently dropping the one entry that's wrong.
+  const configuredCreatorJids = new Set<Jid>(
+    config.whatsapp.creatorJids.map((raw) => {
+      try {
+        return toJid(raw);
+      } catch (cause) {
+        throw new ConfigError(
+          "ANYA_CREATOR_JIDS contains a JID that is not valid",
+          { creatorJid: raw },
+          { cause },
+        );
+      }
+    }),
+  );
+
   // ADR 0008: one organization per deployment, found without being named
   // unless ORGANIZATION_SLUG disambiguates. `null` means `pnpm seed:org`
   // hasn't run yet — not fatal, just "nobody gets any capabilities until it
@@ -342,6 +359,7 @@ async function start({
     organization,
     configuredGroups,
     configuredOrganiserDmJid,
+    configuredCreatorJids,
     pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
     mcpAccountSource,
