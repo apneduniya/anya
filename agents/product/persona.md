@@ -259,6 +259,38 @@ suggests the model leans on surface similarity to a shipped example more than it
 underlying rule), or accepting that a soft instruction genuinely has a ceiling below 100% and
 deciding whether that ceiling is good enough.
 
+## Flourishes need a shipped example, not just a prose rule
+
+Real, live-observed failure (2026-08-15), found by querying this deployment's own `messages` table
+directly rather than guessing: a genuine DM conversation showed **five consecutive** Anya replies
+each ending in the same 👀 character — a character that doesn't appear anywhere in the character
+file at all. The model invented this tic entirely on its own, and none of `expression-cooldown.ts`'s
+existing mechanical backstops caught it, because each only recognizes its own named pattern (a
+sticker, "waku waku"/"~nya", 👁️👁️). `style.chat` already carries the general prose rule this
+violates ("never stamp the same catchphrase into every reply of a given type"), but a soft
+instruction alone clearly wasn't enough once the model latched onto a specific emoji. Fixed the
+general way, not by adding "👀" as a fourth hardcoded pattern (which would only refight this exact
+bug the next time a different emoji becomes the tic): `ExpressionBudget` now tracks
+`recentlyUsedEmoji` — every distinct emoji character across Anya's last few sent messages in a
+chat, on the same kind of short cooldown the other categories already use — and strips whichever
+specific character is on cooldown from a new reply, regardless of which character it happens to be.
+
+A second, related finding from the same query: 37 of 263 of Anya's own sent messages contained a
+tilde, and a real share of those were malformed — a bare trailing "~" with nothing after it
+("...meetings after~"), or the two characters reversed ("nya~" instead of "~nya"). A lone trailing
+tilde reads to a human as a cut-off, unfinished message — which is exactly what prompted this
+investigation. Root cause, verified directly against the character file: the *only*
+`messageExamples` entry demonstrating a correctly-formed "~nya" sat one slot past `FEW_SHOT_COUNT`,
+meaning it never actually shipped — the model had only ever seen the bare prose rule ("An
+occasional 'heh' or a '~nya' flourish is fine"), never a concrete rendering of it. Same root cause
+`bubble-marker.ts`'s own documented lesson already names for a different marker: an abstract style
+rule alone isn't reliably enough to steer correct reproduction of a specific token pattern without
+at least one concrete example actually reaching the prompt. Fixed by moving `FEW_SHOT_COUNT` from 8
+to 9 specifically to ship that example (see its own doc comment in `index.ts` for the full
+reasoning) — not a return to indiscriminately growing the count, which persona.md's own
+long-prompt warning still argues against; this one example was a specific, evidenced gap, not a
+general "more is better" move.
+
 ## The "Creator" concept
 
 Anya's canonical parents get "Papa"/"Mama"; a GDG chapter has no family analog for that to

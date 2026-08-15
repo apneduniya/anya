@@ -36,6 +36,23 @@ const STICKER_COOLDOWN_MESSAGES = 3;
 const CATCHPHRASE_COOLDOWN_MESSAGES = 4;
 const TELEPATHY_GAG_COOLDOWN_MESSAGES = 5;
 
+/** How many of Anya's own most recent messages are checked for "has this
+ * exact emoji character already appeared" before a repeat is stripped.
+ * Deliberately generic rather than a fourth named pattern: 👁️👁️/"waku
+ * waku"/"~nya" are three *specific* flourishes worth a hand-tuned cooldown
+ * each, but any single emoji — 👀, 🔥, whatever the model reaches for next —
+ * can turn into the exact same stamped-catchphrase problem `style.chat`
+ * already names ("never stamp the same catchphrase into every reply of a
+ * given type") the moment it lands at the end of several replies in a row.
+ * Live-observed 2026-08-15: five consecutive replies in one real DM each
+ * ended in 👀 — a character that was never in the character file at all, so
+ * this is the model's own emergent tic, not one this codebase ever
+ * scripted. Hardcoding "👀" as a fourth pattern would only refight this
+ * exact bug the next time the model latches onto a different emoji instead
+ * — the general fix is to cool down *whichever* emoji Anya herself only
+ * just used, not any one specific character. */
+const EMOJI_REPEAT_COOLDOWN_MESSAGES = 3;
+
 /** A flat per-reply ceiling, not a cross-turn cooldown — "emoji frequency"
  * is its own category (distinct from the telepathy-gag/catchphrase markers
  * above, which happen to often be emoji-bearing too). Cheap and orthogonal:
@@ -70,6 +87,11 @@ export interface ExpressionBudget {
   readonly stickerAllowed: boolean;
   readonly catchphraseAllowed: boolean;
   readonly telepathyGagAllowed: boolean;
+  /** Distinct emoji characters that appeared in any of Anya's own last
+   * `EMOJI_REPEAT_COOLDOWN_MESSAGES` messages in this chat — each is on
+   * cooldown until they age out of that window. Empty, not absent, when
+   * nothing is on cooldown, so callers never need an existence check. */
+  readonly recentlyUsedEmoji: readonly string[];
 }
 
 /** Anya's own last few messages in this one chat, most recent first — the
@@ -115,6 +137,18 @@ export function computeExpressionBudget(
     TELEPATHY_GAG_PATTERN.test(m.body),
   );
 
+  // Every distinct emoji across the cooldown window, not just the single
+  // most recent message — a tic that alternates between the last two
+  // replies (👀, then 👀 again two turns later) is exactly as much of a
+  // stamp as five in a row, and a last-message-only check would miss it.
+  const recentlyUsedEmoji = [
+    ...new Set(
+      recentMostRecentFirst
+        .slice(0, EMOJI_REPEAT_COOLDOWN_MESSAGES)
+        .flatMap((m) => m.body.match(EMOJI_PATTERN) ?? []),
+    ),
+  ];
+
   return {
     stickerAllowed:
       sinceSticker === null || sinceSticker >= STICKER_COOLDOWN_MESSAGES,
@@ -124,6 +158,7 @@ export function computeExpressionBudget(
     telepathyGagAllowed:
       sinceTelepathyGag === null ||
       sinceTelepathyGag >= TELEPATHY_GAG_COOLDOWN_MESSAGES,
+    recentlyUsedEmoji,
   };
 }
 
@@ -134,13 +169,21 @@ export function computeExpressionBudget(
 export function buildExpressionDirective(budget: ExpressionBudget): string {
   const line = (label: string, allowed: boolean): string =>
     `- ${label}: ${allowed ? "available" : "not available this turn — used too recently in this chat"}`;
-  return [
+  const lines = [
     "[Expression availability this turn — computed by the system, not a request:",
     line("sticker", budget.stickerAllowed),
     line('"waku waku" / "~nya"', budget.catchphraseAllowed),
     line("telepathy gag (👁️👁️ / \"Anya knows\")", budget.telepathyGagAllowed),
+  ];
+  if (budget.recentlyUsedEmoji.length > 0) {
+    lines.push(
+      `- emoji already used in your last few replies here — pick a different one, or none at all, don't repeat these: ${budget.recentlyUsedEmoji.join(" ")}`,
+    );
+  }
+  lines.push(
     "When something is marked not available, just say the same thing in plain words instead — it isn't a gap to explain or apologise for, simply don't reach for it. If it appears anyway, it will be removed before sending.]",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 /** Whole-phrase removal, safe only because these are detachable flourishes
@@ -178,6 +221,16 @@ export function enforceExpressionBudget(
   let result = text;
   if (!budget.catchphraseAllowed) result = stripPhrase(result, CATCHPHRASE_PATTERN);
   if (!budget.telepathyGagAllowed) result = stripPhrase(result, TELEPATHY_GAG_PATTERN);
+  // A single emoji character, not a phrase — remove just that character
+  // wherever it appears, never the surrounding words (unlike the two
+  // phrase-strips above, an emoji tic is rarely the only content of the
+  // sentence it's stamped onto).
+  for (const emoji of budget.recentlyUsedEmoji) {
+    result = result.split(emoji).join("");
+  }
+  if (budget.recentlyUsedEmoji.length > 0) {
+    result = result.replace(/\s{2,}/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
+  }
   return {
     text: result,
     sticker: budget.stickerAllowed ? sticker : null,

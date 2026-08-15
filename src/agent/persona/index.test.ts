@@ -202,6 +202,7 @@ describe("real character file — flavor leakage and required content", () => {
     expect(chat).toContain("let's not pile on Rahul"); // de-escalates
     expect(chat).toContain("totally normal, totally boring job"); // an in-character joke
     expect(chat).toContain("peeked, 3 open"); // matches a casual sender's own register
+    expect(chat).toContain("promise~nya"); // the only correctly-formed "~nya" example
   });
 
   /**
@@ -220,6 +221,26 @@ describe("real character file — flavor leakage and required content", () => {
       const lower = example.response.toLowerCase();
       for (const word of banned) {
         expect(lower).not.toContain(word);
+      }
+    }
+  });
+
+  /**
+   * Real production bug (2026-08-15): with no shipped example of the
+   * "~nya" flourish to imitate (it sat one slot past FEW_SHOT_COUNT until
+   * this same investigation moved it in — see FEW_SHOT_COUNT's own doc
+   * comment), the model rendered it inconsistently in real chat — a bare
+   * trailing "~" with nothing after it (reads as a cut-off message), or
+   * the two reversed ("nya~"). Guards the shipped *source* examples stay
+   * unambiguous, so a future edit can't quietly reintroduce that gap.
+   */
+  it('every "~" in a messageExamples response is part of a correctly-formed "~nya"', async () => {
+    const persona = await loadPersona();
+    for (const example of persona.messageExamples) {
+      const tildes = example.response.match(/~/g) ?? [];
+      for (const _ of tildes) {
+        expect(example.response).not.toMatch(/nya~/); // reversed
+        expect(example.response).not.toMatch(/~(?!nya)/); // bare, or followed by anything but "nya"
       }
     }
   });

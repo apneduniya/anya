@@ -360,7 +360,87 @@ Application layout — **built** vs *planned*:
   already-live gap — three messages arriving in the same chat used to start three fully concurrent
   turns; `handle-message.ts` now chains each chat's own processing through it (different chats still
   run fully concurrently, only same-chat messages are ordered), in-memory only, same disclosed
-  multi-instance limitation as `message-volume.ts`'s own cooldown state; `chunk-message.ts`
+  multi-instance limitation as `message-volume.ts`'s own cooldown state. **Added 2026-08-15**:
+  `message-batch.ts`'s `createMessageBatcher` debounces rapid same-*sender* bubbles (keyed per
+  `(chatId, senderJid)`, not per chat alone — required for group correctness, since two different
+  people typing near-simultaneously must never be folded into one merged "turn") into one merged
+  turn instead of one per bubble, closing a real, live, user-reported bug: `message-queue.ts` alone
+  only ever guaranteed *order*, never merging, so someone correcting themselves mid-burst got
+  Anya's literal answer to bubble 1 before the correction in bubble 2-4 was ever read — and, in the
+  sharpest form of the same bug, a bare "yes" to a pending write confirmation could be approved and
+  acted on before "wait, no, don't" was even recorded. Verified against real, primary-source prior
+  art before building anything (OpenClaw's own shipped `messages.inbound.debounceMs`, WhatsApp
+  default 5000ms; Hermes Agent's identical proposal citing OpenClaw; a real, running n8n community
+  implementation that itself flags having no max-wait cap): `DEBOUNCE_MS` (5000, resets on every new
+  message) matches OpenClaw's own real WhatsApp default; `MAX_WAIT_MS` (25000) is this codebase's
+  own addition on top of every source found, closing the exact gap the n8n writeup admits it
+  doesn't solve — a continuous run of messages still gets a reply within a bounded time rather than
+  the debounce timer resetting forever. An image or voice note bypasses batching and flushes
+  immediately (matches OpenClaw's own real, documented choice — a distinct, complete thought,
+  unlike a rapid-fire run of short text corrections). `mergeBatchMessages` collapses a batch into
+  one synthetic `InboundMessage` for the trigger gate and `runTurn` (identity fields — id, image,
+  voiceNote, etc. — from the *last* bubble, same "most recent message for reply threading"
+  convention OpenClaw uses; `isMentioned`/`isCommand` OR'd across the whole group instead, so a
+  mention or command anywhere in a burst still counts). **`repliedTo`/`mentionedJids` took four
+  rounds to get right** (Greptile P1 four times over, PR #20's own review, all confirmed real, all
+  fixed the same day). Round one: a `{ ...last, ... }` spread alone silently erased a genuine reply-quote to
+  Anya the moment it was followed by even one plain, unquoted bubble in the same burst, since the
+  *last* bubble's own `repliedTo` is `null` in that case — fixed by taking the first non-null one
+  in the batch instead. Round two, on that same fix: `triggers.ts`'s `createReplyToAnyaRule` checks
+  `replied.isFromMe` *after* resolving the accessor, so grabbing the first non-null `repliedTo`
+  regardless of *who* it targets broke a different real case — quoting some other participant
+  first, then genuinely quoting Anya in a later bubble in the same window; the first (non-Anya)
+  quote resolved and made the rule exit before it ever saw the later, genuine one. Round three, on
+  round two's own fix: the rule *also* requires `replied.text !== null` right after the `isFromMe`
+  check (nothing left to judge directedness against for a sticker Anya sent, say) — stopping at the
+  first `isFromMe: true` match regardless of whether it had text meant a bubble quoting an earlier
+  *textless* Anya message, followed by one genuinely quoting a *later*, text-bearing Anya message,
+  still returned the textless one first, masking the one quote the rule could actually evaluate.
+  Since `RepliedToAccessor` is deliberately lazy (resolving it means reading zaileys' own
+  quoted-message context), merging can't know synchronously which bubble replied to Anya
+  specifically — `mergedRepliedTo` defers that resolution, trying each bubble's own accessor in
+  arrival order and returning the first one that resolves to **both** `isFromMe: true` and real
+  text, falling back to whichever resolved first only if none did (preserving the original
+  single-bubble "replied to a human, not Anya" no-op). Round four, a level up from all three: found
+  `mentionedJids` has exactly **one** real consumer anywhere in this codebase — `createReplyToAnyaRule`'s
+  own pre-filter, `message.mentionedJids.some(jid => jid !== ANYA_CONTACT_JID)`, checked
+  *synchronously, before* `repliedTo()` is ever resolved — and that pre-filter's whole premise ("does
+  *this* reply-quote's message also explicitly mention someone else, meaning it's probably not meant
+  for Anya") only makes sense correlated within one original message. A blind union across the whole
+  batch broke that: a bubble genuinely, cleanly replying to Anya, plus a completely unrelated bubble
+  mentioning some other participant, unioned that JID in and made the synchronous pre-filter bail
+  before the clean reply-quote was ever even resolved. Fixed by restricting the union to bubbles that
+  themselves carry a `repliedTo` — a plain bubble with no reply-quote of its own has nothing to do
+  with this rule's correlation and must not poison an unrelated reply elsewhere in the burst.
+  Disclosed as still imperfect rather than claimed complete: a *different* reply-quoting bubble that
+  mentions the very person *it* replied to can still poison an otherwise-clean Anya reply in a third
+  bubble — fully closing that needs correlating with whichever bubble's `repliedTo` the async
+  resolution actually selects as the winner, which the rule's synchronous, pre-resolution pre-filter
+  structurally can't do; not fixed, since nothing has reported it and the codebase's own repeated
+  lesson from rounds one through three is not to chase an unreported, more contrived nesting on
+  spec. `handle-message.ts`'s
+  `handleIncomingMessage` records + captures each raw bubble immediately as before (archive fidelity
+  unaffected — only *when a turn starts* and *what text feeds it* changed), then hands each bubble
+  to the batcher; the extracted `processTurnForBatch` (previously inlined in `handleIncomingMessage`
+  itself) is everything past that point — trigger gate onward — now operating on a `BatchGroup`. Read
+  receipts are marked per raw bubble (`for (const e of entries) markRead(e.message)`), not once for
+  the merged message, since the merged message shares only the *last* bubble's own read-receipt key.
+  **Disclosed, accepted trade-off, not fixed** (Greptile P1, same review, confirmed real — see the
+  module's own doc comment for the full reasoning): `message-queue.ts`'s original guarantee — every
+  message in a chat gets its turn strictly in arrival order, regardless of sender — no longer fully
+  holds, because a pending batch only reserves its place in that shared queue at *flush* time, not
+  at its first bubble's own arrival time; a different sender's message that arrives later but
+  resolves sooner (an image, a bypassing message, a shorter-still-pending batch) can be replied to
+  first. Deliberately left as a trade-off rather than "fixed" by reserving each batch's queue slot
+  on arrival — that would force every *unrelated* sender's message in the same chat to wait behind
+  however long the first sender's own debounce/max-wait takes (up to 25s), which is a real,
+  guaranteed latency regression traded for a rare, mostly-harmless reply-order inversion — a worse
+  swap, not a fix. What still fully holds, unchanged: no two turns for the same chat ever run
+  concurrently — this module only changes *when* a task is added to `messageQueue`, never whether
+  its serialization is respected. Also disclosed, accepted side effect: `message-volume.ts`'s
+  rolling counter now increments once per merged turn rather than once per bubble — judged the more
+  accurate read of "one conversational event" for a cost-control heuristic already off by default,
+  not a bug. `chunk-message.ts`
   (plan 0005 Phase 8) is `chunkMessage`, splitting a reply only when it exceeds one real WhatsApp
   bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
   unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
