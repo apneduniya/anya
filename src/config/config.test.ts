@@ -265,4 +265,33 @@ describe("messageBatching config defaults", () => {
       loadConfig({ ...minimal, ANYA_MESSAGE_MAX_WAIT_MS: "0" }),
     ).toThrow();
   });
+
+  it("rejects maxWaitMs < debounceMs — an inverted pair silently disables debouncing rather than erroring at runtime (Greptile P2)", () => {
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        ANYA_MESSAGE_DEBOUNCE_MS: "5000",
+        ANYA_MESSAGE_MAX_WAIT_MS: "1000",
+      }),
+    ).toThrow(/ANYA_MESSAGE_MAX_WAIT_MS must be >= ANYA_MESSAGE_DEBOUNCE_MS/);
+  });
+
+  it("accepts maxWaitMs === debounceMs (the boundary, not an inversion)", () => {
+    const config = loadConfig({
+      ...minimal,
+      ANYA_MESSAGE_DEBOUNCE_MS: "5000",
+      ANYA_MESSAGE_MAX_WAIT_MS: "5000",
+    });
+    expect(config.messageBatching.debounceMs).toBe(5000);
+    expect(config.messageBatching.maxWaitMs).toBe(5000);
+  });
+
+  it("rejects a value beyond Node's real setTimeout range, which would silently fire almost immediately instead of waiting", () => {
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        ANYA_MESSAGE_MAX_WAIT_MS: "2147483648",
+      }),
+    ).toThrow(/setTimeout range/);
+  });
 });
