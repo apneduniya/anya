@@ -222,6 +222,20 @@ export function handleIncomingMessage(
       deps.configuredOrganiserDmJid !== null &&
       message.chatId === deps.configuredOrganiserDmJid;
 
+    // A "Creator" contact (`organizations.creatorContacts`) gets the same
+    // DM admission and mention-free treatment as the organiser DM.
+    // `creatorContacts` stays a capability no-op — `resolveAccess` never
+    // reads it, only `agent/context.ts`'s presentation layer does — but
+    // *whether a session opens at all* for a bare DM is a cost-control
+    // decision (rule 6), not an authorization one, so there is no reason
+    // someone Anya already calls "Creator" should face a stricter DM-mention
+    // bar than an ordinary group member does below.
+    const isFromCreatorContact =
+      !message.isGroup &&
+      message.chatId === message.senderJid &&
+      (deps.organization?.creatorContacts.includes(message.senderJid) ??
+        false);
+
     // Any member of a configured group may DM her, not just the organiser.
     //
     // Until now every DM but the organiser's was dropped here, silently, which
@@ -235,10 +249,12 @@ export function handleIncomingMessage(
     // DM her on their next message, the same rule `scope/visible.ts` applies to
     // reading a group's memories. An unknown number gets silence rather than a
     // refusal — a stranger should learn nothing about whether this deployment
-    // exists.
+    // exists. Skipped outright (no DB round trip) when the organiser/creator
+    // checks above already admitted this sender.
     const isFromKnownMemberDm =
       !message.isGroup &&
       !isFromOrganiserDm &&
+      !isFromCreatorContact &&
       message.chatId === message.senderJid &&
       (await loadGroupMemberships(deps.db, message.senderJid)).size > 0;
 
@@ -260,7 +276,12 @@ export function handleIncomingMessage(
       return;
     }
 
-    if (!isFromConfiguredGroup && !isFromOrganiserDm && !isFromKnownMemberDm) {
+    if (
+      !isFromConfiguredGroup &&
+      !isFromOrganiserDm &&
+      !isFromCreatorContact &&
+      !isFromKnownMemberDm
+    ) {
       return;
     }
 
@@ -268,13 +289,19 @@ export function handleIncomingMessage(
     // requiring "@anya" there is the reason ordinary back-and-forth kept
     // stalling — including a plain "yes" answering her own question. Groups keep
     // the full trigger discipline, which is where the social and cost problem
-    // actually lives.
+    // actually lives. This applies equally to the organiser DM and any
+    // "Creator" contact, not just an ordinary group member's DM — none of
+    // them should need to type a mention or a `/` command to have a plain
+    // back-and-forth.
     //
-    // The cap is what replaces the mention as cost control. One person cannot
-    // run up an unbounded number of sessions by messaging her repeatedly, and
-    // going over it is said out loud rather than met with silence — being
-    // ignored by a bot you were just talking to reads as broken.
-    if (isFromKnownMemberDm) {
+    // The cap is what replaces the mention as cost control, and for the same
+    // reason it must cover all three: removing the mention requirement removes
+    // the one thing that used to bound how many sessions a single DM could
+    // open. One person cannot run up an unbounded number of sessions by
+    // messaging her repeatedly, and going over it is said out loud rather than
+    // met with silence — being ignored by a bot you were just talking to reads
+    // as broken.
+    if (isFromOrganiserDm || isFromCreatorContact || isFromKnownMemberDm) {
       const recentDms = deps.dmVolumeTracker.recordAndCount(
         deps.clock,
         message.chatId,
@@ -357,11 +384,13 @@ export function handleIncomingMessage(
       );
     }
 
-    // The organiser DM has no "tag her explicitly" convention to begin with
-    // — it keeps the original bare trigger, never the rule pipeline. A
-    // group message runs the full pipeline (ADR 0013), whose first rule
-    // (`mentionOrCommandRule`) always wins outright at zero cost, same as
-    // today, before any later, more expensive rule gets a turn.
+    // None of the three mention-free DM paths (organiser, Creator, known
+    // group member) run the group rule pipeline — a DM is a two-party chat
+    // with nobody else to address, so there's no "tag her explicitly"
+    // convention to begin with. A group message runs the full pipeline (ADR
+    // 0013), whose first rule (`mentionOrCommandRule`) always wins outright
+    // at zero cost, same as today, before any later, more expensive rule
+    // gets a turn.
     let triggered: boolean;
     if (isFromConfiguredGroup) {
       const recentMessageCount = deps.volumeTracker.recordAndCount(
@@ -385,7 +414,11 @@ export function handleIncomingMessage(
       }
       triggered = verdict.triggered;
     } else {
-      triggered = isFromKnownMemberDm || isTriggered(message);
+      triggered =
+        isFromOrganiserDm ||
+        isFromCreatorContact ||
+        isFromKnownMemberDm ||
+        isTriggered(message);
     }
     if (!triggered && !awaitingReply) return;
 
