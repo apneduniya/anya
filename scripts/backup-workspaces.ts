@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger({
     level: config.logLevel,
-    pretty: config.nodeEnv === "development",
+    pretty: config.logPretty,
   });
 
   const r2Config = {

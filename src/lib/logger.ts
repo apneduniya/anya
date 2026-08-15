@@ -47,8 +47,23 @@ export function createLogger(opts: { level: string; pretty: boolean }): Logger {
   return pino({
     level: opts.level,
     redact: { paths: REDACT_PATHS, censor: "[redacted]" },
+    // `pino/file` (the previous value here) is NOT a pretty-printer — it's
+    // just a different write mechanism (a worker thread writing to an fd)
+    // for the exact same raw JSON pino always produces. A real human-facing
+    // format needs `pino-pretty` specifically (found in review 2026-08-15,
+    // triggered by a real complaint that "pretty" logs looked identical to
+    // plain JSON — because they were).
     ...(opts.pretty
-      ? { transport: { target: "pino/file", options: { destination: 1 } } }
+      ? {
+          transport: {
+            target: "pino-pretty",
+            options: {
+              colorize: true,
+              translateTime: "SYS:HH:MM:ss",
+              ignore: "pid,hostname",
+            },
+          },
+        }
       : {}),
   });
 }

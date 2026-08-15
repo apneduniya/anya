@@ -785,7 +785,25 @@ Match the sibling `rocky` repo so the team moves between them without friction:
   host, verified directly: the spawned CLI subprocess never gets an explicit `cwd` override
   (`vendor/rocky-proxy/claude-cli/src/session.ts`/`transport.ts`), so it inherits its parent Node
   process's own cwd — `/app` in the container, the repo root on the host — the same relative path
-  resolving to the same bind-mounted directory either way.
+  resolving to the same bind-mounted directory either way. `scripts/start.sh` also gained
+  `ANYA_LOCAL_MODE=host` (`make start MODE=host`): a fully-supported bare-metal alternative to
+  Docker for local runs, plus `make pros-cons` printing an honest comparison rather than a default
+  opinion baked in silently — bare-metal needs no separate `claude-cli` login and has no build
+  step; Docker's one concrete advantage is containing `Bash` to bind-mounted paths if `use_shell`
+  is ever granted to a role tier (nobody has it today). **Also found the same day**:
+  `src/lib/logger.ts`'s `pretty` option had never actually worked — it used `pino/file` (a
+  different *write mechanism* for the same raw JSON pino always produces), not `pino-pretty` (not
+  even a dependency), so "pretty" logs looked byte-for-byte identical to plain ones. Fixed by
+  wiring the real `pino-pretty` transport (colorized, human-timestamped, `pid`/`hostname`
+  suppressed) and, in the same pass, **decoupling it from `NODE_ENV`** into its own `LOG_PRETTY`
+  config field — `nodeEnv === "development"` was the previous condition, but `nodeEnv` also gates a
+  real safety check (`tools/pipedream/index.ts`'s `resolveEnvironment`, refusing to build a server
+  config when `PIPEDREAM_ENVIRONMENT` doesn't match `NODE_ENV`), so flipping it just for readable
+  logs would have risked breaking that unrelated check — "I want readable terminal output" and
+  "this is a production deployment" are orthogonal, and a real `NODE_ENV=production` run on your
+  own machine is exactly the case that needs both at once. Verified live: real ANSI color codes in
+  the raw output bytes, confirmed only after realizing a stale `dist/index.js` (built before this
+  fix) was masking it on the first attempt.
 - `agents/workflows/vm-migration.md` - same-day redeploy to a replacement VM (ADR 0004 constraint 3)
 - `agents/workflows/secret-rotation.md` - rotating every credential Anya holds, ordered so nothing goes dark mid-rotation
 - ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer
