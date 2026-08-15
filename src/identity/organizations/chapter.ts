@@ -20,7 +20,7 @@ const profile: OrganizationProfile = {
   // address them as "Creator" in chat (agents/product/persona.md). Add your
   // own WhatsApp JID here once you know it (e.g. after your first message
   // arrives and gets logged), or leave empty:
-  // creatorContacts: ["919800000000@s.whatsapp.net"],
+  creatorContacts: ["918017806837@s.whatsapp.net"],
 
   domains: [
     { slug: "web-dev", name: "Web Development", category: "tech" },

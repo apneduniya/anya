@@ -57,7 +57,19 @@ ENV NODE_ENV=production
 # personal/work CLAUDE_CONFIG_DIR (that directory holds that person's entire
 # Claude Code history across every project, not just Anya) — a fresh,
 # dedicated directory containing nothing but this one login.
-RUN npm install -g @anthropic-ai/claude-code
+#
+# Pinned to an exact version (Greptile P2, found in review 2026-08-15) —
+# unpinned, `docker compose build` re-run against the identical repo commit
+# could silently install a different CLI release each time, with nothing in
+# the repo to explain a resulting behavior change. Same precedent this repo
+# already sets for `zaileys` in package.json (an exact "4.8.5", the only
+# dependency without a caret range): a vendor whose precise version
+# behavior something here depends on exactly, not a normal semver-range
+# dependency. `2.1.233` is the version verified working against this
+# codebase's vendored `vendor/rocky-proxy/claude-cli/` wrapper this session
+# (matches the host's own installed CLI exactly) — bump deliberately, as a
+# reviewable diff, not implicitly on every rebuild.
+RUN npm install -g @anthropic-ai/claude-code@2.1.233
 
 # Full node_modules (including devDependencies) is copied deliberately, not
 # `pnpm prune --prod` — `docker compose exec anya pnpm <script>` (db:migrate,
