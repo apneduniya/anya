@@ -41,8 +41,30 @@
  * folded into one merged "turn", or Anya would be reacting to two unrelated
  * people's messages as if they were one train of thought.
  *
- * Disclosed, accepted side effect: `message-volume.ts`'s per-chat rolling
- * counter (feeding the opt-in relevance classifier's volume cap, default
+ * Disclosed, accepted trade-off (Greptile P1, PR #20's own review, confirmed
+ * real): `message-queue.ts`'s original guarantee — every message arriving in
+ * a chat gets its turn strictly in arrival order, regardless of sender — no
+ * longer fully holds once a message is deferred into a pending batch. A
+ * batch's own eventual flush only reserves its place in that shared queue
+ * at *flush* time (whenever its debounce/max-wait resolves), not at the
+ * *first* bubble's own arrival time — so a different sender's message that
+ * arrives later but resolves sooner (an image, a bypassing message, or a
+ * batch with a shorter wait already in progress) can be replied to before
+ * an earlier-arrived-but-still-debouncing sender's own turn ever starts.
+ * Deliberately not "fixed" by reserving each batch's queue slot immediately
+ * on arrival: doing so would force every *unrelated* sender's message in
+ * the same chat to wait behind however long the first sender's own
+ * debounce/max-wait takes to resolve (up to 25s) — trading a rare, mostly
+ * harmless reply-order inversion for a real, guaranteed latency hit on
+ * every other person's message, which is a worse regression than the one
+ * it would fix. What the queue still fully guarantees, unchanged: no two
+ * turns for the same chat ever run concurrently (this module never removes
+ * a task from `messageQueue`'s serialization, it only changes *when* one is
+ * added to it) — only reply *order* across different senders' independent
+ * bursts is now best-effort, not strict.
+ *
+ * `message-volume.ts`'s per-chat rolling counter (feeding the opt-in
+ * relevance classifier's volume cap, default
  * off) is recorded once per merged *turn* in `handle-message.ts`, not once
  * per raw bubble — a debounced burst of several quick corrections from one
  * person now counts as one increment of "chat activity" instead of several.
@@ -141,6 +163,14 @@ export interface MessageBatcher {
  * across the whole group instead: a mention or command anywhere in a burst
  * should count for the merged turn, not only if it happened to land in the
  * final bubble.
+ *
+ * `repliedTo` is the **first** non-null one found in the group, not the
+ * last (Greptile P1, PR #20's own review, verified real): someone replying
+ * to one of Anya's messages, then sending an unquoted follow-up a moment
+ * later, would otherwise merge into a message whose `repliedTo` came from
+ * that plain follow-up — `null` — silently erasing the exact reply-quote
+ * `triggers.ts`'s `createReplyToAnyaRule` needs to fire at all, even though
+ * the reply-quote genuinely happened, earlier in this same burst.
  */
 export function mergeBatchMessages(group: BatchGroup): InboundMessage {
   const last = group[group.length - 1]!.message;
@@ -155,8 +185,11 @@ export function mergeBatchMessages(group: BatchGroup): InboundMessage {
   const mentionedJids = [
     ...new Set(group.flatMap((entry) => entry.message.mentionedJids)),
   ];
+  const repliedTo =
+    group.find((entry) => entry.message.repliedTo !== null)?.message
+      .repliedTo ?? null;
 
-  return { ...last, text, isMentioned, isCommand, mentionedJids };
+  return { ...last, text, isMentioned, isCommand, mentionedJids, repliedTo };
 }
 
 export function createMessageBatcher(

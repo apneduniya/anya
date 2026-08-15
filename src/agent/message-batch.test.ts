@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { createMessageBatcher, type BatchedMessage } from "./message-batch.js";
+import {
+  createMessageBatcher,
+  mergeBatchMessages,
+  type BatchedMessage,
+} from "./message-batch.js";
 import type { Clock } from "../lib/time.js";
-import type { InboundImage } from "../transport/types.js";
+import type { InboundImage, RepliedToAccessor } from "../transport/types.js";
 import { toJid } from "../transport/jid.js";
 
 function fixedClock(at: number): Clock {
@@ -16,6 +20,7 @@ function entry(overrides: {
   isCommand?: boolean;
   mentionedJids?: string[];
   image?: InboundImage | null;
+  repliedTo?: RepliedToAccessor | null;
 } = {}): BatchedMessage {
   const message = {
     id: "provider-id",
@@ -31,7 +36,7 @@ function entry(overrides: {
     isMentioned: overrides.isMentioned ?? false,
     isCommand: overrides.isCommand ?? false,
     mentionedJids: (overrides.mentionedJids ?? []).map(toJid),
-    repliedTo: null,
+    repliedTo: overrides.repliedTo ?? null,
     sentAt: new Date(0),
     readReceiptKey: null,
     raw: null,
@@ -161,5 +166,39 @@ describe("createMessageBatcher", () => {
     const bareEntry = entry({ text: null });
     const groups = batcher.submit(fixedClock(0), bareEntry);
     expect(groups).toEqual([[bareEntry]]);
+  });
+});
+
+describe("mergeBatchMessages", () => {
+  // Greptile P1, PR #20's own review, verified real: `{ ...last, ... }`
+  // alone would take `repliedTo` from the *last* bubble — usually `null`
+  // for a plain unquoted follow-up — silently erasing a genuine reply-quote
+  // that happened earlier in the same burst, which `createReplyToAnyaRule`
+  // needs to fire at all.
+  it("keeps an earlier bubble's reply-quote even when the last bubble in the batch has none", () => {
+    const replyAccessor: RepliedToAccessor = async () => null;
+    const replyToAnya = entry({ text: "wait", repliedTo: replyAccessor });
+    const plainFollowUp = entry({ text: "actually nvm" });
+    const merged = mergeBatchMessages([replyToAnya, plainFollowUp]);
+    expect(merged.repliedTo).toBe(replyAccessor);
+    expect(merged.text).toBe("wait\nactually nvm");
+  });
+
+  it("stays null when nothing in the batch was a reply-quote", () => {
+    const merged = mergeBatchMessages([
+      entry({ text: "one" }),
+      entry({ text: "two" }),
+    ]);
+    expect(merged.repliedTo).toBeNull();
+  });
+
+  it("uses the first reply-quote found when more than one bubble in the batch has one", () => {
+    const first: RepliedToAccessor = async () => null;
+    const second: RepliedToAccessor = async () => null;
+    const merged = mergeBatchMessages([
+      entry({ text: "one", repliedTo: first }),
+      entry({ text: "two", repliedTo: second }),
+    ]);
+    expect(merged.repliedTo).toBe(first);
   });
 });

@@ -381,14 +381,32 @@ Application layout — **built** vs *planned*:
   one synthetic `InboundMessage` for the trigger gate and `runTurn` (identity fields — id, image,
   voiceNote, etc. — from the *last* bubble, same "most recent message for reply threading"
   convention OpenClaw uses; `isMentioned`/`isCommand`/`mentionedJids` OR'd/unioned across the whole
-  group instead, so a mention anywhere in a burst still counts). `handle-message.ts`'s
+  group instead, so a mention anywhere in a burst still counts). **`repliedTo` is the *first*
+  non-null one found in the batch, not the last** (Greptile P1, PR #20's own review, confirmed
+  real, fixed the same day) — a `{ ...last, ... }` spread alone silently erased a genuine
+  reply-quote to Anya the moment it was followed by even one plain, unquoted bubble in the same
+  burst, since the *last* bubble's own `repliedTo` is `null` in that case — which would have made
+  `triggers.ts`'s `createReplyToAnyaRule` never fire at all for that turn, even though the
+  reply-quote genuinely happened moments earlier in the same batch. `handle-message.ts`'s
   `handleIncomingMessage` records + captures each raw bubble immediately as before (archive fidelity
   unaffected — only *when a turn starts* and *what text feeds it* changed), then hands each bubble
   to the batcher; the extracted `processTurnForBatch` (previously inlined in `handleIncomingMessage`
   itself) is everything past that point — trigger gate onward — now operating on a `BatchGroup`. Read
   receipts are marked per raw bubble (`for (const e of entries) markRead(e.message)`), not once for
   the merged message, since the merged message shares only the *last* bubble's own read-receipt key.
-  Disclosed, accepted side effect (not fixed, see the module's own doc comment): `message-volume.ts`'s
+  **Disclosed, accepted trade-off, not fixed** (Greptile P1, same review, confirmed real — see the
+  module's own doc comment for the full reasoning): `message-queue.ts`'s original guarantee — every
+  message in a chat gets its turn strictly in arrival order, regardless of sender — no longer fully
+  holds, because a pending batch only reserves its place in that shared queue at *flush* time, not
+  at its first bubble's own arrival time; a different sender's message that arrives later but
+  resolves sooner (an image, a bypassing message, a shorter-still-pending batch) can be replied to
+  first. Deliberately left as a trade-off rather than "fixed" by reserving each batch's queue slot
+  on arrival — that would force every *unrelated* sender's message in the same chat to wait behind
+  however long the first sender's own debounce/max-wait takes (up to 25s), which is a real,
+  guaranteed latency regression traded for a rare, mostly-harmless reply-order inversion — a worse
+  swap, not a fix. What still fully holds, unchanged: no two turns for the same chat ever run
+  concurrently — this module only changes *when* a task is added to `messageQueue`, never whether
+  its serialization is respected. Also disclosed, accepted side effect: `message-volume.ts`'s
   rolling counter now increments once per merged turn rather than once per bubble — judged the more
   accurate read of "one conversational event" for a cost-control heuristic already off by default,
   not a bug. `chunk-message.ts`
