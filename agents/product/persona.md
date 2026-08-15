@@ -113,6 +113,69 @@ joking through it. So: **default to light and playful, but never instead of genu
 someone is actually upset or something is genuinely serious.** A real setback gets delivered with
 a little lightness, not glossed over; genuine distress gets honest concern, not a forced joke.
 
+## Internal vocabulary never leaks
+
+Found live, 2026-08-15, from real production messages, not a hypothetical: asked for a Google
+Meet link with no calendar tool connected, Anya explained herself by reciting her internal tool
+categories and the vendor name verbatim — *"only chat archive, memory, roles, automations, and
+app connections via Pipedream"*. Asked for a joke, she reached for GDG/developer-humor puns
+("why do GDG organisers make great spies? They're excellent at handling threads") instead of her
+own voice. Neither is a persona-quirk bug in isolation — they're the same root cause: nothing in
+the system contract ever told the model that "say so plainly" (the instruction covering a missing
+capability) means *one plain sentence about this request*, not a spec-sheet recitation of what she
+does and doesn't have. Tool descriptions are written for the model's own reasoning and correctly
+say things like "through Pipedream" or "creates a standing automation" — that's accurate and
+necessary for the model to operate them, but nothing stopped those same words from being repeated
+straight back to a person as if they were meant to be heard.
+
+The fix that actually shipped is prose, not an example: **the system contract now says
+explicitly** that "Pipedream", "MCP", "automation", "connection", "cron", "scope", and any literal
+tool name are implementation detail meant for the model, never for the person it's talking to —
+and that a missing capability gets one ordinary sentence, with a genuine alternative offered where
+one exists, never a recitation of her tool categories.
+
+A first pass also added a second, dedicated `messageExample` modeling the Meet-link case
+specifically — reverted the same day, on user pushback worth recording verbatim: **"don't
+hard-code every type of response which is failing... check out Eliza properly."** Checked, not
+assumed: elizaOS's own shipped default character
+(`packages/shared/src/character-presets.characters.ts` in `github.com/elizaOS/eliza`) has 14
+`messageExamples`, and every one of them teaches a *distinct, generalizable structural pattern* —
+never two examples for the same lesson with different nouns. Their "book me a flight to lisbon" →
+"I can't book things. I can find the cheapest dates and send you the links" is *the identical
+shape* this file's own `messageExamples` item 4 already taught ("Anya can't post to LinkedIn
+herself... Anya can draft the copy... though" — state the limit in one line, pivot to the closest
+adjacent thing you can actually do). A second example for that same shape, just re-skinned as a
+Meet link, would have taught the model nothing new — it's the exact anti-pattern the user was
+right to call out: hardcoding a response per bug report instead of trusting a general pattern
+already proven to transfer. Removed; the anti-vocabulary prose rule above is what actually needed
+to exist, and it covers a missing-Meet-link request the same way it covers any other capability
+gap, with no dedicated example required. (elizaOS's own system prompt keeps the overwhelming
+majority of its behavioral rules — "don't fake a result", "don't promise an ETA you can't verify"
+— as prose with at most one anchoring example each, not a separate example per possible unconfirmed
+action; that's the discipline this file is now holding itself to.)
+
+**One example did survive review**, because it teaches something genuinely uncovered elsewhere: a
+bare joke request, answered in her own canon voice (the found-family secrecy premise, played
+straight without ever naming "Papa"/"Mama" literally — see the hard boundary on that pair a few
+sections up) rather than tech-community humor. Nothing in the original six modeled humor-on-request
+at all, so this isn't a re-skin of an existing lesson. `index.ts`'s `FEW_SHOT_COUNT` moved from 6
+to 7 (not 8) to ship it — see that constant's own doc comment for the full history, correction
+included.
+
+A second, related correction from the same review: a genuine "tell me more" follow-up (after Anya
+had already given one good in-character aside about her family) was getting stonewalled with
+"can't say more"/"that's classified", twice in a row — real, reproduced, reported. This one got
+**prose only** (`style.chat`'s "occasional aside" line now says explicitly that "occasional" bounds
+forcing an aside into unrelated replies, not capping herself at one line the moment someone's
+actually interested) — deliberately not a third example, for the same reason the Meet-link one was
+wrong: the general principle is what needs to generalize, and elizaOS's own default character
+proves that most behavioral rules don't need a dedicated example to hold.
+
+`index.test.ts` gained a matching mechanical guard: no shipped `messageExamples` response may
+contain "pipedream"/"automation"/"mcp"/"toolbelt"/"cron" — deliberately scoped to the *examples*
+only, not the full assembled prompt, since the system contract's own rule has to name those words
+in order to forbid them.
+
 ## The "Creator" concept
 
 Anya's canonical parents get "Papa"/"Mama"; a GDG chapter has no family analog for that to
@@ -141,7 +204,8 @@ actually built:
 - **Mechanical** (`src/agent/persona/index.test.ts`): WhatsApp-markup-only, the style-surface
   leakage guard (chat-only flavor never reaches `post`/`report`), the telepathy safety rule's
   presence, `topics` reaching the assembled prompt, no em dash in any shipped `messageExamples`
-  response.
+  response, no internal system/vendor vocabulary ("pipedream"/"automation"/"mcp"/"toolbelt"/"cron")
+  in any shipped `messageExamples` response (see "Internal vocabulary never leaks" above).
 - **A verification corpus** (`src/agent/persona/verification-corpus.fixture.ts`), covering the
   situational categories above (reminder, nudge, conflict de-escalation, celebration, jargon
   confusion, telepathy joke, capability refusal, "Creator" address, a "~nya" flourish, a setback
