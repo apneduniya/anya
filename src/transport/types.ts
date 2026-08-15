@@ -158,6 +158,34 @@ export interface InboundAttachment {
   download(): Promise<Buffer>;
 }
 
+/**
+ * The quoted message a reply resolves to, once fetched — see
+ * `RepliedToAccessor`'s own doc comment for why this is lazy. `isFromMe` is
+ * the load-bearing field: it's what lets `agent/triggers.ts`'s
+ * `createReplyToAnyaRule` tell "this replies to Anya's own message" from
+ * "this replies to some other human's message" without needing to correlate
+ * zaileys' own unstable, locally-reproduced message-id hash
+ * (`transport/zaileys/unique-id.ts`) against anything — the resolved quoted
+ * context already carries its own authorship.
+ */
+export interface RepliedToMessage {
+  readonly isFromMe: boolean;
+  /** `null` when the quoted message had no text (an image, a poll, ...). */
+  readonly text: string | null;
+}
+
+/**
+ * Resolves the message this one is a WhatsApp reply-quote of, or `null` if it
+ * isn't a reply at all. Lazy, matching the existing `InboundImage.download()`/
+ * `InboundVoiceNote.download()` convention: don't pay for it on a message
+ * nothing downstream needs it for. Verified cheap in practice — zaileys'
+ * real (bundled, not just `.d.ts`) implementation reads `contextInfo
+ * .quotedMessage`, content WhatsApp's own protocol embeds directly in the
+ * reply's payload, falling back to an in-memory store lookup — no live
+ * network round-trip on the common path.
+ */
+export type RepliedToAccessor = () => Promise<RepliedToMessage | null>;
+
 export interface InboundMessage {
   /**
    * Provider-supplied message id, if the vendor exposed one. Nullable — some
@@ -204,6 +232,24 @@ export interface InboundMessage {
    * it is `identity/`'s trigger-gate input (`src/identity/trigger.ts`).
    */
   readonly isCommand: boolean;
+  /**
+   * Every @-tagged JID on this message, Anya's own included when present —
+   * distinct from `isMentioned` (specifically "was Anya tagged"). Used by
+   * `agent/triggers.ts`'s `createReplyToAnyaRule` as a free pre-filter: an
+   * explicit @-mention of someone else is a stronger, already-computed signal
+   * of the real addressee than a reply-quote to Anya is of her, so that rule
+   * skips its classifier call outright when this contains any JID other than
+   * Anya's own.
+   */
+  readonly mentionedJids: readonly Jid[];
+  /**
+   * `null` when this transport/message shape has no such capability at all
+   * (the `fake`/`mock` adapters, until they add it) — a structurally
+   * different absence from the accessor resolving to `null` at call time
+   * (which means "not a reply", once actually checked). Callers must
+   * distinguish "can't tell" from "checked, and no").
+   */
+  readonly repliedTo: RepliedToAccessor | null;
   readonly sentAt: Date;
   /**
    * Opaque archival payload. Only `repository.ts` reads this, and only to

@@ -120,6 +120,18 @@ describe("a blanked variable means 'use the default', never a degenerate value",
       (c: ReturnType<typeof loadConfig>) => c.safety.maxProactivePerDay,
       3,
     ],
+    [
+      "ANYA_CONTINUATION_SAME_SENDER_WINDOW_MINUTES",
+      (c: ReturnType<typeof loadConfig>) =>
+        c.continuation.sameSenderWindowMinutes,
+      5,
+    ],
+    [
+      "ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD",
+      (c: ReturnType<typeof loadConfig>) =>
+        c.continuation.replyToAnyaThreshold,
+      65,
+    ],
   ])("%s", (key, read, expected) => {
     expect(read(loadConfig({ ...minimal, [key]: "" }))).toBe(expected);
   });
@@ -167,5 +179,24 @@ describe("a blanked variable means 'use the default', never a degenerate value",
     expect(() =>
       loadConfig({ ...minimal, ANYA_RELEVANCE_THRESHOLD: "banana" }),
     ).toThrow();
+  });
+
+  it("rejects a reply-to-Anya threshold of 0, same 'always on by accident' trap as relevance.threshold", () => {
+    expect(() =>
+      loadConfig({ ...minimal, ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD: "0" }),
+    ).toThrow(/replyToAnyaThreshold/);
+  });
+});
+
+describe("continuation config defaults", () => {
+  it("defaults the whole feature off, independent of ANYA_RELEVANCE_ENABLED", () => {
+    const config = loadConfig({ ...minimal, ANYA_RELEVANCE_ENABLED: "true" });
+    expect(config.continuation.enabled).toBe(false);
+  });
+
+  it("defaults the two sub-rules on, so enabling the master switch enables both", () => {
+    const config = loadConfig(minimal);
+    expect(config.continuation.sameSenderEnabled).toBe(true);
+    expect(config.continuation.replyToAnyaEnabled).toBe(true);
   });
 });

@@ -145,6 +145,8 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     attachment: null,
     isMentioned: true,
     isCommand: false,
+    mentionedJids: [],
+    repliedTo: null,
     sentAt: new Date(),
     raw: {},
     ...overrides,

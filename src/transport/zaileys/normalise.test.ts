@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractRepliedToAccessor,
   toInboundAttachment,
   toInboundDelete,
   toInboundImage,
   toInboundMessage,
   toInboundVoiceNote,
+  toMentionedJids,
   toMessageKind,
 } from "./normalise.js";
 import type { ParsedDeletePayload, ParsedMessageContext } from "./schema.js";
@@ -25,6 +27,7 @@ function fixture(
     isTagMe: false,
     isPrefix: false,
     timestamp: 1_755_000_000_000,
+    mentions: [],
     ...overrides,
   };
 }
@@ -136,6 +139,103 @@ describe("toInboundMessage", () => {
       media: { type: "image", mimetype: "image/jpeg", buffer: download },
     });
     expect(message?.image?.mimeType).toBe("image/jpeg");
+  });
+
+  it("maps mentions to mentionedJids", () => {
+    const message = toInboundMessage(
+      fixture({
+        mentions: [
+          "919876543210@s.whatsapp.net",
+          "919000000001@s.whatsapp.net",
+        ],
+      }),
+      {},
+    );
+    expect(message?.mentionedJids).toEqual([
+      "919876543210@s.whatsapp.net",
+      "919000000001@s.whatsapp.net",
+    ]);
+  });
+
+  it("defaults mentionedJids to an empty array when nobody was tagged", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.mentionedJids).toEqual([]);
+  });
+
+  it("is null for a raw context with no callable replied function", () => {
+    const message = toInboundMessage(fixture(), {});
+    expect(message?.repliedTo).toBeNull();
+  });
+
+  it("carries a callable repliedTo accessor when the raw context has one", async () => {
+    const message = toInboundMessage(fixture(), {
+      replied: async () => ({ isFromMe: true, text: "Anya's earlier reply" }),
+    });
+    expect(message?.repliedTo).not.toBeNull();
+    await expect(message?.repliedTo?.()).resolves.toEqual({
+      isFromMe: true,
+      text: "Anya's earlier reply",
+    });
+  });
+});
+
+describe("toMentionedJids", () => {
+  it("maps every raw string through toJid", () => {
+    expect(
+      toMentionedJids(["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"]),
+    ).toEqual(["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"]);
+  });
+
+  it("drops (rather than throws on) an entry that isn't a recognised JID", () => {
+    expect(
+      toMentionedJids(["919876543210@s.whatsapp.net", "not-a-jid"]),
+    ).toEqual(["919876543210@s.whatsapp.net"]);
+  });
+
+  it("returns an empty array for an empty input", () => {
+    expect(toMentionedJids([])).toEqual([]);
+  });
+});
+
+describe("extractRepliedToAccessor", () => {
+  it("returns null when the raw context has no replied function at all", () => {
+    expect(extractRepliedToAccessor({})).toBeNull();
+    expect(extractRepliedToAccessor(null)).toBeNull();
+    expect(extractRepliedToAccessor("not an object")).toBeNull();
+  });
+
+  it("resolves null when replied() itself resolves null (not actually a reply)", async () => {
+    const accessor = extractRepliedToAccessor({
+      replied: async () => null,
+    });
+    await expect(accessor?.()).resolves.toBeNull();
+  });
+
+  it("resolves the parsed shape when replied() resolves a well-formed quoted context", async () => {
+    const accessor = extractRepliedToAccessor({
+      replied: async () => ({ isFromMe: false, text: "the original message" }),
+    });
+    await expect(accessor?.()).resolves.toEqual({
+      isFromMe: false,
+      text: "the original message",
+    });
+  });
+
+  it("normalises an empty quoted text to null, same convention as the outer message's own text", async () => {
+    const accessor = extractRepliedToAccessor({
+      replied: async () => ({ isFromMe: false, text: "" }),
+    });
+    await expect(accessor?.()).resolves.toEqual({
+      isFromMe: false,
+      text: null,
+    });
+  });
+
+  it("resolves null (degrades safely) when replied() resolves a structurally malformed shape", async () => {
+    const accessor = extractRepliedToAccessor({
+      replied: async () => ({ isFromMe: "not-a-boolean" }),
+    });
+    await expect(accessor?.()).resolves.toBeNull();
   });
 });
 

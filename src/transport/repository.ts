@@ -9,7 +9,7 @@
  * with a fixed clock and a disposable test database, no vendor and no live
  * process involved.
  */
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
@@ -386,4 +386,76 @@ export async function countMessagesSince(
       ),
     );
   return row?.count ?? 0;
+}
+
+/**
+ * Whether this chat's most recent message (other than the one just recorded)
+ * was Anya replying to `senderJid`, within `since`, with nobody else having
+ * spoken since — the free, DB-backed signal behind
+ * `agent/triggers.ts`'s `createSameSenderContinuationRule`: "Anya's last
+ * action in this chat was replying to this exact person, and this is them
+ * continuing that exchange," as opposed to a fresh, unprompted interjection.
+ *
+ * Ordered by `createdAt` (this process's own insertion order), **not**
+ * `sentAt` — same reasoning as `loadLastOutboundRun`'s own header comment
+ * just above: `sentAt` is WhatsApp's vendor timestamp for an inbound row but
+ * this process's own clock for an outbound one, so the two aren't
+ * comparable, and a delayed delivery or skewed device clock can reorder
+ * them. Insertion order can't drift that way — it's the order this process
+ * actually observed the conversation in, which is exactly the order "did
+ * Anya just reply to this person" needs.
+ *
+ * `excludeMessageId` must be the id `recordInboundMessage` returned for
+ * *this* message. By the time trigger evaluation runs, the current message
+ * is already the most recent row in `messages` for this chat — a query for
+ * "the last message here" without excluding it would always see the current
+ * message itself (never Anya) as most recent, and this would silently never
+ * fire. A `null` (a deduplicated redelivery, `recordInboundMessage` finding
+ * no fresh row to return an id for) has nothing to exclude, so this declines
+ * outright rather than risk exactly that silent-never-fire failure mode.
+ *
+ * **Excludes an automation's own proactive post** (found in code review —
+ * `tools/automations/output-server.ts`'s `post_to_group` calls this same
+ * `recordOutboundMessage`, into this same table, with no field distinguishing
+ * it from a real conversational reply except `sourceVendor: "automation"`).
+ * Without this check, a scheduled automation firing into a group shortly
+ * after some unrelated person's ordinary message would be read as "Anya just
+ * replied to that person" — it did not; it spoke unprompted, on its own
+ * schedule, about whatever the automation reports — and that person's next
+ * unaddressed message would then bypass the shared cooldown believing it was
+ * continuing a conversation that never happened. A real reply's `sourceVendor`
+ * is whichever transport actually sent it (`"zaileys"`, `"mock"`, and any
+ * future adapter — ADR 0002's named `baileys` fallback included) — a
+ * blocklist on `"automation"` specifically, not an allowlist of known
+ * transports, so a new transport adapter needs no change here. If a future
+ * proactive-posting mechanism is added beyond `tools/automations/` (e.g. the
+ * still-unbuilt `src/rules/`), it must tag its own outbound rows distinctly
+ * and be excluded here the same way.
+ */
+export async function isContinuationOfAnyaReply(
+  db: Db,
+  chatId: Jid,
+  senderJid: Jid,
+  since: Date,
+  excludeMessageId: string | null,
+): Promise<boolean> {
+  if (excludeMessageId === null) return false;
+
+  const recent = await db
+    .select({
+      senderJid: messages.senderJid,
+      createdAt: messages.createdAt,
+      sourceVendor: messages.sourceVendor,
+    })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), ne(messages.id, excludeMessageId)))
+    .orderBy(desc(messages.createdAt))
+    .limit(2);
+
+  const [last, secondLast] = recent;
+  if (last === undefined || secondLast === undefined) return false;
+  if (last.senderJid !== ANYA_CONTACT_JID) return false;
+  if (last.sourceVendor === "automation") return false;
+  if (last.createdAt.getTime() < since.getTime()) return false;
+  return secondLast.senderJid === senderJid;
 }

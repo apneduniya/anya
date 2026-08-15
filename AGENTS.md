@@ -19,8 +19,9 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > `agent/` + `tools/pipedream/` + `tools/roles/` + `tools/connections/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
 > images + `transport/mock/` (ADR 0012), an extensible trigger-rule pipeline
-> (`agent/triggers.ts` — mention/command, free name-keyword, opt-in relevance classifier;
-> ADR 0013), `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
+> (`agent/triggers.ts` — mention/command, free same-sender continuation, free name-keyword,
+> classifier-judged reply-to-Anya, opt-in relevance classifier; ADR 0013, amended 2026-08-15 for
+> the two continuation rules), `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
 > (plan 0004 — standing, chat-created automations: a schedule/event trigger, a narrow-tool-surface
 > agent firing, deterministic post-firing sharing), and — **added 2026-08-14, plan 0005 Phases 2
 > and 5** — `src/workspace/` + `tools/workspace/` (a persistent, scope-isolated filesystem
@@ -302,10 +303,56 @@ Application layout — **built** vs *planned*:
   history (`history.ts` — raw, mechanical recall from `messages`, quoted as data never
   instruction; a *different, simpler* thing than full provenance-tracked memory recall, which is
   still a scoped-out gap, see both files' doc comments); `triggers.ts` is the ADR 0013 trigger-rule
-  pipeline (`mentionOrCommandRule`, `createNameKeywordRule`, `createRelevanceClassifierRule`,
-  composed by `buildGroupTriggerSetup`, which reads her name from the character file rather than a
-  literal and puts every soft rule behind the shared `cooldown.ts`); `relevance.ts` is the
-  cheap-model (Haiku) relevance classifier behind the pipeline's paid rule, with the message
+  pipeline (`mentionOrCommandRule`, `createSameSenderContinuationRule`, `createNameKeywordRule`,
+  `createReplyToAnyaRule`, `createRelevanceClassifierRule`, composed by `buildGroupTriggerSetup`,
+  which reads her name from the character file rather than a literal and puts every soft rule
+  *except* the two continuation rules behind the shared `cooldown.ts`). **Added 2026-08-15, ADR
+  0013 amendment ("conversation continuity")**, closing a real reported failure: the shared
+  cooldown blocked every unaddressed follow-up in an ordinary back-and-forth for
+  `ANYA_RELEVANCE_COOLDOWN_MINUTES`, making natural conversation impossible once someone had
+  already said her name once. Two new rules, gated by a separate master switch
+  (`config.continuation`, independent of `config.relevance` — a materially different feature, not
+  a tuning knob on the existing one): `createSameSenderContinuationRule` is free and DB-backed
+  (`transport/repository.ts`'s `isContinuationOfAnyaReply`, ordered by `createdAt` insertion order
+  rather than `sentAt` for the same clock-skew reason `loadLastOutboundRun` already documents) —
+  if the chat's last message (excluding the one just recorded — `TriggerEvalContext
+  .recordedMessageId`, threaded from `handle-message.ts`'s own `sourceMessageId`) was Anya replying
+  to this exact sender, their next message counts as continuing that exchange, and **deliberately
+  bypasses the shared cooldown entirely**: it only ever fires for the one person she just replied
+  to, never a fresh interjection, so it's self-limiting by construction (bounded by its own
+  `sameSenderWindowMinutes` and the same volume cap `relevance.volumeThreshold` already uses,
+  reused not duplicated). Must run *before* `createNameKeywordRule` in the composed list — that
+  rule returns a definitive `{triggered:false, detail:"on cooldown"}` while the shared cooldown is
+  open, and `evaluateTriggers` stops at the first non-null verdict, so running continuation first
+  is what lets it through regardless. `createReplyToAnyaRule` is the classifier-judged rule for a
+  WhatsApp reply-quote to one of Anya's own messages — deliberately **not** an automatic trigger:
+  research confirmed "addressee detection in multi-party conversation" is a genuinely studied,
+  unsolved-at-100%-accuracy NLP problem, and a reply-quote is a strong signal but not proof
+  (WhatsApp lets someone tap "reply" on whatever bubble is on screen while actually addressing a
+  different human — the motivating "Rahul, that's still wrong" case). A free pre-filter skips its
+  classifier call outright, zero cost, when `InboundMessage.mentionedJids` (new field, sourced from
+  zaileys' own already-computed `MessageContext.mentions`) contains any JID other than Anya's own —
+  live-verified, 2026-08-15: `:reply a<N> @Rahul that's still wrong` logged "another person was
+  explicitly @-mentioned" and skipped the classifier entirely, no reply sent. Past that filter it
+  calls `reply-directedness.ts`'s `createReplyDirectednessGate` (a structural mirror of
+  `relevance.ts`'s own gate — same `callOpenAiClassifier` reuse, same fail-safe-to-0 posture, same
+  cooldown-hold-before-await race guard — but *does* consult the shared cooldown, unlike the
+  continuation rule, since a reply-quote isn't necessarily part of an already-active exchange).
+  Live-verified end to end via `pnpm mock:whatsapp`, both real API calls: an ambiguous reply scored
+  30 (below the 65 default threshold, correctly declined — the classifier's own system prompt
+  biases toward caution, "misdirecting a reply meant for someone else is worse than occasionally
+  missing a real one") and an unambiguous one scored 80 and produced a real reply (`rule:
+  reply_to_anya`). `InboundMessage.repliedTo` (new field — a lazy `RepliedToAccessor`, matching the
+  existing `InboundImage.download()` laziness convention) resolves the quoted message's own
+  `isFromMe`/`text`; confirmed by reading zaileys' actual bundled implementation (not just its
+  `.d.ts`) that `replied()` is cheap — it reads `contextInfo.quotedMessage`, content WhatsApp's own
+  protocol embeds directly in a reply's payload, falling back to an in-memory store lookup — never
+  a live network round-trip, so no synchronous pre-check was needed before calling it.
+  `transport/mock/index.ts` gained matching support (`ReceiveMessageInput.mentionedJids`/`replyTo`,
+  a new `replyableMessages` log covering both directions since Anya's own sent messages needed
+  indexing too) and `scripts/mock-whatsapp.ts` a `:reply <N|aN> <text>` REPL command, for exactly
+  this kind of live verification. `relevance.ts` is the
+  cheap-model relevance classifier behind the pipeline's original paid rule, with the message
   JSON-enveloped as data (not a bare user turn, which was steerable by anyone in the group);
   `message-volume.ts` is the
   reusable per-chat rolling-window message counter the paid rule's volume cap reads;
@@ -534,7 +581,7 @@ revisit trigger.
 | 0010 | `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full (source + build) into `vendor/rocky-proxy/`, verified with zero dependency on the sibling rocky repo; Codex is vendored but never registered — its session protocol has no per-session tool-scoping field, so capability-gating would silently no-op on it |
 | 0011 | `agent/`: one fresh rocky-proxy session per turn, never resumed; capability→tool mapping in three independent layers (server omission, `allowedTools`, `PermissionHandler`); a generalized write-confirmation gate (`pending_confirmations`) required before Notion task writes could ship via chat, reusing the same mechanism chat-driven role granting (`tools/roles/`, built) now uses too. Its Notion-specific MCP wiring was superseded by plan 0003 the same reasoning applies to any connected app now — see the ADR's own added note |
 | 0012 | Sticker sending via an enum-constrained `[[sticker:mood]]` text marker in the reply, not an MCP tool call — validated against `agent/persona/stickers/manifest.ts`'s own keys, never free text; lazy-download inbound images (`InboundMessage.image`), mapped onto a closed MIME-type union, never a blind cast; `src/transport/mock/` + `scripts/mock-whatsapp.ts`, a real end-to-end testing environment (real Claude, real Pipedream connections, real DB, mocked WhatsApp only) |
-| 0013 | `chapter_groups` replaces a single `WHATSAPP_GROUP_JID` — one row per WhatsApp group, each optionally domain-scoped, threaded into `identity/access.ts`'s existing domain parameter; an ordered, extensible trigger-rule pipeline (`agent/triggers.ts`) beyond mention/command — a free name-keyword rule, then an opt-in cheap-model relevance classifier gated by both a per-chat cooldown and a message-volume cap, so a busy conversation can't run up classifier cost |
+| 0013 | `chapter_groups` replaces a single `WHATSAPP_GROUP_JID` — one row per WhatsApp group, each optionally domain-scoped, threaded into `identity/access.ts`'s existing domain parameter; an ordered, extensible trigger-rule pipeline (`agent/triggers.ts`) beyond mention/command — a free name-keyword rule, then an opt-in cheap-model relevance classifier gated by both a per-chat cooldown and a message-volume cap, so a busy conversation can't run up classifier cost. **Amended 2026-08-15** ("conversation continuity"): a free, DB-backed same-sender-continuation rule that deliberately bypasses the shared cooldown (self-limiting by construction, not a fresh interjection), and a classifier-judged reply-to-Anya rule for a WhatsApp reply-quote to one of Anya's own messages — a strong signal, not proof, so never an automatic trigger; a free @-mention pre-filter skips its classifier call outright when someone else was explicitly tagged. Both gated behind a separate `config.continuation` master switch, independent of `config.relevance` |
 | 0014 | Vector embeddings for memory recall (`src/embeddings/`, OpenAI `text-embedding-3-small`, 512 dimensions via a dedicated `Embedder` port with a `fake` adapter) — degrades to full-text + trigram when unset, never a required credential |
 | 0015 | One visibility vocabulary (`src/scope/`) for every resource — `TurnScope`/`ResourceScope`/`GrantSubject`, `visibleTo` as the one predicate every scoped read now calls, `insertGrant`/`canShare` as the one share path — replacing three hand-written, already-drifted copies of the same rule (formalizes plan 0001) |
 | 0016 | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it (formalizes plan 0003) |
@@ -578,7 +625,12 @@ These are decisions, not preferences. Changing one requires an ADR in `docs/deci
    deterministic rule (does the message name her) and an opt-in, cooldown- and volume-capped
    cheap-model classifier may also trigger a turn — but the decision itself stays plain code
    (a threshold comparison), never the classifier's own opinion. This is both a social and a
-   cost control.
+   cost control. **Amended again 2026-08-15**: a free, DB-backed rule (is this the same sender
+   Anya just replied to, continuing that exchange) deliberately bypasses the per-chat cooldown —
+   it is self-limiting by construction, not a fresh unprompted interjection, so the cooldown's own
+   purpose doesn't apply to it — and a classifier-judged rule decides whether a WhatsApp
+   reply-quote to one of Anya's own messages is genuinely meant for her, never treating the
+   reply-quote itself as proof.
 7. ~~**Listening is behind one interface with swappable adapters.**~~ **Retired 2026-08-14** —
    the `ListeningProvider` port it named was never built; removed alongside `social/listen/`.
    Vendor-mortality risk (the Proxycurl precedent, research §21) is still real; rule 11 below

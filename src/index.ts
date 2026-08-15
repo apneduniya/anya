@@ -259,7 +259,7 @@ async function start({
   );
 
   const { rules: groupTriggerRules, volumeTracker } =
-    await buildGroupTriggerSetup(config, { clock: systemClock, log });
+    await buildGroupTriggerSetup(config, { clock: systemClock, log, db });
 
   // ADR 0014: the only place an embedding vendor is chosen. `null` when
   // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram

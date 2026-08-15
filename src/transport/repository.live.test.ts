@@ -19,6 +19,7 @@ import { eq } from "drizzle-orm";
 import { toJid } from "./jid.js";
 import {
   ANYA_CONTACT_JID,
+  isContinuationOfAnyaReply,
   recordInboundMessage,
   recordOutboundMessage,
 } from "./repository.js";
@@ -44,6 +45,8 @@ function makeMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
     attachment: null,
     isMentioned: false,
     isCommand: false,
+    mentionedJids: [],
+    repliedTo: null,
     sentAt: new Date(),
     raw: { text: "hello from a live test", isForwarded: false },
     ...overrides,
@@ -254,5 +257,190 @@ describe("recordOutboundMessage (live)", () => {
       where: eq(contacts.jid, ANYA_CONTACT_JID),
     });
     expect(contact?.pushName).toBe("Anya");
+  });
+});
+
+/**
+ * The free, DB-backed signal behind `agent/triggers.ts`'s
+ * `createSameSenderContinuationRule` — see that function's own doc comment
+ * for why `createdAt` (insertion order), not `sentAt`, is what "most recent"
+ * means here.
+ */
+describe("isContinuationOfAnyaReply (live)", () => {
+  const continuationChatId = toJid("120363000000000010@g.us");
+  const otherSenderJid = toJid("919876500001@s.whatsapp.net");
+
+  afterAll(async () => {
+    await handle.db
+      .delete(messages)
+      .where(eq(messages.chatId, continuationChatId));
+    await handle.db.delete(contacts).where(eq(contacts.jid, otherSenderJid));
+  });
+
+  it("is true for a (human, Anya, same human) sequence — them continuing right after her reply", async () => {
+    const since = new Date();
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "anya what's up" }),
+      "zaileys",
+    );
+    await recordOutboundMessage(handle.db, () => new Date(), {
+      chatId: continuationChatId,
+      isGroup: true,
+      body: "not much!",
+      kind: "text",
+      providerMessageId: randomUUID(),
+      sourceVendor: "zaileys",
+    });
+    const followUpId = await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "cool, anyway" }),
+      "zaileys",
+    );
+
+    await expect(
+      isContinuationOfAnyaReply(
+        handle.db,
+        continuationChatId,
+        senderJid,
+        since,
+        followUpId,
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it("is false for a (human, Anya, different human) sequence", async () => {
+    const since = new Date();
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "anya what's up" }),
+      "zaileys",
+    );
+    await recordOutboundMessage(handle.db, () => new Date(), {
+      chatId: continuationChatId,
+      isGroup: true,
+      body: "not much!",
+      kind: "text",
+      providerMessageId: randomUUID(),
+      sourceVendor: "zaileys",
+    });
+    const differentPersonId = await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({
+        chatId: continuationChatId,
+        senderJid: otherSenderJid,
+        senderName: "Someone Else",
+        text: "wait what are we talking about",
+      }),
+      "zaileys",
+    );
+
+    await expect(
+      isContinuationOfAnyaReply(
+        handle.db,
+        continuationChatId,
+        otherSenderJid,
+        since,
+        differentPersonId,
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it("is false outside the time window — Anya's reply is older than `since`", async () => {
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "anya what's up" }),
+      "zaileys",
+    );
+    await recordOutboundMessage(handle.db, () => new Date(), {
+      chatId: continuationChatId,
+      isGroup: true,
+      body: "not much!",
+      kind: "text",
+      providerMessageId: randomUUID(),
+      sourceVendor: "zaileys",
+    });
+    const followUpId = await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "cool, anyway" }),
+      "zaileys",
+    );
+
+    // A window starting in the future can never include a row already
+    // inserted at real wall-clock "now" — deterministic without a sleep.
+    const sinceInTheFuture = new Date(Date.now() + 60_000);
+    await expect(
+      isContinuationOfAnyaReply(
+        handle.db,
+        continuationChatId,
+        senderJid,
+        sinceInTheFuture,
+        followUpId,
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it("is false unconditionally when excludeMessageId is null — a deduplicated redelivery has nothing to exclude", async () => {
+    await expect(
+      isContinuationOfAnyaReply(
+        handle.db,
+        continuationChatId,
+        senderJid,
+        new Date(0),
+        null,
+      ),
+    ).resolves.toBe(false);
+  });
+
+  /**
+   * Greptile P1, caught in review 2026-08-15: an automation's `post_to_group`
+   * (`tools/automations/output-server.ts`) writes an outbound row through the
+   * same `recordOutboundMessage` a real conversational reply uses, with no
+   * field distinguishing the two except `sourceVendor: "automation"`.
+   * Without checking it, a scheduled automation firing right after some
+   * unrelated person's ordinary message would be read as "Anya just replied
+   * to that person" — bypassing the shared cooldown on their next message for
+   * a conversation that never happened.
+   */
+  it("is false when the most recent Anya row is an automation's proactive post, not a reply", async () => {
+    const since = new Date();
+    await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "see you all tomorrow" }),
+      "zaileys",
+    );
+    // An automation firing shortly after — unrelated to the human message
+    // above, and not a reply to anyone.
+    await recordOutboundMessage(handle.db, () => new Date(), {
+      chatId: continuationChatId,
+      isGroup: true,
+      body: "Reminder: submit your talk proposals by Friday.",
+      kind: "text",
+      providerMessageId: randomUUID(),
+      sourceVendor: "automation",
+    });
+    const followUpId = await recordInboundMessage(
+      handle.db,
+      () => new Date(),
+      makeMessage({ chatId: continuationChatId, text: "sounds good" }),
+      "zaileys",
+    );
+
+    await expect(
+      isContinuationOfAnyaReply(
+        handle.db,
+        continuationChatId,
+        senderJid,
+        since,
+        followUpId,
+      ),
+    ).resolves.toBe(false);
   });
 });

@@ -124,6 +124,46 @@ const schema = z.object({
     nameKeywordEnabled: bool.default(true),
   }),
 
+  /**
+   * Conversation continuity, extending ADR 0013 — two further, materially
+   * different reasons a group message with no @mention/command/name-keyword
+   * still deserves a reply: it's the same sender continuing right after
+   * Anya's own last reply (free, DB-backed), or it's a WhatsApp reply-quote
+   * to one of her messages (classifier-judged, since a reply-quote is a
+   * strong signal, not proof — someone can tap "reply" on whatever bubble is
+   * on screen while addressing a different human entirely).
+   *
+   * A separate master switch from `relevance.enabled` on purpose: this is a
+   * materially different feature (never treats an *unrelated* message as
+   * addressed to her, unlike the relevance classifier), not a tuning knob on
+   * the existing one, and an existing deployment should opt in deliberately
+   * rather than inherit new standing behaviour silently on upgrade.
+   */
+  continuation: z.object({
+    enabled: bool.default(false),
+    /** The free same-sender-continuation rule — deliberately bypasses
+     * `relevance.cooldownMinutes` entirely (`agent/triggers.ts`'s
+     * `createSameSenderContinuationRule` doc comment has the full
+     * reasoning): it only ever fires for the one sender Anya just replied
+     * to, never a fresh interjection, so it's self-limiting without needing
+     * the shared anti-spam cooldown. */
+    sameSenderEnabled: bool.default(true),
+    /** How long after Anya's own last reply a same-sender follow-up still
+     * counts as continuing that exchange, rather than a fresh, unrelated
+     * message that happens to come from the same person later. */
+    sameSenderWindowMinutes: blankAsUnset(
+      z.coerce.number().positive().default(5),
+    ),
+    /** The classifier-judged reply-to-Anya rule. */
+    replyToAnyaEnabled: bool.default(true),
+    /** 1-100, same floor-of-1 trap `relevance.threshold` already guards
+     * against: `score >= 0` is always true, so 0 must never silently mean
+     * "always on" — `replyToAnyaEnabled: false` is what turns the rule off. */
+    replyToAnyaThreshold: blankAsUnset(
+      z.coerce.number().int().min(1).max(100).default(65),
+    ),
+  }),
+
   whatsapp: z
     .object({
       sessionDir: defaulted(".wa-session"),
@@ -370,6 +410,13 @@ function read(env: NodeJS.ProcessEnv) {
       volumeThreshold: env.ANYA_RELEVANCE_VOLUME_THRESHOLD,
       volumeWindowMinutes: env.ANYA_RELEVANCE_VOLUME_WINDOW_MINUTES,
       nameKeywordEnabled: env.ANYA_NAME_KEYWORD_TRIGGER_ENABLED,
+    },
+    continuation: {
+      enabled: env.ANYA_CONTINUATION_ENABLED,
+      sameSenderEnabled: env.ANYA_CONTINUATION_SAME_SENDER_ENABLED,
+      sameSenderWindowMinutes: env.ANYA_CONTINUATION_SAME_SENDER_WINDOW_MINUTES,
+      replyToAnyaEnabled: env.ANYA_CONTINUATION_REPLY_TO_ANYA_ENABLED,
+      replyToAnyaThreshold: env.ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD,
     },
     whatsapp: {
       sessionDir: env.WHATSAPP_SESSION_DIR,

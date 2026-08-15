@@ -70,7 +70,9 @@ import {
   syncGroupParticipants,
 } from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
+import { ANYA_CONTACT_JID } from "../src/transport/repository.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
+import type { Jid } from "../src/transport/jid.js";
 import {
   mockContacts,
   mockGroups,
@@ -78,6 +80,36 @@ import {
 } from "../src/transport/mock/fixtures.js";
 
 const SOURCE_VENDOR = "mock";
+
+/**
+ * This mock's own convention for representing @mentions in typed text —
+ * NOT a reproduction of WhatsApp's real @mention wire format (unverified,
+ * out of scope to reproduce exactly), same disclaimer
+ * `ReceiveMessageInput.isMentioned`'s own doc comment already carries.
+ * Distinct from the existing `@anya` → `isMentioned` handling: this is for
+ * `mentionedJids`, the free pre-filter `agent/triggers.ts`'s
+ * `createReplyToAnyaRule` uses to skip its classifier call outright when
+ * someone else was explicitly tagged.
+ */
+function deriveMentionedJids(
+  text: string,
+  people: ReturnType<typeof mockContacts>,
+): Jid[] {
+  const jids: Jid[] = [];
+  for (const match of text.matchAll(/@(\w+)/g)) {
+    const token = match[1];
+    if (token === undefined) continue;
+    if (token.toLowerCase() === "anya") {
+      jids.push(ANYA_CONTACT_JID);
+      continue;
+    }
+    const person = people.find(
+      (p) => p.pushName.toLowerCase() === token.toLowerCase(),
+    );
+    if (person) jids.push(person.jid);
+  }
+  return jids;
+}
 
 /** Set once `connect()` has run, so the top-level failure handler can release
  * the connection on a path that never reaches the REPL's own cleanup. */
@@ -98,14 +130,20 @@ function printCast(
     `  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`,
   );
   process.stdout.write(
-    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :delete <N>  :help  :quit\n" +
+    "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :delete <N>  :reply <N|aN> <text>  :help  :quit\n" +
       "  :tick runs one scheduler pass now (plan 0004 — due/pending automations fire immediately,\n" +
       "  instead of waiting for the real interval).\n" +
       "  :delete <N> simulates the sender of [msg #N] deleting that message for everyone\n" +
       "  (plan 0006 D8) — N is the index printed after each message you sent.\n" +
+      "  :reply <N> <text> sends <text> as a WhatsApp reply-quote to the Nth message a\n" +
+      "  human has sent in this chat (0-indexed, per-chat, per-direction); :reply a<N> <text>\n" +
+      "  replies to the Nth message Anya herself sent in this chat instead — the continuation/\n" +
+      "  reply-to-Anya trigger rules (ADR 0013 amendment) key off which one it is.\n" +
       "Anything else is sent as a message from whoever you're acting as.\n" +
       'Include "@anya" in your message to address her (isMentioned) — a\n' +
-      "message that doesn't address her is correctly ignored, same as real chat.\n\n",
+      "message that doesn't address her is correctly ignored, same as real chat.\n" +
+      'Include "@<pushname>" anywhere in a message to record it in mentionedJids — the\n' +
+      "signal createReplyToAnyaRule's free pre-filter checks before ever calling its classifier.\n\n",
   );
 }
 
@@ -171,7 +209,7 @@ async function main(): Promise<void> {
 
   const configuredGroups = await getChapterGroups(db, organization.id, log);
   const { rules: groupTriggerRules, volumeTracker } =
-    await buildGroupTriggerSetup(config, { clock: systemClock, log });
+    await buildGroupTriggerSetup(config, { clock: systemClock, log, db });
 
   // Real R2 if configured, same as production (ADR 0012: this environment
   // is "real Claude, real Notion, real DB, mocked WhatsApp only") — though
@@ -305,6 +343,14 @@ async function main(): Promise<void> {
         config.relevance.enabled
           ? "on"
           : "off — set ANYA_RELEVANCE_ENABLED=true to try it, needs a real ANTHROPIC_API_KEY"
+      }), ` +
+      `continuation rules (${
+        config.continuation.enabled
+          ? "on — same-sender: " +
+            (config.continuation.sameSenderEnabled ? "on" : "off") +
+            ", reply-to-Anya: " +
+            (config.continuation.replyToAnyaEnabled ? "on" : "off")
+          : "off — set ANYA_CONTINUATION_ENABLED=true to try it"
       }). ` +
       "See ADR 0013.\n",
   );
@@ -440,6 +486,38 @@ async function main(): Promise<void> {
           );
           break;
         }
+        case "reply": {
+          const [target, ...textWords] = rest;
+          const text = textWords.join(" ");
+          if (target === undefined || text.length === 0) {
+            process.stdout.write(
+              "Usage: :reply <N> <text>    (reply to the Nth human message in this chat, 0-indexed)\n" +
+                "       :reply a<N> <text>   (reply to the Nth message Anya sent in this chat, 0-indexed)\n",
+            );
+            break;
+          }
+          const isAnyaTarget = target.toLowerCase().startsWith("a");
+          const index = Number.parseInt(
+            isAnyaTarget ? target.slice(1) : target,
+            10,
+          );
+          if (Number.isNaN(index)) {
+            process.stdout.write(
+              `Invalid reply target: "${target}". Try :help.\n`,
+            );
+            break;
+          }
+          transport.receiveMessage({
+            senderJid: activePerson.jid,
+            chatId: activeChatId,
+            text,
+            isMentioned: text.toLowerCase().includes("@anya"),
+            isCommand: text.startsWith(config.whatsapp.commandPrefix),
+            mentionedJids: deriveMentionedJids(text, people),
+            replyTo: { kind: isAnyaTarget ? "anya" : "human", index },
+          });
+          break;
+        }
         default:
           process.stdout.write(`Unknown command ":${cmd}". Try :help.\n`);
       }
@@ -454,6 +532,7 @@ async function main(): Promise<void> {
       text: line,
       isMentioned,
       isCommand,
+      mentionedJids: deriveMentionedJids(line, people),
     });
   }
 
