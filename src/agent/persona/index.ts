@@ -65,15 +65,24 @@ export async function loadPersona(
  * argument ("examples beat adjectives every time") was being made by a file
  * whose examples mostly never shipped.
  *
- * 6 rather than all 10: persona.md also warns that long persona prompts
- * measurably erode instruction-following, and the last four are the most
- * redundant with the ones above them. The array is hand-ordered so the six
- * that ship cover distinct behaviours — asking for confirmation, completing
- * it, reporting board data verbatim, refusing a capability she doesn't have,
- * the Creator honorific, and de-escalating between people — rather than six
- * variations on looking something up.
+ * 8 rather than all 12 (raised from 6, 2026-08-15): real production
+ * messages showed two confirmed, recurring failures neither of the
+ * original six examples anchored — asked to do something with no tool
+ * behind it at all (a Google Meet link), she recited her internal tool
+ * categories and even the word "Pipedream" verbatim instead of a short,
+ * in-character no; asked for a joke, she reached for GDG/dev-humor puns
+ * instead of her own canon voice. Both got a dedicated example
+ * (`messageExamples` 7-8) rather than folding into an existing one — the
+ * failure was specific enough that a generic "capability refusal" example
+ * (item 4, a *policy* limit: "that's held by the organisers") didn't
+ * generalize to "no tool exists for this at all", and nothing previously
+ * modeled a bare joke request. persona.md's warning that long persona
+ * prompts erode instruction-following is still true, which is why this is
+ * 8, not 12 — the four that still don't ship (retro/telepathy joke, the
+ * poster nudge, the web3 lead lookup, jargon confusion) remain genuinely
+ * more redundant with what already ships than these two were.
  */
-export const FEW_SHOT_COUNT = 6;
+export const FEW_SHOT_COUNT = 8;
 
 /**
  * Layer 1 (operational contract) + layer 2 (voice — bio, adjectives,

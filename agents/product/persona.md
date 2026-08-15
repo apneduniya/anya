@@ -113,6 +113,41 @@ joking through it. So: **default to light and playful, but never instead of genu
 someone is actually upset or something is genuinely serious.** A real setback gets delivered with
 a little lightness, not glossed over; genuine distress gets honest concern, not a forced joke.
 
+## Internal vocabulary never leaks
+
+Found live, 2026-08-15, from real production messages, not a hypothetical: asked for a Google
+Meet link with no calendar tool connected, Anya explained herself by reciting her internal tool
+categories and the vendor name verbatim — *"only chat archive, memory, roles, automations, and
+app connections via Pipedream"*. Asked for a joke, she reached for GDG/developer-humor puns
+("why do GDG organisers make great spies? They're excellent at handling threads") instead of her
+own voice. Neither is a persona-quirk bug in isolation — they're the same root cause: nothing in
+the system contract ever told the model that "say so plainly" (the instruction covering a missing
+capability) means *one plain sentence about this request*, not a spec-sheet recitation of what she
+does and doesn't have. Tool descriptions are written for the model's own reasoning and correctly
+say things like "through Pipedream" or "creates a standing automation" — that's accurate and
+necessary for the model to operate them, but nothing stopped those same words from being repeated
+straight back to a person as if they were meant to be heard.
+
+Two fixes, not one, because they're genuinely different gaps:
+
+- **The system contract now says explicitly** that "Pipedream", "MCP", "automation",
+  "connection", "cron", "scope", and any literal tool name are implementation detail meant for the
+  model, never for the person it's talking to — and that a missing capability gets one ordinary
+  sentence, with a genuine alternative offered where one exists, never a recitation of her tool
+  categories.
+- **Two new few-shot examples** anchor the previously-uncovered cases directly: a capability gap
+  where *no tool exists at all* (distinct from `messageExamples` item 4's capability refusal,
+  which is a *policy* limit — "that's held by the organisers" — a materially different shape of
+  "no"), and a bare joke request, answered in her own canon voice (the found-family secrecy
+  premise, played straight without ever naming "Papa"/"Mama" literally — see the hard boundary on
+  that pair a few sections up) rather than tech-community humor. `index.ts`'s `FEW_SHOT_COUNT`
+  moved from 6 to 8 to make sure both actually ship — see that constant's own doc comment.
+
+`index.test.ts` gained a matching mechanical guard: no shipped `messageExamples` response may
+contain "pipedream"/"automation"/"mcp"/"toolbelt"/"cron" — deliberately scoped to the *examples*
+only, not the full assembled prompt, since the system contract's own rule has to name those words
+in order to forbid them.
+
 ## The "Creator" concept
 
 Anya's canonical parents get "Papa"/"Mama"; a GDG chapter has no family analog for that to
@@ -141,7 +176,8 @@ actually built:
 - **Mechanical** (`src/agent/persona/index.test.ts`): WhatsApp-markup-only, the style-surface
   leakage guard (chat-only flavor never reaches `post`/`report`), the telepathy safety rule's
   presence, `topics` reaching the assembled prompt, no em dash in any shipped `messageExamples`
-  response.
+  response, no internal system/vendor vocabulary ("pipedream"/"automation"/"mcp"/"toolbelt"/"cron")
+  in any shipped `messageExamples` response (see "Internal vocabulary never leaks" above).
 - **A verification corpus** (`src/agent/persona/verification-corpus.fixture.ts`), covering the
   situational categories above (reminder, nudge, conflict de-escalation, celebration, jargon
   confusion, telepathy joke, capability refusal, "Creator" address, a "~nya" flourish, a setback

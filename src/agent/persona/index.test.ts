@@ -200,6 +200,28 @@ describe("real character file — flavor leakage and required content", () => {
     expect(chat).toContain("Anya can't post to LinkedIn herself"); // refuses a capability
     expect(chat).toContain("On it, Creator"); // the Creator honorific
     expect(chat).toContain("let's not pile on Rahul"); // de-escalates
+    expect(chat).toContain("Anya can't spin one up herself"); // no tool at all, plain no
+    expect(chat).toContain("totally normal, totally boring job"); // an in-character joke
+  });
+
+  /**
+   * Real production bug (2026-08-15): asked for something with no tool
+   * behind it at all, Anya recited her internal tool categories and the
+   * word "Pipedream" verbatim — a person has no reason to hear either.
+   * `system`'s own rule against this is only as good as nothing later
+   * undoing it by example; this guards the *shipped few-shot* half of that
+   * fix specifically; the `system` string is deliberately exempt since it
+   * has to name these words in order to forbid them.
+   */
+  it("never uses internal system/vendor vocabulary in a shipped messageExample response", async () => {
+    const persona = await loadPersona();
+    const banned = ["pipedream", "automation", "mcp", "toolbelt", "cron"];
+    for (const example of persona.messageExamples.slice(0, FEW_SHOT_COUNT)) {
+      const lower = example.response.toLowerCase();
+      for (const word of banned) {
+        expect(lower).not.toContain(word);
+      }
+    }
   });
 
   it("states the no-real-mind-reading rule in style.all, so it's cross-surface", async () => {
