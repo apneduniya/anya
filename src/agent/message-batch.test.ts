@@ -219,6 +219,28 @@ describe("mergeBatchMessages", () => {
     expect(resolved?.text).toBe("venue's still open");
   });
 
+  // Greptile P1, round 3: a candidate quote to Anya with no text (a
+  // sticker she sent) still isn't evaluable by createReplyToAnyaRule
+  // (it requires replied.text !== null too) — an earlier textless Anya
+  // quote must not mask a later, genuinely evaluable one.
+  it("skips a textless Anya reply-quote in favor of a later, text-bearing one", async () => {
+    const repliedToStickerFirst = entry({
+      text: "haha",
+      repliedTo: repliesToAnya(null),
+    });
+    const repliedToRealAnswer = entry({
+      text: "wait what about the actual venue",
+      repliedTo: repliesToAnya("venue's still open"),
+    });
+    const merged = mergeBatchMessages([
+      repliedToStickerFirst,
+      repliedToRealAnswer,
+    ]);
+    const resolved = await merged.repliedTo?.();
+    expect(resolved?.isFromMe).toBe(true);
+    expect(resolved?.text).toBe("venue's still open");
+  });
+
   it("resolves to the non-Anya reply when nothing in the batch quoted Anya at all", async () => {
     const merged = mergeBatchMessages([
       entry({ text: "lol", repliedTo: repliesToSomeoneElse() }),

@@ -184,9 +184,11 @@ export interface MessageBatcher {
  * can't synchronously know "which bubble replied to Anya specifically" —
  * `mergedRepliedTo` below defers that resolution, trying each bubble's own
  * accessor in order and returning the first one that actually resolves to
- * `isFromMe: true`; if none do, it falls back to whichever bubble resolved
- * first, preserving the original single-bubble behaviour for "this replied
- * to a human, not Anya" (the rule correctly no-ops on that either way).
+ * `isFromMe: true` **and** carries real text (see its own doc comment for
+ * why both, found on a later review); if none do, it falls back to
+ * whichever bubble resolved first, preserving the original single-bubble
+ * behaviour for "this replied to a human, not Anya" (the rule correctly
+ * no-ops on that either way).
  */
 export function mergeBatchMessages(group: BatchGroup): InboundMessage {
   const last = group[group.length - 1]!.message;
@@ -208,7 +210,18 @@ export function mergeBatchMessages(group: BatchGroup): InboundMessage {
 
 /** See `mergeBatchMessages`'s own doc comment for why this can't just pick
  * one bubble's accessor synchronously. `null` only when nothing in the
- * group was a reply-quote of anything at all. */
+ * group was a reply-quote of anything at all.
+ *
+ * A candidate must be `isFromMe` **and** carry real text (Greptile P1,
+ * round 3, PR #20's own review, verified real): `createReplyToAnyaRule`
+ * itself requires both — `replied.text === null` bails out right after the
+ * `isFromMe` check, since there's no text left to judge directedness
+ * against (a sticker Anya sent, say). The round-2 fix stopped at the first
+ * `isFromMe: true` match regardless of whether it had text, so a bubble
+ * quoting an earlier *textless* Anya message (a sticker) followed by one
+ * genuinely quoting a *later*, text-bearing Anya message would still have
+ * returned the textless one first — masking the one quote the rule could
+ * actually evaluate. */
 function mergedRepliedTo(group: BatchGroup): RepliedToAccessor | null {
   const accessors = group
     .map((entry) => entry.message.repliedTo)
@@ -220,7 +233,9 @@ function mergedRepliedTo(group: BatchGroup): RepliedToAccessor | null {
     let firstResolved: RepliedToMessage | null = null;
     for (const accessor of accessors) {
       const resolved = await accessor();
-      if (resolved !== null && resolved.isFromMe) return resolved;
+      if (resolved !== null && resolved.isFromMe && resolved.text !== null) {
+        return resolved;
+      }
       if (firstResolved === null) firstResolved = resolved;
     }
     return firstResolved;
