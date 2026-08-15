@@ -276,7 +276,13 @@ describe("the write-confirmation gate, walked end to end for share", () => {
       name: "share",
       arguments: {
         memoryId: row.id,
-        target: { kind: "group", label: "Design Guild" },
+        // Plan 0006 D10 — `share` takes `targets`, an array of one or more
+        // targets, not a single `target`. This test predated that change and
+        // was left calling the tool with the old singular shape, which the
+        // real MCP server's `zod` schema now rejects outright
+        // (`expected array, received undefined at targets`) rather than
+        // silently coercing it.
+        targets: [{ kind: "group", label: "Design Guild" }],
         reason: "walked by hand in share-confirmation.live.test",
       },
     });

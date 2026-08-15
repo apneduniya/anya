@@ -252,12 +252,36 @@ export interface InboundMessage {
   readonly repliedTo: RepliedToAccessor | null;
   readonly sentAt: Date;
   /**
+   * The minimal, vendor-neutral key needed to send a real read receipt (the
+   * blue tick) for this specific message — `null` when the adapter can't
+   * produce one (a fabricated/test message, or a vendor shape this adapter
+   * doesn't recognise). Deliberately not the vendor's own message-key type
+   * (rule 11) and deliberately not reused from `id` above: `id` is a one-way
+   * hash (`unique-id.ts`'s `computeZaileysUniqueId`) kept for dedup/delete
+   * correlation, and cannot be reversed back into the real id a read-receipt
+   * call needs. `markRead` is the one consumer.
+   */
+  readonly readReceiptKey: InboundMessageKey | null;
+  /**
    * Opaque archival payload. Only `repository.ts` reads this, and only to
    * produce a sanitised (metadata-only, text stripped) copy for `messages.rawPayload`
    * — see agents/conventions/vendor-adapters.md rule 7 and the schema header comment
    * on `messages` in src/db/schema.ts.
    */
   readonly raw: unknown;
+}
+
+/**
+ * The vendor-neutral triple (+ optional group sender) a real read-receipt
+ * call needs — never the vendor's own message-key type (rule 11). `participant`
+ * is `null` outside a group (WhatsApp's read-receipt protocol only needs it to
+ * disambiguate which group member's message is being acknowledged; a DM's
+ * `remoteJid` already identifies the one other party).
+ */
+export interface InboundMessageKey {
+  readonly remoteJid: string;
+  readonly id: string;
+  readonly participant: string | null;
 }
 
 /**
@@ -328,6 +352,14 @@ export interface TransportCapabilities {
    * could not unsend, because silently failing to retract a leak is worse than
    * admitting it. */
   readonly deleteForEveryone: boolean;
+  /** Can `markRead` actually send a real read receipt (the blue tick) to the
+   * sender? A `false` here (or a `null` `InboundMessage.readReceiptKey`) means
+   * silently doing nothing — there is no degraded substitute, and marking a
+   * message read is cosmetic, never something a caller should have to handle
+   * failing. */
+  readonly readReceipts: boolean;
+  /** Can `setTyping` actually show a "typing…"/"recording…" indicator? */
+  readonly typingIndicator: boolean;
 }
 
 /** Options for `sendAttachment` — a `caption` is meaningful for
@@ -440,6 +472,34 @@ export interface WhatsAppTransport {
     mimeType: string,
     options?: SendAttachmentOptions,
   ): Promise<SendResult>;
+
+  /**
+   * Sends a real read receipt (the blue tick the sender sees) for this one
+   * message — backs `capabilities.readReceipts`. Best-effort, deliberately:
+   * never throws and never returns anything to check, because a failed read
+   * receipt is cosmetic, not a reason to interrupt a turn that would
+   * otherwise succeed. A no-op when `message.readReceiptKey` is `null` (the
+   * adapter couldn't produce one) or the capability is `false`; callers
+   * should still check the flag before bothering to call this at all, same
+   * posture as every other capability-gated method here.
+   */
+  markRead(message: InboundMessage): Promise<void>;
+
+  /**
+   * Shows (or refreshes) a presence indicator in one chat — backs
+   * `capabilities.typingIndicator`. `"composing"` is the ordinary "typing…"
+   * state, `"recording"` its voice-note equivalent; WhatsApp itself expires
+   * either after roughly 10 seconds if nothing refreshes it, so a caller
+   * driving a long-running turn is expected to call this again periodically
+   * rather than once. `"paused"` clears it immediately rather than waiting
+   * out that expiry — used once a reply is about to be sent, so the
+   * indicator doesn't visibly linger past the point it stopped being true.
+   * Best-effort, same posture as `markRead`: never throws.
+   */
+  setTyping(
+    chatId: Jid,
+    presence: "composing" | "recording" | "paused",
+  ): Promise<void>;
 
   /**
    * Fetches the current participant list for a group, with admin flags —

@@ -44,6 +44,30 @@ import { chunkMessage } from "./chunk-message.js";
 import type { Embedder } from "../embeddings/index.js";
 import type { PipedreamConfig } from "../tools/pipedream/index.js";
 
+/**
+ * Length-proportional, clamped pacing between successive bubble/chunk sends
+ * within one turn — short bubbles land around ~600-900ms, long ones cap
+ * around ~2,500ms, matching typical human typing-plus-send cadence without
+ * ever feeling sluggish. `multiplier` is `config.multiBubble.delayMultiplier`
+ * (`0` disables pacing entirely, e.g. in tests) — the one operator-tunable
+ * knob; the base/per-char/cap constants themselves are deliberately not
+ * exposed as public API surface.
+ */
+function computeBubbleDelayMs(charCount: number, multiplier: number): number {
+  const BASE_DELAY_MS = 600;
+  const PER_CHAR_DELAY_MS = 10;
+  const MAX_DELAY_MS = 2500;
+  const raw = Math.min(
+    BASE_DELAY_MS + charCount * PER_CHAR_DELAY_MS,
+    MAX_DELAY_MS,
+  );
+  return Math.round(raw * multiplier);
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export interface MessageHandlerDeps {
   readonly db: Db;
   readonly clock: Clock;
@@ -59,7 +83,13 @@ export interface MessageHandlerDeps {
    * same "exactly what this module's dependency surface uses" posture. */
   readonly transport: Pick<
     WhatsAppTransport,
-    "send" | "sendSticker" | "sendAttachment" | "deleteMessage" | "capabilities"
+    | "send"
+    | "sendSticker"
+    | "sendAttachment"
+    | "deleteMessage"
+    | "capabilities"
+    | "markRead"
+    | "setTyping"
   >;
   /** `messages.sourceVendor` — "zaileys" in production, "mock" for the local
    * testing environment (`scripts/mock-whatsapp.ts`). */
@@ -120,6 +150,18 @@ export interface MessageHandlerDeps {
   readonly usageMonthlyCapUsd: RunTurnDeps["usageMonthlyCapUsd"];
   readonly usageWarnThresholdFraction: RunTurnDeps["usageWarnThresholdFraction"];
   readonly transcriber: RunTurnDeps["transcriber"];
+  readonly multiBubbleEnabled: RunTurnDeps["multiBubbleEnabled"];
+  /** `config.multiBubble.delayMultiplier` — multiplies the length-proportional
+   * pacing delay this file computes between successive sends within one turn
+   * (`0` disables the artificial pacing entirely). Not part of `RunTurnDeps`
+   * — the pacing/typing-indicator loop lives here, not in `turn.ts`. */
+  readonly bubbleDelayMultiplier: number;
+  /** Overridable for tests only — defaults to a real `setTimeout`-based wait.
+   * Same reasoning as every other injectable dependency in this codebase
+   * (`clock`, `classify` overrides elsewhere): the pacing logic between
+   * bubbles is worth testing deterministically and fast, not by actually
+   * waiting real milliseconds. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -437,6 +479,19 @@ export function handleIncomingMessage(
     )
       return;
 
+    // Marked read only here, past both gates above — a message Anya is
+    // silently ignoring (untriggered, or triggered but with nothing to
+    // reply to) never gets a blue tick, the same "the decision to engage is
+    // deterministic code" posture core rule 1 already applies to speaking.
+    // Marking every message in a group read regardless would make her look
+    // like she's watching everything and ignoring most of it, which reads
+    // worse than today's silence, not better. Fire-and-forget: `markRead`
+    // never throws (see the port's own doc comment), and a missing tick is
+    // cosmetic, never worth delaying or failing this turn over.
+    if (deps.transport.capabilities.readReceipts) {
+      void deps.transport.markRead(message);
+    }
+
     // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
     // org-wide group; a domain-tagged group (e.g. "Web3") scopes this one
     // action to that domain in addition to org-wide grants — never instead
@@ -477,6 +532,7 @@ export function handleIncomingMessage(
         usageMonthlyCapUsd: deps.usageMonthlyCapUsd,
         usageWarnThresholdFraction: deps.usageWarnThresholdFraction,
         transcriber: deps.transcriber,
+        multiBubbleEnabled: deps.multiBubbleEnabled,
       },
       {
         senderJid: message.senderJid,
@@ -538,48 +594,78 @@ export function handleIncomingMessage(
     // `retractionNote` alone is enough to send. A reply consisting only of
     // `[[retract]]` strips to empty text, and appending the note inside this
     // branch meant a failed unsend produced total silence — the one outcome the
-    // note exists to prevent.
-    const outgoingText =
-      result.replyText !== null
-        ? result.replyText + retractionNote
-        : retractionNote.length > 0
-          ? retractionNote.trim()
-          : null;
-    if (outgoingText !== null) {
-      // Plan 0005 Phase 8 — split only when the reply genuinely doesn't fit
-      // one WhatsApp bubble (`chunk-message.ts`'s own header on the real,
-      // verified length limits this splits against). Sent strictly in
-      // order, one at a time: WhatsApp has no built-in ordering guarantee
-      // across concurrent sends, and a person reading "(2/3)" before "(1/3)"
-      // arrives would be worse than the wall of text this exists to avoid.
-      // A failed chunk stops the rest from sending — a gap in the middle of
-      // a multi-part reply reads as broken, not as "still coming".
-      for (const chunk of chunkMessage(outgoingText)) {
-        try {
-          const sent = await deps.transport.send(message.chatId, chunk);
-          // Recorded only after a successful send, and only what was actually
-          // delivered — a message that failed to send is not part of the
-          // conversation and must not appear in the next turn's history as
-          // though Anya had said it.
-          await recordOutboundMessage(deps.db, deps.clock, {
-            chatId: message.chatId,
-            isGroup: message.isGroup,
-            body: chunk,
-            kind: "text",
-            providerMessageId: sent.providerMessageId,
-            sourceVendor: deps.sourceVendor,
-          }).catch((err: unknown) => {
+    // note exists to prevent. Attached to the *last* bubble, not the whole
+    // joined text, so it reliably rides with the actual final thing she said
+    // rather than an arbitrary `chunkMessage` cut point.
+    const baseSegments = result.replySegments ?? [];
+    const segments: readonly string[] =
+      retractionNote.length === 0
+        ? baseSegments
+        : baseSegments.length > 0
+          ? [
+              ...baseSegments.slice(0, -1),
+              baseSegments[baseSegments.length - 1] + retractionNote,
+            ]
+          : [retractionNote.trim()];
+
+    if (segments.length > 0) {
+      const sleep = deps.sleep ?? defaultSleep;
+      let isFirstSend = true;
+      // Plan 0005 Phase 8 — nested: each bubble (a `[[break]]`-delimited
+      // segment, `turn.ts`'s own concern) may itself still need
+      // `chunkMessage`'s mechanical length-based split (unchanged, still the
+      // safety net for a single bubble over one WhatsApp bubble's real
+      // limit). Sent strictly in order, one at a time: WhatsApp has no
+      // built-in ordering guarantee across concurrent sends, and a person
+      // reading "(2/3)" before "(1/3)" arrives would be worse than the wall
+      // of text this exists to avoid. A failed chunk stops everything still
+      // queued — a gap in the middle of a multi-part reply reads as broken,
+      // not as "still coming".
+      sendLoop: for (const bubble of segments) {
+        for (const chunk of chunkMessage(bubble)) {
+          if (!isFirstSend) {
+            // Paced regardless of whether this boundary came from
+            // `[[break]]` or from `chunkMessage`'s own overflow split — an
+            // instant burst of back-to-back bubbles is jarring either way.
+            const delayMs = computeBubbleDelayMs(
+              chunk.length,
+              deps.bubbleDelayMultiplier,
+            );
+            if (deps.transport.capabilities.typingIndicator) {
+              await deps.transport.setTyping(message.chatId, "composing");
+            }
+            await sleep(delayMs);
+            if (deps.transport.capabilities.typingIndicator) {
+              await deps.transport.setTyping(message.chatId, "paused");
+            }
+          }
+          try {
+            const sent = await deps.transport.send(message.chatId, chunk);
+            isFirstSend = false;
+            // Recorded only after a successful send, and only what was
+            // actually delivered — a message that failed to send is not
+            // part of the conversation and must not appear in the next
+            // turn's history as though Anya had said it.
+            await recordOutboundMessage(deps.db, deps.clock, {
+              chatId: message.chatId,
+              isGroup: message.isGroup,
+              body: chunk,
+              kind: "text",
+              providerMessageId: sent.providerMessageId,
+              sourceVendor: deps.sourceVendor,
+            }).catch((err: unknown) => {
+              deps.log.error(
+                { err, chatId: message.chatId },
+                "failed to record an outbound reply chunk — it was sent, but won't appear in this chat's history",
+              );
+            });
+          } catch (err: unknown) {
             deps.log.error(
               { err, chatId: message.chatId },
-              "failed to record an outbound reply chunk — it was sent, but won't appear in this chat's history",
+              "agent: failed to send a reply chunk — any remaining chunks are skipped, not sent out of order",
             );
-          });
-        } catch (err: unknown) {
-          deps.log.error(
-            { err, chatId: message.chatId },
-            "agent: failed to send a reply chunk — any remaining chunks are skipped, not sent out of order",
-          );
-          break;
+            break sendLoop;
+          }
         }
       }
     }

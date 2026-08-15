@@ -10,12 +10,14 @@ import type {
   InboundDelete,
   InboundImage,
   InboundMessage,
+  InboundMessageKey,
   InboundVoiceNote,
   MessageKind,
   RepliedToAccessor,
   SupportedImageMimeType,
 } from "../types.js";
 import {
+  messageWithKeySchema,
   repliedMessageContextSchema,
   type ParsedDeletePayload,
   type ParsedMessageContext,
@@ -369,6 +371,52 @@ export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null
   };
 }
 
+/**
+ * Real bug, found live (2026-08-15): `raw` — the original, pre-zod
+ * `MessageContext` instance zaileys hands `client.on("message", ...)` — has
+ * NO `.key` field at all, plain or otherwise. Verified directly against
+ * `node_modules/zaileys/dist/events/context.d.ts`: `MessageContext` exposes
+ * `uniqueId`/`chatId`/`roomId`/etc. and a `message(): WAMessage` **method**,
+ * never a top-level `key`. The earlier version of this function (Greptile
+ * P2's own fix, PR #12) wrongly carried over the *delete* event's payload
+ * shape — `DeletePayload` genuinely does have `.key` at its top level, a
+ * completely different, distinct shape from an ordinary message's context —
+ * and validated `raw` itself against a schema expecting `.key`, which a real
+ * `MessageContext` can never satisfy. The result: `readReceiptKey` was
+ * silently `null` for every real inbound message, and `markRead` (a no-op
+ * on `null`, by design) never actually reached WhatsApp — reproduced
+ * exactly as reported: the typing indicator worked (a wholly separate code
+ * path), the blue tick never appeared, with the account's own Read Receipts
+ * privacy setting confirmed on.
+ *
+ * The real key lives at `raw.message().key` — `message()` is a live method
+ * (Baileys' own `WAMessage`, i.e. `proto.IWebMessageInfo`, which always
+ * carries `key: IMessageKey`), so calling it can't be zod-validated any
+ * more than `extractImageMedia`'s `media.buffer()` can — same category, not
+ * an exception to Greptile's own P2 finding. Only the *result* of that call
+ * — `WAMessage.key`, genuinely plain data — goes through
+ * `messageWithKeySchema`/`messageKeySchema`, which is exactly the shape
+ * this function already had right; it was being handed the wrong object.
+ *
+ * `id`/`remoteJid` must both be non-empty strings or this returns `null` (a
+ * message this adapter can't correlate a read receipt to, same "decline
+ * rather than fabricate" convention as `toInboundDelete`). `participant` is
+ * `null` when absent — the ordinary DM case, since `remoteJid` alone already
+ * identifies the one other party there.
+ */
+export function extractReadReceiptKey(raw: unknown): InboundMessageKey | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const messageFn = (raw as { message?: unknown }).message;
+  if (typeof messageFn !== "function") return null;
+  const waMessage: unknown = messageFn.call(raw);
+  const parsed = messageWithKeySchema.safeParse(waMessage);
+  if (!parsed.success) return null;
+  const { remoteJid, id, participant } = parsed.data.key;
+  if (!remoteJid) return null;
+  if (!id) return null;
+  return { remoteJid, id, participant: participant ?? null };
+}
+
 export function toInboundMessage(
   ctx: ParsedMessageContext,
   raw: unknown,
@@ -391,6 +439,7 @@ export function toInboundMessage(
     mentionedJids: toMentionedJids(ctx.mentions),
     repliedTo: extractRepliedToAccessor(raw),
     sentAt: new Date(ctx.timestamp),
+    readReceiptKey: extractReadReceiptKey(raw),
     raw,
   };
 }

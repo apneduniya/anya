@@ -347,6 +347,8 @@ async function start({
     chapterTimezone: config.chapterTimezone,
     usageMonthlyCapUsd: config.usage.monthlyCapUsd,
     usageWarnThresholdFraction: config.usage.warnThresholdFraction,
+    multiBubbleEnabled: config.multiBubble.enabled,
+    bubbleDelayMultiplier: config.multiBubble.delayMultiplier,
   };
 
   transport.onMessage((message) => {

@@ -99,21 +99,40 @@ export type ParsedDisconnectPayload = z.infer<typeof disconnectPayloadSchema>;
 /**
  * Mirrors Baileys' `IMessageKey` (verified against
  * `baileys/WAProto/index.d.ts`) — every field genuinely optional/nullable on
- * the wire. Validates only what `computeZaileysUniqueId`/`toInboundDelete`
- * read (rule 2), never the full vendor key shape.
+ * the wire. Shared by both real consumers of a raw message key:
+ * `computeZaileysUniqueId`/`toInboundDelete` (which never read `participant`
+ * — a delete's own `sender.jid`, validated separately below, already
+ * identifies who deleted it) and `normalise.ts`'s `extractReadReceiptKey`
+ * (which needs `participant` to acknowledge the right group member's
+ * message — a read receipt's `remoteJid` alone only identifies the group,
+ * not who sent the specific message being marked read). One schema for one
+ * real vendor type, rather than two near-duplicates that could drift.
  */
-export const deleteKeySchema = z.object({
+export const messageKeySchema = z.object({
   remoteJid: z.string().nullable().optional(),
   id: z.string().nullable().optional(),
   fromMe: z.boolean().nullable().optional(),
+  participant: z.string().nullable().optional(),
 });
 
 /** Mirrors zaileys' `DeletePayload` (`events/types.d.ts`). */
 export const deletePayloadSchema = z.object({
-  key: deleteKeySchema,
+  key: messageKeySchema,
   deletedFor: z.enum(["everyone", "me"]),
   sender: z.object({ jid: z.string().min(1) }),
   timestamp: z.number(),
 });
 
 export type ParsedDeletePayload = z.infer<typeof deletePayloadSchema>;
+
+/**
+ * The shape `extractReadReceiptKey` validates an ordinary inbound message's
+ * raw (not-zod-parsed-by-`messageContextSchema`) payload against — just
+ * enough to confirm it structurally carries a `key`, reusing
+ * `messageKeySchema` rather than a second handwritten narrowing of the same
+ * vendor type (Greptile P2, PR #12: a type-assertion-based parse here would
+ * be a second schema that could drift independently of this one).
+ */
+export const messageWithKeySchema = z.object({
+  key: messageKeySchema,
+});

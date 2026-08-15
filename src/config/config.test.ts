@@ -132,6 +132,11 @@ describe("a blanked variable means 'use the default', never a degenerate value",
         c.continuation.replyToAnyaThreshold,
       65,
     ],
+    [
+      "ANYA_BUBBLE_DELAY_MULTIPLIER",
+      (c: ReturnType<typeof loadConfig>) => c.multiBubble.delayMultiplier,
+      1,
+    ],
   ])("%s", (key, read, expected) => {
     expect(read(loadConfig({ ...minimal, [key]: "" }))).toBe(expected);
   });
@@ -198,5 +203,29 @@ describe("continuation config defaults", () => {
     const config = loadConfig(minimal);
     expect(config.continuation.sameSenderEnabled).toBe(true);
     expect(config.continuation.replyToAnyaEnabled).toBe(true);
+  });
+});
+
+describe("multiBubble config defaults", () => {
+  it("defaults to enabled — purely stylistic, not a new reason to speak", () => {
+    expect(loadConfig(minimal).multiBubble.enabled).toBe(true);
+  });
+
+  it("defaults the delay multiplier to 1", () => {
+    expect(loadConfig(minimal).multiBubble.delayMultiplier).toBe(1);
+  });
+
+  it("accepts 0 as a legitimate value (disables pacing, not a mistake)", () => {
+    expect(
+      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0" })
+        .multiBubble.delayMultiplier,
+    ).toBe(0);
+  });
+
+  it("accepts a fractional multiplier", () => {
+    expect(
+      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0.5" })
+        .multiBubble.delayMultiplier,
+    ).toBe(0.5);
   });
 });

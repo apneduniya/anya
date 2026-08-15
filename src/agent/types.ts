@@ -54,8 +54,23 @@ export interface AgentTurnResult {
   /** The text to send back, or null if the turn produced nothing to say
    * (e.g. every event was a tool call with no closing text — treated as a
    * real, loggable case, not an error). Never contains the raw
-   * `[[sticker:mood]]` marker — `turn.ts` strips it before this is set. */
+   * `[[sticker:mood]]` marker — `turn.ts` strips it before this is set.
+   * Equal to `replySegments.join("\n\n")` whenever `replySegments` is
+   * non-null — kept as its own field so anything that wants "what did she
+   * say" as one string (memory extraction, tests) needs no changes. */
   readonly replyText: string | null;
+  /**
+   * The ordered bubbles `handle-message.ts` sends as separate WhatsApp
+   * messages (`agent/bubble-marker.ts`, ADR 0013-adjacent — a structural
+   * marker the model emits inline, same shape as the sticker/retract
+   * markers). `null` exactly when `replyText` is `null` (nothing to say at
+   * all); otherwise always at least one entry — a reply with no `[[break]]`
+   * marker (or with the feature disabled) is `[replyText]`, a strict
+   * superset of the pre-multi-bubble behaviour, never a different one.
+   * `memoryNote`/`usageNote` (the two deterministic, never-model-authored
+   * appends) are attached to the **last** entry only.
+   */
+  readonly replySegments: readonly string[] | null;
   /** A mood to send as a sticker alongside the reply, or null. Only ever a
    * name from `STICKER_MANIFEST` — `turn.ts` validates the model's marker
    * with `isStickerMood` before setting this, never passes an unvalidated

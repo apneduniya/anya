@@ -44,6 +44,10 @@ import {
   buildStickerInstruction,
 } from "./sticker-marker.js";
 import {
+  buildBubbleInstruction,
+  extractBubbleMarkers,
+} from "./bubble-marker.js";
+import {
   buildExpressionDirective,
   capEmojiDensity,
   computeExpressionBudget,
@@ -177,7 +181,7 @@ export interface RunTurnDeps {
    * failing the turn. */
   readonly whatsapp: Pick<
     WhatsAppTransport,
-    "sendAttachment" | "send" | "capabilities"
+    "sendAttachment" | "send" | "capabilities" | "setTyping"
   > | null;
   readonly attachmentStore: AttachmentStore | null;
   /** ADR 0014. `null` disables semantic recall and semantic writes together —
@@ -229,6 +233,12 @@ export interface RunTurnDeps {
    * about a turn changes when this is unset. */
   readonly usageMonthlyCapUsd: number | undefined;
   readonly usageWarnThresholdFraction: number;
+  /** `config.multiBubble.enabled` — gates the `[[break]]` marker entirely:
+   * when `false`, `buildBubbleInstruction()` is omitted from the system
+   * prompt and `extractBubbleMarkers` is never called, so `replySegments`
+   * is always `[replyText]` (or `null`), exactly today's pre-multi-bubble
+   * behaviour, full stop (`agent/bubble-marker.ts`). */
+  readonly multiBubbleEnabled: boolean;
 }
 
 /**
@@ -422,6 +432,7 @@ export async function runTurn(
   if (voiceNoteOutcome.kind === "too_long") {
     return {
       replyText: VOICE_NOTE_TOO_LONG_REPLY,
+      replySegments: [VOICE_NOTE_TOO_LONG_REPLY],
       sticker: null,
       retract: false,
       isError: false,
@@ -430,6 +441,7 @@ export async function runTurn(
   if (voiceNoteOutcome.kind === "failed") {
     return {
       replyText: VOICE_NOTE_TRANSCRIPTION_FAILED_REPLY,
+      replySegments: [VOICE_NOTE_TRANSCRIPTION_FAILED_REPLY],
       sticker: null,
       retract: false,
       isError: false,
@@ -541,8 +553,10 @@ export async function runTurn(
       return null;
     });
     if (usageCap?.blocked) {
+      const warningLine = usageWarningLine(usageCap);
       return {
-        replyText: usageWarningLine(usageCap),
+        replyText: warningLine,
+        replySegments: warningLine !== null ? [warningLine] : null,
         sticker: null,
         retract: false,
         isError: false,
@@ -988,6 +1002,7 @@ export async function runTurn(
     buildStickerInstruction(),
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
+    ...(deps.multiBubbleEnabled ? [buildBubbleInstruction()] : []),
   ].join("\n\n");
   const context = await assembleContext(
     deps.db,
@@ -1102,6 +1117,28 @@ export async function runTurn(
     isError: false,
     errorDetail: null,
   };
+
+  // Shows "typing…" for the duration of the turn, refreshed periodically —
+  // WhatsApp's own presence expires after roughly 10s if nothing renews it
+  // (github.com/WhiskeySockets/Baileys/issues/866), and a Claude turn
+  // routinely runs longer than that. `capabilities.typingIndicator` is
+  // checked once here rather than inside the interval — it can't change
+  // mid-turn. Fired once immediately (no reason to wait a full refresh
+  // interval before the first one appears) and explicitly cleared to
+  // "paused" in the `finally` below rather than left to expire on its own,
+  // so it doesn't visibly linger past the point the reply actually sends.
+  const TYPING_REFRESH_MS = 8_000;
+  const whatsapp = deps.whatsapp;
+  let typingTimer: ReturnType<typeof setInterval> | undefined;
+  if (whatsapp?.capabilities.typingIndicator) {
+    const refreshTyping = () => {
+      void whatsapp.setTyping(input.chatId, "composing").catch(() => {});
+    };
+    refreshTyping();
+    typingTimer = setInterval(refreshTyping, TYPING_REFRESH_MS);
+    typingTimer.unref?.();
+  }
+
   try {
     session.send(sendInput);
     for await (const event of session.events) {
@@ -1120,6 +1157,10 @@ export async function runTurn(
     );
     state.isError = true;
   } finally {
+    if (typingTimer) clearInterval(typingTimer);
+    if (whatsapp?.capabilities.typingIndicator) {
+      await whatsapp.setTyping(input.chatId, "paused").catch(() => {});
+    }
     // Torn down with the session, not left running past this one turn —
     // matches the fresh-per-turn lifecycle `tools/memory/server.ts`'s doc
     // comment describes. A close failure is logged, never rethrown: the
@@ -1261,17 +1302,45 @@ export async function runTurn(
   // sees or writes this line (`usage/cap.ts`'s `usageWarningLine`).
   const usageNote = usageWarning ? `\n\n${usageWarning}` : "";
 
+  // `[[break]]` splitting is structural, not content — it runs last, after
+  // sticker/retract/expression-budget/emoji-density have already acted on
+  // the *whole* text (`agent/bubble-marker.ts`'s own header comment).
+  // `memoryNote`/`usageNote` (deterministic, never-model-authored) attach to
+  // the **last** segment only — never split across a `[[break]]` the model
+  // chose, and never their own extra bubble.
+  //
+  // Appended deterministically rather than described by the model, which
+  // never sees the extraction result: this is *data* about the person's own
+  // record, and core rule 2 keeps data out of the persona's hands. It is also
+  // the only reason a wrong supersession is catchable — the person is the one
+  // who can say "no, I never said that", and they can only say it if they are
+  // told.
+  const appendedSuffix = memoryNote + usageNote;
+  let replySegments: readonly string[] | null;
+  if (text.length > 0) {
+    const bubbles = deps.multiBubbleEnabled
+      ? extractBubbleMarkers(text)
+      : [text];
+    replySegments = bubbles.map((bubble, i) =>
+      i === bubbles.length - 1 ? bubble + appendedSuffix : bubble,
+    );
+  } else {
+    // Mirrors the pre-multi-bubble behaviour exactly: when the model said
+    // nothing at all, `memoryNote` wins over `usageWarning` if both exist
+    // (never both combined here — there is no preceding text to separate
+    // them from, and this edge case predates this feature).
+    const fallback = memoryNote || usageWarning || null;
+    replySegments = fallback !== null ? [fallback] : null;
+  }
+
   return {
-    // Appended deterministically rather than described by the model, which
-    // never sees the extraction result: this is *data* about the person's own
-    // record, and core rule 2 keeps data out of the persona's hands. It is also
-    // the only reason a wrong supersession is catchable — the person is the one
-    // who can say "no, I never said that", and they can only say it if they are
-    // told.
-    replyText:
-      text.length > 0
-        ? text + memoryNote + usageNote
-        : memoryNote || usageWarning || null,
+    // Equal to `text + memoryNote + usageNote` whenever there's exactly one
+    // segment (no `[[break]]` used, or the feature is disabled) — `.join`
+    // on a one-element array inserts no separator, so this is a strict,
+    // verified-identical superset of the pre-multi-bubble behaviour, not a
+    // different one.
+    replyText: replySegments !== null ? replySegments.join("\n\n") : null,
+    replySegments,
     sticker,
     retract,
     isError: state.isError,
