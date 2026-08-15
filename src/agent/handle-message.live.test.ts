@@ -27,10 +27,12 @@ import { qualifyMcpTool } from "./capabilities.js";
 import { createFakeRockySession } from "./fake/index.js";
 import {
   handleIncomingMessage,
+  processTurnForBatch,
   type MessageHandlerDeps,
 } from "./handle-message.js";
 import { createMessageVolumeTracker } from "./message-volume.js";
 import { createChatMessageQueue } from "./message-queue.js";
+import { createMessageBatcher } from "./message-batch.js";
 import { mentionOrCommandRule } from "./triggers.js";
 import { createFakeTranscriber } from "../voice/index.js";
 import { pipedreamServerName } from "../tools/pipedream/index.js";
@@ -62,7 +64,25 @@ function baseDeps(
   sessionFactory: MessageHandlerDeps["sessionFactory"],
   overrides: Partial<MessageHandlerDeps> = {},
 ): MessageHandlerDeps {
-  return {
+  const messageQueue = createChatMessageQueue();
+  // 0/0 by default — every existing test in this file was written against
+  // per-message-immediate processing, before `message-batch.ts` existed, so
+  // a real debounce window would change what each of them observes (or
+  // just make them slower). 0/0 forces `submit()`'s own max-wait branch to
+  // fire synchronously every time (see its own doc comment), reproducing
+  // exactly that pre-existing behaviour. Actual batching/debounce behavior
+  // is covered by `message-batch.test.ts`, not here.
+  let deps: MessageHandlerDeps;
+  const messageBatcher = createMessageBatcher(0, 0, (group) => {
+    const chatId = group[group.length - 1]!.message.chatId;
+    void messageQueue
+      .enqueue(chatId, () => processTurnForBatch(deps, group))
+      .catch((err: unknown) => {
+        log.error({ err, chatId }, "agent turn failed (batched flush)");
+      });
+  });
+
+  deps = {
     db: handle.db,
     clock: () => new Date(),
     log,
@@ -97,7 +117,8 @@ function baseDeps(
     // nothing here asserts on volume across multiple `baseDeps()` calls.
     groupTriggerRules: [mentionOrCommandRule],
     volumeTracker: createMessageVolumeTracker(60 * 60_000),
-    messageQueue: createChatMessageQueue(),
+    messageQueue,
+    messageBatcher,
     dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
     maxDmTurnsPerWindow: 60,
     dryRun: false,
@@ -128,6 +149,7 @@ function baseDeps(
     bubbleDelayMultiplier: 0,
     ...overrides,
   };
+  return deps;
 }
 
 function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {

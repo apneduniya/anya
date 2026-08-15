@@ -36,6 +36,11 @@ import {
 } from "../transport/index.js";
 import type { MessageVolumeTracker } from "./message-volume.js";
 import type { ChatMessageQueue } from "./message-queue.js";
+import {
+  mergeBatchMessages,
+  type BatchGroup,
+  type MessageBatcher,
+} from "./message-batch.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
 import { loadOpenConfirmation } from "./confirmation.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
@@ -125,6 +130,13 @@ export interface MessageHandlerDeps {
    * the composition root (`createChatMessageQueue()`), same lifetime as
    * `volumeTracker`. */
   readonly messageQueue: ChatMessageQueue;
+  /** `message-batch.ts` — debounces rapid same-sender bubbles into one
+   * merged turn instead of one per bubble. Constructed once at the
+   * composition root with its own `onIdleFlush` closure wired to re-enter
+   * `messageQueue` (a natural-timeout flush happens outside any already-
+   * running queue task, so it must still go through the queue to serialize
+   * against other concurrent activity in the same chat). */
+  readonly messageBatcher: MessageBatcher;
   /**
    * Separate from `volumeTracker`, and separate on purpose. That one counts a
    * *group's* traffic to decide whether the paid relevance classifier is worth
@@ -250,6 +262,41 @@ export function handleIncomingMessage(
 
     await captureAttachment(deps, message, sourceMessageId);
 
+    // `message-batch.ts` decides whether this bubble joins a pending batch
+    // (nothing to do right now — its eventual flush arrives later via
+    // `onIdleFlush`, itself routed back through `messageQueue`) or must be
+    // processed as one or more turn-groups immediately, in order — see
+    // `MessageBatcher.submit`'s own doc comment for what each return shape
+    // means. Never re-entrant with a timer-driven flush: both paths only
+    // ever call `processTurnForBatch` from inside a `messageQueue` task.
+    const groups = deps.messageBatcher.submit(deps.clock, {
+      message,
+      sourceMessageId,
+    });
+    for (const batchGroup of groups) {
+      await processTurnForBatch(deps, batchGroup);
+    }
+  }).catch((err: unknown) => {
+    deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
+  });
+}
+
+/**
+ * The actual "does Anya react, and how" pipeline — one merged turn per
+ * `BatchGroup` (usually one bubble, sometimes several debounced together by
+ * `message-batch.ts`). Every reference to `message` below is the group's
+ * merged synthetic message (`mergeBatchMessages`); `sourceMessageId` is the
+ * *last* bubble's own recorded row id, used for extraction attribution,
+ * trigger-continuation exclusion, and `runTurn`'s own bookkeeping.
+ */
+export async function processTurnForBatch(
+  deps: MessageHandlerDeps,
+  entries: BatchGroup,
+): Promise<void> {
+  const message = mergeBatchMessages(entries);
+  const sourceMessageId = entries[entries.length - 1]!.sourceMessageId;
+
+  {
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
     // resolution. Anya only ever reacts within a configured group or the
     // pre-configured organiser DM — anything else gets silence, matching an
@@ -488,8 +535,13 @@ export function handleIncomingMessage(
     // worse than today's silence, not better. Fire-and-forget: `markRead`
     // never throws (see the port's own doc comment), and a missing tick is
     // cosmetic, never worth delaying or failing this turn over.
+    //
+    // Every bubble in `entries` gets its own tick, not just the merged
+    // `message` above — `message` shares the *last* bubble's own read-
+    // receipt key (`mergeBatchMessages`), so ticking only it would leave
+    // every earlier bubble in a debounced batch looking permanently unread.
     if (deps.transport.capabilities.readReceipts) {
-      void deps.transport.markRead(message);
+      for (const e of entries) void deps.transport.markRead(e.message);
     }
 
     // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
@@ -723,9 +775,7 @@ export function handleIncomingMessage(
         }
       }
     }
-  }).catch((err: unknown) => {
-    deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
-  });
+  }
 }
 
 /**

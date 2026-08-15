@@ -5,7 +5,11 @@
  * else in the tree branches on which vendor is active; adding one is a new
  * directory plus one line here.
  */
-import { handleIncomingMessage } from "./agent/handle-message.js";
+import {
+  handleIncomingMessage,
+  processTurnForBatch,
+  type MessageHandlerDeps,
+} from "./agent/handle-message.js";
 import { handleDeletedMessage } from "./agent/handle-delete.js";
 import { runSchedulerTick } from "./scheduler/tick.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
@@ -15,6 +19,11 @@ import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { createChatMessageQueue } from "./agent/message-queue.js";
+import {
+  createMessageBatcher,
+  DEBOUNCE_MS,
+  MAX_WAIT_MS,
+} from "./agent/message-batch.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
@@ -303,7 +312,27 @@ async function start({
       )
     : null;
 
-  const messageHandlerDeps = {
+  const messageQueue = createChatMessageQueue();
+  // Forward-referenced: `messageBatcher`'s flush callback needs the full,
+  // final `messageHandlerDeps` (for `processTurnForBatch`), but a natural
+  // debounce-timeout flush can only ever fire after this whole composition
+  // function has finished running and `messageHandlerDeps` is fully
+  // assigned below — never synchronously, during this same construction.
+  let messageHandlerDeps: MessageHandlerDeps;
+  const messageBatcher = createMessageBatcher(
+    DEBOUNCE_MS,
+    MAX_WAIT_MS,
+    (group) => {
+      const chatId = group[group.length - 1]!.message.chatId;
+      void messageQueue
+        .enqueue(chatId, () => processTurnForBatch(messageHandlerDeps, group))
+        .catch((err: unknown) => {
+          log.error({ err, chatId }, "agent turn failed (batched flush)");
+        });
+    },
+  );
+
+  messageHandlerDeps = {
     db,
     clock: systemClock,
     log,
@@ -331,7 +360,8 @@ async function start({
     },
     groupTriggerRules,
     volumeTracker,
-    messageQueue: createChatMessageQueue(),
+    messageQueue,
+    messageBatcher,
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.

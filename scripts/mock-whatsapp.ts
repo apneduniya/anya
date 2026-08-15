@@ -42,6 +42,7 @@
 import { createInterface } from "node:readline/promises";
 import {
   handleIncomingMessage,
+  processTurnForBatch,
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
 import { handleDeletedMessage } from "../src/agent/handle-delete.js";
@@ -55,6 +56,11 @@ import { mintAccessToken } from "../src/tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { createChatMessageQueue } from "../src/agent/message-queue.js";
+import {
+  createMessageBatcher,
+  DEBOUNCE_MS,
+  MAX_WAIT_MS,
+} from "../src/agent/message-batch.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
   createR2AttachmentStore,
@@ -261,7 +267,23 @@ async function main(): Promise<void> {
       )
     : null;
 
-  const messageHandlerDeps: MessageHandlerDeps = {
+  const messageQueue = createChatMessageQueue();
+  // Same forward-reference pattern src/index.ts uses — see its own comment.
+  let messageHandlerDeps: MessageHandlerDeps;
+  const messageBatcher = createMessageBatcher(
+    DEBOUNCE_MS,
+    MAX_WAIT_MS,
+    (group) => {
+      const chatId = group[group.length - 1]!.message.chatId;
+      void messageQueue
+        .enqueue(chatId, () => processTurnForBatch(messageHandlerDeps, group))
+        .catch((err: unknown) => {
+          log.error({ err, chatId }, "agent turn failed (batched flush)");
+        });
+    },
+  );
+
+  messageHandlerDeps = {
     db,
     clock: systemClock,
     log,
@@ -287,7 +309,8 @@ async function main(): Promise<void> {
     },
     groupTriggerRules,
     volumeTracker,
-    messageQueue: createChatMessageQueue(),
+    messageQueue,
+    messageBatcher,
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.

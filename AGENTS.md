@@ -360,7 +360,38 @@ Application layout — **built** vs *planned*:
   already-live gap — three messages arriving in the same chat used to start three fully concurrent
   turns; `handle-message.ts` now chains each chat's own processing through it (different chats still
   run fully concurrently, only same-chat messages are ordered), in-memory only, same disclosed
-  multi-instance limitation as `message-volume.ts`'s own cooldown state; `chunk-message.ts`
+  multi-instance limitation as `message-volume.ts`'s own cooldown state. **Added 2026-08-15**:
+  `message-batch.ts`'s `createMessageBatcher` debounces rapid same-*sender* bubbles (keyed per
+  `(chatId, senderJid)`, not per chat alone — required for group correctness, since two different
+  people typing near-simultaneously must never be folded into one merged "turn") into one merged
+  turn instead of one per bubble, closing a real, live, user-reported bug: `message-queue.ts` alone
+  only ever guaranteed *order*, never merging, so someone correcting themselves mid-burst got
+  Anya's literal answer to bubble 1 before the correction in bubble 2-4 was ever read — and, in the
+  sharpest form of the same bug, a bare "yes" to a pending write confirmation could be approved and
+  acted on before "wait, no, don't" was even recorded. Verified against real, primary-source prior
+  art before building anything (OpenClaw's own shipped `messages.inbound.debounceMs`, WhatsApp
+  default 5000ms; Hermes Agent's identical proposal citing OpenClaw; a real, running n8n community
+  implementation that itself flags having no max-wait cap): `DEBOUNCE_MS` (5000, resets on every new
+  message) matches OpenClaw's own real WhatsApp default; `MAX_WAIT_MS` (25000) is this codebase's
+  own addition on top of every source found, closing the exact gap the n8n writeup admits it
+  doesn't solve — a continuous run of messages still gets a reply within a bounded time rather than
+  the debounce timer resetting forever. An image or voice note bypasses batching and flushes
+  immediately (matches OpenClaw's own real, documented choice — a distinct, complete thought,
+  unlike a rapid-fire run of short text corrections). `mergeBatchMessages` collapses a batch into
+  one synthetic `InboundMessage` for the trigger gate and `runTurn` (identity fields — id, image,
+  voiceNote, etc. — from the *last* bubble, same "most recent message for reply threading"
+  convention OpenClaw uses; `isMentioned`/`isCommand`/`mentionedJids` OR'd/unioned across the whole
+  group instead, so a mention anywhere in a burst still counts). `handle-message.ts`'s
+  `handleIncomingMessage` records + captures each raw bubble immediately as before (archive fidelity
+  unaffected — only *when a turn starts* and *what text feeds it* changed), then hands each bubble
+  to the batcher; the extracted `processTurnForBatch` (previously inlined in `handleIncomingMessage`
+  itself) is everything past that point — trigger gate onward — now operating on a `BatchGroup`. Read
+  receipts are marked per raw bubble (`for (const e of entries) markRead(e.message)`), not once for
+  the merged message, since the merged message shares only the *last* bubble's own read-receipt key.
+  Disclosed, accepted side effect (not fixed, see the module's own doc comment): `message-volume.ts`'s
+  rolling counter now increments once per merged turn rather than once per bubble — judged the more
+  accurate read of "one conversational event" for a cost-control heuristic already off by default,
+  not a bug. `chunk-message.ts`
   (plan 0005 Phase 8) is `chunkMessage`, splitting a reply only when it exceeds one real WhatsApp
   bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
   unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
