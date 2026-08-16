@@ -35,7 +35,12 @@ import {
   roleTiers,
 } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
-import type { OrganizationProfile } from "./organization-profile.js";
+import {
+  assertValidRoleTierRanks,
+  findDuplicateRoleTierRanks,
+  type DuplicateRankTiers,
+  type OrganizationProfile,
+} from "./organization-profile.js";
 import type { Organization } from "./organization.js";
 
 /** A `chapter_groups` row this seed removed because the profile no longer
@@ -50,6 +55,10 @@ export interface RemovedGroup {
 export interface SeedResult {
   readonly organization: Organization;
   readonly removedGroups: readonly RemovedGroup[];
+  /** Tiers sharing a rank (`organization-profile.ts`'s own doc comment —
+   * informational, never an error). Same "return data, caller decides how to
+   * report" treatment as `removedGroups` above. */
+  readonly duplicateRanks: readonly DuplicateRankTiers[];
 }
 
 /** The transaction handle drizzle hands `db.transaction`'s callback. Derived
@@ -67,18 +76,29 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
  * The org/domain/tier upserts are inside it too. They were individually
  * idempotent before, so this is not a behaviour change for them so much as
  * one honest boundary instead of four independent ones.
+ *
+ * `assertValidRoleTierRanks` runs *before* the transaction opens at all — a
+ * malformed rank is a config problem, not a DB problem, so it never gets the
+ * chance to become a raw Postgres error and an aborted transaction.
+ * `findDuplicateRoleTierRanks` is pure and DB-free too; computed here rather
+ * than inside `seedWithinTransaction` since neither needs a `Tx`.
  */
 export async function seedOrganizationProfile(
   db: Db,
   profile: OrganizationProfile,
 ): Promise<SeedResult> {
-  return db.transaction((tx) => seedWithinTransaction(tx, profile));
+  assertValidRoleTierRanks(profile);
+  const duplicateRanks = findDuplicateRoleTierRanks(profile);
+  const result = await db.transaction((tx) =>
+    seedWithinTransaction(tx, profile),
+  );
+  return { ...result, duplicateRanks };
 }
 
 async function seedWithinTransaction(
   tx: Tx,
   profile: OrganizationProfile,
-): Promise<SeedResult> {
+): Promise<Omit<SeedResult, "duplicateRanks">> {
   const creatorContacts = [...(profile.creatorContacts ?? [])];
   const [org] = await tx
     .insert(organizations)
