@@ -40,17 +40,29 @@ const profile: OrganizationProfile = {
   // zero sense." Restored to a differentiated model instead, matching what
   // this profile had before that flatten for every key it had already
   // deliberately restricted (`ask_insight_full`, `notion_write`,
-  // `publish_social`, `event_admin`, `memory_promote`,
-  // `ask_rapport_memory`), plus two considered additions:
+  // `publish_social`, `memory_promote`, `ask_rapport_memory`) — **except
+  // `event_admin`, corrected 2026-08-16 by code review**: an earlier version
+  // of this comment listed `event_admin` alongside those as "restored",
+  // which is wrong specifically for `domain_lead` — verified against the
+  // true pre-flatten state, `domain_lead` never held it before. It's a real,
+  // new grant (reasoned through inline where it's set, below), not a revert.
+  // Three considered additions in total:
   // - `manage_roles`: this profile granted it to **nobody** before —
   //   almost certainly a template oversight (`gdg.example.ts`'s own
   //   copied shape) rather than a deliberate choice, since the feature it
   //   gates exists precisely so senior people don't need a script for
   //   every role change. Now granted to top_lead + domain_lead, safe to
   //   extend past top_lead only *because* `rank` below is now real — a
-  //   domain_lead can only ever promote a tier strictly below their own.
-  //   Never member — the lowest tier granting roles to anyone makes no
-  //   sense, the operator's own words.
+  //   domain_lead can only ever promote a tier strictly below their own
+  //   *rank*. That bound is per-rank, not per-domain, though: a domain_lead
+  //   granted org-wide (a real possibility, see the `event_admin` note
+  //   below) can grant/revoke core/member roles in every domain, not just
+  //   one — `role-authority.ts` treats an org-wide grant as matching any
+  //   target domain, the same rule an org-wide top_lead grant relies on to
+  //   work everywhere. Worth knowing before granting `domain_lead` org-wide
+  //   on the assumption its reach stays domain-sized. Never member either
+  //   way — the lowest tier granting roles to anyone makes no sense, the
+  //   operator's own words.
   // - `use_shell`: also granted to nobody before, and left that way
   //   deliberately, not by oversight. Every call is confirmation-gated and
   //   sandboxed regardless of who holds it (agent/exec-sandbox.ts), but
@@ -59,16 +71,15 @@ const profile: OrganizationProfile = {
   //   this codebase's own catalog already documents as its single
   //   highest-risk key. Start at top_lead only; widen later if it proves
   //   genuinely useful rather than granting broadly up front.
+  // - `event_admin` on `domain_lead`: new, not restored (see above) —
+  //   reasoned through where it's actually set, below.
   //
-  // `rank` (added the same day `manage_roles` was first touched,
-  // `organization-profile.ts`'s own doc comment has the full mechanism):
-  // every tier here defaulted to the DB schema's own `role_tiers.rank`
-  // default (100) before this existed, because nothing ever set it — which
-  // made `manage_roles` structurally inert regardless of who held it,
-  // since no tier ever ranked below another. Kept even though `member` no
-  // longer holds the capability itself — `core`/`domain_lead`/`top_lead`
-  // still need real, distinct ranks for the bound to mean anything between
-  // *them*.
+  // `rank`: see `organization-profile.ts`'s own `rank` doc comment for the
+  // full mechanism (why it exists, what omitting it does on first insert vs.
+  // a later reseed). This file's own contribution is just the concrete
+  // values — kept even though `member` no longer holds `manage_roles`
+  // itself, since `core`/`domain_lead`/`top_lead` still need real, distinct
+  // ranks for the bound to mean anything between *them*.
   roleTiers: [
     {
       // Org-wide (grants for this tier should be created with domainId: null).

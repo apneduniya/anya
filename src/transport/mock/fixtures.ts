@@ -80,10 +80,20 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
     { slug: "web3", name: "Web3", category: "tech" },
     { slug: "design", name: "Design", category: "non-tech" },
   ],
+  // `rank` (added 2026-08-16, code review on PR flatten-capabilities-and-rank
+  // — see `organization-profile.ts`'s own `rank` doc comment for the
+  // mechanism): none of these four tiers grant `manage_roles` today, so
+  // nothing about the mock's current behavior changes — but without these
+  // values, a `pnpm mock:whatsapp` session used to hand-verify chat-driven
+  // role management (adding `manage_roles` to a tier here, the obvious way
+  // to exercise `tools/roles/server.ts` end to end) would silently inherit
+  // the exact "every tier rank=100, manage_roles inert" bug this same PR
+  // fixed for the real `chapter.ts` profile.
   roleTiers: [
     {
       slug: "top_lead",
       name: "Top Lead",
+      rank: 10,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
@@ -98,6 +108,7 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
     {
       slug: "domain_lead",
       name: "Domain Lead",
+      rank: 20,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
@@ -109,6 +120,7 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
     {
       slug: "core",
       name: "Core Member",
+      rank: 30,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
@@ -119,6 +131,7 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
     {
       slug: "member",
       name: "Member",
+      rank: 40,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
