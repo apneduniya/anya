@@ -60,6 +60,18 @@ export interface RolesToolServerInput {
    * the sync pipeline's removal (plan 0003) while the rest of `directory/`
    * did not. */
   readonly defaultCountry: string;
+  /** Is `callerJid` one of `config.whatsapp.creatorJids`? Real, elevated
+   * authority — skips both the `manage_roles` capability check and the rank
+   * check in `checkAuthority` below entirely. Both genuinely need skipping,
+   * not just the rank check: `checkAuthority`'s capability check re-derives
+   * from this JID's own `role_grants` rows, which neither the organiser DM
+   * nor a creator has any of, so it fails that check too, before rank is
+   * ever considered — `identity/access.ts`'s config-based bypass grants the
+   * capability for the *turn* as a whole, but `checkAuthority` never
+   * consults that resolved set. This is the concrete mechanism that lets a
+   * creator mint the very first role tier in an organization, which nothing
+   * else in this codebase can currently do through chat. */
+  readonly callerIsCreator: boolean;
 }
 
 const targetSchema = z.discriminatedUnion("kind", [
@@ -169,9 +181,25 @@ async function checkAuthority(
   callerJid: Jid,
   targetDomainId: string | null,
   targetTierRank: number,
+  callerIsCreator: boolean,
 ): Promise<
   { readonly ok: true } | { readonly ok: false; readonly message: string }
 > {
+  // A creator's authority is unconditional — no capability check, no rank
+  // check. Both are genuinely needed, not just the rank check: the
+  // `resolveCapabilities` call just below re-derives strictly from this
+  // JID's own `role_grants` rows, with no knowledge of `identity/access.ts`'s
+  // config-based organiser-DM/creator bypass — so the organiser DM, which
+  // also holds zero `role_grants` rows of its own, fails *this* capability
+  // check too, not only the rank check further down (this corrects this PR's
+  // own ADR/AGENTS.md text, which describe only the rank check as the
+  // organiser DM's blocker — verified by tracing this function directly: the
+  // capability check returns first for a zero-grants JID, since it runs
+  // before the rank check ever does). A creator needs both skipped to assign
+  // the very first role tier in a fresh organization; this is the one
+  // deliberate bypass of both checks below.
+  if (callerIsCreator) return { ok: true };
+
   const capabilities = await resolveCapabilities(
     db,
     organizationId,
@@ -204,7 +232,7 @@ async function checkAuthority(
 export async function startRolesToolServer(
   input: RolesToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId } = input;
+  const { db, callerJid, organizationId, callerIsCreator } = input;
   const mcp = new McpServer({ name: ROLES_MCP_SERVER_NAME, version: "1.0.0" });
 
   mcp.registerTool(
@@ -254,6 +282,7 @@ export async function startRolesToolServer(
         callerJid,
         resolved.domainId,
         tier.rank,
+        callerIsCreator,
       );
       if (!authority.ok) {
         return { content: [{ type: "text", text: authority.message }] };
@@ -343,6 +372,7 @@ export async function startRolesToolServer(
         callerJid,
         resolved.domainId,
         tier.rank,
+        callerIsCreator,
       );
       if (!authority.ok) {
         return { content: [{ type: "text", text: authority.message }] };

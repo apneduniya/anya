@@ -98,6 +98,7 @@ function baseDeps(
     },
     configuredGroups: new Map([[groupJid, testGroup]]),
     configuredOrganiserDmJid: null,
+    configuredCreatorJids: new Set(),
     pipedream: null,
     mintPipedreamToken: () =>
       Promise.reject(
@@ -542,6 +543,47 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, {
         configuredGroups: new Map(),
         configuredOrganiserDmJid: senderJid,
+      }),
+      groupMessage({
+        chatId: senderJid,
+        isGroup: false,
+        text: "/status",
+        isMentioned: false,
+        isCommand: true,
+      }),
+    );
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
+
+    expect(transport.sentMessages).toHaveLength(1);
+  });
+
+  /**
+   * ADR 0018's own motivating case: a configured creator JID, on a fresh
+   * deployment, before they are a synced member of any group, before they
+   * are the organiser DM, and before anyone has listed them in
+   * `organizations.creatorContacts`. The admission gate in
+   * `processTurnForBatch` must not drop this DM — if it does, `isCreator`,
+   * `resolveAccess`, and the roles tool server are all unreachable, and the
+   * "no bootstrapping dance" promise this mechanism exists to keep is
+   * silently broken for exactly the caller it was built for.
+   */
+  it("still answers a configured creator JID's DM even with no group membership yet, so a fresh deployment's founder is never locked out", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    const { factory } = createFakeRockySession({
+      events: [
+        { type: "text_delta", text: "Anya's here." },
+        { type: "result", isError: false, subtype: "success" },
+      ],
+    });
+
+    handleIncomingMessage(
+      baseDeps(transport, factory, {
+        configuredGroups: new Map(),
+        configuredCreatorJids: new Set([senderJid]),
       }),
       groupMessage({
         chatId: senderJid,
