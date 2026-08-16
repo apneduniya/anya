@@ -117,17 +117,34 @@ async function seedWithinTransaction(
   }
 
   for (const tier of profile.roleTiers) {
+    // `name`/`capabilities` are fully replaced on every re-seed already —
+    // that's the header's "roleTiers only accumulate" note talking about the
+    // *row* (a tier is never deleted just because a profile dropped it,
+    // unlike a `chapter_groups` row), not about any field inside it merging.
+    // `rank` follows that same full-replacement rule whenever a value *is*
+    // given — there's no "additive" reading of authority rank, so a changed
+    // rank must actually apply, on both insert and conflict.
+    //
+    // Passed bare (`tier.rank`, not `?? 100`, not a conditional spread):
+    // drizzle strips an `undefined`-valued key from both the INSERT and the
+    // `onConflictDoUpdate` SET clause it builds (verified directly against
+    // both drizzle's own source and its generated SQL) — the opposite
+    // conclusion from `category` just above, which forces `?? null`
+    // specifically *to* clear a dropped field on reseed. Omitting `rank`
+    // deliberately does NOT do that: a fresh tier gets the schema's own
+    // default (100), but an *existing* tier's stored rank is left exactly as
+    // it was. Resetting an authority rank to 100 just because a later profile
+    // edit happened to omit the line would silently flatten a hierarchy
+    // someone deliberately set up — worse than leaving it alone. If a tier's
+    // rank should actually change, that has to be a new, explicit value;
+    // omission is never read as "reset it".
+    const shared = { name: tier.name, capabilities: tier.capabilities, rank: tier.rank };
     await tx
       .insert(roleTiers)
-      .values({
-        organizationId: org.id,
-        slug: tier.slug,
-        name: tier.name,
-        capabilities: tier.capabilities,
-      })
+      .values({ organizationId: org.id, slug: tier.slug, ...shared })
       .onConflictDoUpdate({
         target: [roleTiers.organizationId, roleTiers.slug],
-        set: { name: tier.name, capabilities: tier.capabilities },
+        set: shared,
       });
   }
 

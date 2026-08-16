@@ -32,11 +32,22 @@ const profile: OrganizationProfile = {
     { slug: "pr", name: "PR", category: "non-tech" },
   ],
 
+  // `rank` (added 2026-08-16, code review — see `organization-profile.ts`'s
+  // own `rank` doc comment for the full mechanism): every tier below
+  // defaults to the schema's own `role_tiers.rank` (100) if this is
+  // omitted, which makes `manage_roles` structurally inert regardless of
+  // who holds it, since no tier would ever rank below another. None of
+  // these four tiers grant `manage_roles` in this template, so nothing
+  // changes today — but a chapter that copies this file and later adds
+  // `manage_roles` to a tier (the natural next step once chat-driven role
+  // granting is wanted) needs these values already in place, or it silently
+  // reproduces the exact bug `chapter.ts` had before this field existed.
   roleTiers: [
     {
       // Org-wide (grants for this tier should be created with domainId: null).
       slug: "top_lead",
       name: "Top Lead",
+      rank: 10,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
@@ -56,6 +67,7 @@ const profile: OrganizationProfile = {
       // the cross-domain-helper case ADR 0008 was written for.
       slug: "domain_lead",
       name: "Domain Lead",
+      rank: 20,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
@@ -70,6 +82,7 @@ const profile: OrganizationProfile = {
       // Domain-scoped — the small working team within a domain.
       slug: "core",
       name: "Core Member",
+      rank: 30,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,
@@ -84,6 +97,7 @@ const profile: OrganizationProfile = {
       // student population — no domain, no assumed role_grants row at all.
       slug: "member",
       name: "Member",
+      rank: 40,
       capabilities: {
         ask_status: true,
         ask_own_memory: true,

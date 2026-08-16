@@ -14,7 +14,12 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import { chapterGroups, domains, organizations } from "../db/schema.js";
+import {
+  chapterGroups,
+  domains,
+  organizations,
+  roleTiers,
+} from "../db/schema.js";
 import { getChapterGroups } from "./groups.js";
 import type { OrganizationProfile } from "./organization-profile.js";
 import { seedOrganizationProfile } from "./seed-profile.js";
@@ -332,5 +337,125 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
         .delete(organizations)
         .where(eq(organizations.slug, otherSlug));
     }
+  });
+});
+
+/**
+ * `RoleTierProfile.rank` (added 2026-08-16, same day as the `chapter.ts`
+ * operator decision to flatten capabilities across every tier) — a real
+ * gap it closed: nothing in this file's insert/update ever touched
+ * `role_tiers.rank` before, so every real profile got the schema's own
+ * default (100) regardless of tier, which makes `manage_roles` structurally
+ * inert (no tier ever ranks below another). Live rather than a mocked unit
+ * test for the same reason the rest of this file is — the actual DB
+ * default and an `onConflictDoUpdate` round trip are exactly what a mock of
+ * drizzle's query builder wouldn't exercise honestly.
+ *
+ * Note (code review, 2026-08-16): the `beforeEach` below only resets
+ * `RANK_SLUG`'s own organization. The file-root `beforeEach`/`afterAll`
+ * above (for the unrelated group-reconciliation `SLUG` organization) still
+ * run around every test in this file too, since they're declared outside
+ * any `describe` block — harmless here (none of these tests read that
+ * state), but a real, unavoidable extra DB round-trip per test given
+ * vitest's hook scoping. Not fixed here: doing so would mean refactoring
+ * the group-reconciliation block above to use its own local hooks instead
+ * of file-root ones, which is pre-existing structure outside this change.
+ */
+describe("seedOrganizationProfile rank (live)", () => {
+  const RANK_SLUG = "seed-profile-rank-live-test";
+
+  beforeEach(async () => {
+    await handle.db
+      .delete(organizations)
+      .where(eq(organizations.slug, RANK_SLUG));
+  });
+
+  afterAll(async () => {
+    await handle.db
+      .delete(organizations)
+      .where(eq(organizations.slug, RANK_SLUG));
+  });
+
+  function rankProfile(rank?: number): OrganizationProfile {
+    return {
+      slug: RANK_SLUG,
+      name: "Seed Profile Rank Live Test",
+      timezone: "Asia/Kolkata",
+      domains: [],
+      roleTiers: [
+        {
+          slug: "top_lead",
+          name: "Top Lead",
+          capabilities: { ask_status: true },
+          ...(rank === undefined ? {} : { rank }),
+        },
+      ],
+    };
+  }
+
+  async function storedRank(organizationId: string): Promise<number> {
+    const row = await handle.db.query.roleTiers.findFirst({
+      where: and(
+        eq(roleTiers.organizationId, organizationId),
+        eq(roleTiers.slug, "top_lead"),
+      ),
+    });
+    if (!row) throw new Error('expected "top_lead" to be seeded');
+    return row.rank;
+  }
+
+  it("defaults to the schema's own rank (100) when a profile omits it", async () => {
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(undefined),
+    );
+    expect(await storedRank(organization.id)).toBe(100);
+  });
+
+  it("applies an explicit rank on first insert", async () => {
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(10),
+    );
+    expect(await storedRank(organization.id)).toBe(10);
+  });
+
+  it("persists rank 0 — the documented most-senior value, and the one a falsy/truthy check (instead of `!== undefined`) would mishandle", async () => {
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(0),
+    );
+    expect(await storedRank(organization.id)).toBe(0);
+  });
+
+  it("updates rank on a re-seed, unlike capabilities' additive-only reasoning elsewhere in this file — rank is a plain overwritable field", async () => {
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(10),
+    );
+    await seedOrganizationProfile(handle.db, {
+      ...rankProfile(25),
+      slug: RANK_SLUG,
+    });
+    expect(await storedRank(organization.id)).toBe(25);
+  });
+
+  it("leaves a tier's stored rank untouched when a later re-seed omits it, rather than resetting to the schema default", async () => {
+    const { organization } = await seedOrganizationProfile(
+      handle.db,
+      rankProfile(10),
+    );
+    expect(await storedRank(organization.id)).toBe(10);
+
+    // Re-seed with `rank` omitted entirely — the same shape as editing
+    // chapter.ts to drop a tier's `rank:` line and re-running `pnpm
+    // seed:org`. `organization-profile.ts`'s own doc comment says this
+    // leaves the stored value alone rather than resetting to 100; this is
+    // the one live check of that specific claim (previously untested).
+    await seedOrganizationProfile(handle.db, {
+      ...rankProfile(undefined),
+      slug: RANK_SLUG,
+    });
+    expect(await storedRank(organization.id)).toBe(10);
   });
 });
