@@ -225,14 +225,17 @@ const schema = z.object({
        * nothing today and still won't after this exists; this is the new,
        * real mechanism. `identity/access.ts`'s `resolveAccess` grants every
        * capability to anyone here, same bypass the organiser DM already
-       * gets; `tools/roles/server.ts`'s rank check is additionally skipped
-       * entirely for a creator, which the organiser DM's own bypass does
-       * NOT get — the organiser DM holds `manage_roles` as a capability but
-       * has no `role_grants` row of its own, so its rank resolves to `null`
-       * and it can never actually assign a role via chat (a real, disclosed,
-       * pre-existing gap, not something this field's own addition changes).
-       * That asymmetry is deliberate: it's the concrete "creator can do
-       * something the organiser can't" the operator asked for.
+       * gets; `tools/roles/server.ts`'s `checkAuthority` additionally skips
+       * *both* its capability check and its rank check entirely for a
+       * creator, which the organiser DM's own bypass does NOT get — the
+       * organiser DM has no `role_grants` row of its own, so
+       * `checkAuthority`'s independent re-derivation (it does not consult
+       * `resolveAccess`'s already-resolved capability set) finds neither a
+       * `manage_roles` grant nor a resolvable rank there, and can never
+       * actually assign a role via chat (a real, disclosed, pre-existing
+       * gap, not something this field's own addition changes). That
+       * asymmetry is deliberate: it's the concrete "creator can do something
+       * the organiser can't" the operator asked for.
        */
       creatorJids: z
         .string()

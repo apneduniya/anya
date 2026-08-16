@@ -349,11 +349,12 @@ export async function processTurnForBatch(
     // DM her on their next message, the same rule `scope/visible.ts` applies to
     // reading a group's memories. An unknown number gets silence rather than a
     // refusal — a stranger should learn nothing about whether this deployment
-    // exists. Skipped outright (no DB round trip) when the organiser/creator
-    // checks above already admitted this sender.
+    // exists. Skipped outright (no DB round trip) when the organiser/creator-JID/
+    // creator-contact checks above already admitted this sender.
     const isFromKnownMemberDm =
       !message.isGroup &&
       !isFromOrganiserDm &&
+      !isFromCreatorJid &&
       !isFromCreatorContact &&
       message.chatId === message.senderJid &&
       (await loadGroupMemberships(deps.db, message.senderJid)).size > 0;
@@ -379,6 +380,7 @@ export async function processTurnForBatch(
     if (
       !isFromConfiguredGroup &&
       !isFromOrganiserDm &&
+      !isFromCreatorJid &&
       !isFromCreatorContact &&
       !isFromKnownMemberDm
     ) {
@@ -489,13 +491,13 @@ export async function processTurnForBatch(
       );
     }
 
-    // None of the three mention-free DM paths (organiser, Creator, known
-    // group member) run the group rule pipeline — a DM is a two-party chat
-    // with nobody else to address, so there's no "tag her explicitly"
-    // convention to begin with. A group message runs the full pipeline (ADR
-    // 0013), whose first rule (`mentionOrCommandRule`) always wins outright
-    // at zero cost, same as today, before any later, more expensive rule
-    // gets a turn.
+    // None of the four mention-free DM paths (organiser, creator JID, Creator
+    // contact, known group member) run the group rule pipeline — a DM is a
+    // two-party chat with nobody else to address, so there's no "tag her
+    // explicitly" convention to begin with. A group message runs the full
+    // pipeline (ADR 0013), whose first rule (`mentionOrCommandRule`) always
+    // wins outright at zero cost, same as today, before any later, more
+    // expensive rule gets a turn.
     let triggered: boolean;
     if (isFromConfiguredGroup) {
       const recentMessageCount = deps.volumeTracker.recordAndCount(

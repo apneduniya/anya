@@ -296,7 +296,7 @@ async function main(): Promise<void> {
     // No mock fixture for a creator JID today — the organiser DM already
     // exercises the "unconditional full capability set" path this REPL
     // needs, and the creator-specific rank-immunity path is covered by
-    // tools/roles/server.test.ts instead.
+    // tools/roles/server.live.test.ts instead.
     configuredCreatorJids: new Set(),
     pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,

@@ -125,14 +125,18 @@ Application layout — **built** vs *planned*:
   .creatorJids` (`ANYA_CREATOR_JIDS`, `AccessContext.isFromCreatorJid`) gets the identical
   unconditional full-`CAPABILITY_KEYS` bypass the organiser DM gets, in `resolveAccess`'s same
   `if` — but a creator is strictly senior to the organiser DM, not merely equal to it:
-  `tools/roles/server.ts`'s `checkAuthority` also skips the rank check entirely for a creator
-  (`callerIsCreator`, threaded from `AgentTurnInput.isCreator` through `turn.ts`'s
-  `startRolesToolServer` call), which the organiser DM does NOT get. This closes a real,
+  `tools/roles/server.ts`'s `checkAuthority` also skips both its capability check and its rank
+  check entirely for a creator (`callerIsCreator`, threaded from `AgentTurnInput.isCreator` through
+  `turn.ts`'s `startRolesToolServer` call), which the organiser DM does NOT get. This closes a real,
   verified bootstrapping gap: the organiser DM has no `role_grants` row of its own, so
-  `role-authority.ts`'s `loadBestRankForDomain` returns `null` for it and `canAssignRank(null,
-  ...)` always refuses — meaning the organiser DM structurally cannot grant the very first role
-  tier through chat, in a fresh organization. A creator can, by design, since this is exactly the
-  bootstrapping case the mechanism exists to solve. Deliberately separate from
+  `checkAuthority`'s own independent re-derivation of `manage_roles` already fails there — it never
+  consults `resolveAccess`'s already-resolved capability set — and even had it not,
+  `role-authority.ts`'s `loadBestRankForDomain` returns `null` for it too, so `canAssignRank(null,
+  ...)` always refuses regardless: two independent reasons the organiser DM structurally cannot
+  grant the very first role tier through chat, in a fresh organization (corrected 2026-08-16 — this
+  paragraph originally named only the rank check; see ADR 0018's own added correction for the full
+  trace). A creator can, by design, since this is exactly the bootstrapping case the mechanism
+  exists to solve. Deliberately separate from
   `organizations.creatorContacts` (unchanged, still presentation-only — the "Creator" honorific
   in `context.ts` and the mention-free DM trigger bypass in `handle-message.ts`, never a
   capability): a phone number in `creatorContacts` says nothing about what someone may *do*, and

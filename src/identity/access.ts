@@ -4,11 +4,12 @@
  * flat-role `resolveRole` (ADR 0008) — replaced by a capability *set*, since
  * fully custom tier names mean there is no fixed role name left to resolve to.
  *
- * Deliberately takes only `isFromOrganiserDm` as special-case context, not
- * "is this the configured group" too: `src/index.ts` already gates on
- * `isFromConfiguredGroup || isFromOrganiserDm` before this is ever called, so
- * by the time we're here, "not the organiser DM" already implies "the
- * configured group." Re-checking it here would be dead code.
+ * Deliberately takes only `isFromOrganiserDm` and `isFromCreatorJid` as
+ * special-case context, not "is this the configured group" too: `src/index.ts`
+ * already gates on `isFromConfiguredGroup || isFromOrganiserDm || ...` before
+ * this is ever called, so by the time we're here, "neither bypass identity"
+ * already implies "the configured group." Re-checking it here would be dead
+ * code.
  */
 import {
   CAPABILITY_KEYS,
@@ -36,12 +37,15 @@ export interface AccessContext {
 }
 
 /**
- * The organiser DM is trusted unconditionally — every capability key, not a
- * lookup against any tier. That trust comes from config
- * (`ANYA_ORGANISER_DM_JID`), not from the grants table, on purpose: it must
- * keep working even before an organization is seeded or if the grants table
- * is empty or misconfigured, so the person setting things up is never locked
- * out of the very system they're setting up.
+ * The organiser DM and any configured creator JID (`ANYA_CREATOR_JIDS`) are
+ * both trusted unconditionally — every capability key, not a lookup against
+ * any tier. That trust comes from config, not from the grants table, on
+ * purpose: it must keep working even before an organization is seeded or if
+ * the grants table is empty or misconfigured, so the person setting things up
+ * is never locked out of the very system they're setting up. A creator gets
+ * one thing more than this, but not here — `tools/roles/server.ts`'s
+ * `checkAuthority` separately skips its rank check for a creator specifically
+ * (see `AgentTurnInput.isCreator`'s own doc comment).
  *
  * Otherwise, an unseeded organization resolves to no capabilities at all —
  * safe by default, not a crash — and a seeded one delegates to

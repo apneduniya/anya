@@ -31,13 +31,15 @@ export interface AgentTurnInput {
   readonly capabilities: ReadonlySet<CapabilityKey>;
   /** Is this turn from one of `config.whatsapp.creatorJids`? Carried
    * separately from `capabilities` (which already contains every key for a
-   * creator, same as the organiser DM) because `manage_roles` alone isn't
-   * enough to actually assign a role — `role-authority.ts`'s rank check
-   * also applies, and neither a creator nor an organiser holds a real
-   * `role_grants` row for that check to resolve a rank from. This flag is
-   * what lets `turn.ts` tell `tools/roles/server.ts` to skip that check
-   * entirely for a creator specifically (not for the organiser DM — see
-   * `config/index.ts`'s `creatorJids` doc comment for why that asymmetry
+   * creator, same as the organiser DM) because holding `manage_roles` in
+   * that resolved set isn't enough to actually assign a role —
+   * `tools/roles/server.ts`'s `checkAuthority` independently re-derives
+   * `manage_roles` and a rank from this JID's own `role_grants` rows, which
+   * neither a creator nor an organiser has any of, so *both* re-derived
+   * checks fail for either identity, not only the rank one. This flag is
+   * what lets `turn.ts` tell `tools/roles/server.ts` to skip both of those
+   * checks entirely for a creator specifically (not for the organiser DM —
+   * see `config/index.ts`'s `creatorJids` doc comment for why that asymmetry
    * is deliberate). */
   readonly isCreator: boolean;
   /** `null` for a DM (the organiser DM has no group to name) or when

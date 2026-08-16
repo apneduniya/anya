@@ -77,18 +77,49 @@ through chat, in a fresh deployment.
   through chat (plan 0001's deferred R23-R32 aside); creator status cannot be, by design, since it
   exists specifically to be the trust anchor nothing else can bootstrap from.
 - **`checkAuthority`'s creator bypass has no target-domain check at all** — unlike the ordinary
-  rank-check path (which still re-resolves authority against the action's own named target, ADR
-  0013's R10), a creator's grant/revoke succeeds against any domain unconditionally. This mirrors
+  rank-check path (which still re-resolves authority against the action's own named target, plan
+  0001's R10 — not ADR 0013, which this originally miscited; R10 lives in
+  `docs/plans/0001-unified-scope-model.md`'s "Solving R10" section, same as `tools/roles/server.ts`'s
+  own existing code comment already correctly cites), a creator's grant/revoke succeeds against any
+  domain unconditionally. This mirrors
   the organiser DM's own existing unconditional capability bypass rather than introducing a new,
   narrower kind of trust.
 - **`add_or_update_member` was not touched** — it has no rank check to bypass (member onboarding
   isn't gated by rank at all, only by the `manage_roles` capability every creator/organiser already
   holds), so no separate creator-specific change was needed there.
+- **Correction, found during code review after this ADR was first written**: the Context section
+  above attributes the organiser DM's block solely to `canAssignRank(null, targetRank)` returning
+  `false` (the rank check). Tracing `checkAuthority` directly shows its *capability* check,
+  immediately above the rank check, also independently fails for the organiser DM —
+  `resolveCapabilities` there re-derives `manage_roles` strictly from this JID's own `role_grants`
+  rows, with no knowledge of `identity/access.ts`'s config-based bypass, and the organiser DM has no
+  `role_grants` row to satisfy it either. So the organiser DM is actually refused at the capability
+  check, before the rank check this document describes is ever reached. This does not change the
+  fix itself — `checkAuthority`'s creator bypass was already written to skip *both* checks, not just
+  the rank one — but this document's own explanation of *why* the organiser DM's pre-existing gap
+  exists was incomplete, and is corrected here so a future reader doesn't reach for a rank-only fix
+  (e.g. only patching `loadBestRankForDomain`) for some new elevated identity and ship a silent
+  no-op, still blocked at the capability check exactly as the organiser DM is today.
 
 **Verified live**, not merely asserted: `tools/roles/server.live.test.ts`'s new test grants
-`top_lead` — the most senior tier in the fixture — as a caller who otherwise holds only
-`domain_lead`, which the *adjacent* non-creator test in the same file (identical call, same caller,
-`callerIsCreator: false`) explicitly denies. Same call, same caller identity, only the flag differs.
+`top_lead` — the most senior tier in the fixture — as a caller (`web3Lead`) who otherwise holds only
+`domain_lead`, and the grant is durably recorded in the database exactly as any other successful
+`bulkGrantRole` call would be.
+
+**Correction, found during code review**: this paragraph originally described the *adjacent*
+non-creator test in the same file ("denies a domain lead granting top_lead") as "identical... only
+the flag differs" — that overstates it. The two calls target different people, seeded differently:
+the adjacent test targets "Nobody Yet", a name never inserted into `directoryProfiles` anywhere in
+this file, so — as that test's own comment already concedes ("resolves the target-not-found refusal
+first... OR the rank refusal") — its denial may come from `resolveTargetAndAuthority`'s
+target-not-found path, never reaching `checkAuthority`'s rank check at all; the new creator test
+instead inserts a real `directoryProfiles` row for its own target immediately before the call,
+specifically so the call *does* reach `checkAuthority`. No test in this file demonstrates the
+reverse of the *same*, target-resolved call — `callerIsCreator: false` denied by the rank check
+specifically, `callerIsCreator: true` allowed — which is the narrower, fully isolated proof this
+paragraph originally implied existed. What live-testing does establish here, and did not previously
+hold for any call path in this codebase: a creator's `grant_role` call, naming a tier above what any
+rank check would permit a `domain_lead` to assign, succeeds end-to-end and is durably recorded.
 
 ## Alternatives considered
 

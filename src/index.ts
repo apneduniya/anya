@@ -62,6 +62,30 @@ const SHUTDOWN_WATCHDOG_MS = 10_000;
  * granularity is minute-level, so anything finer buys nothing. */
 const AUTOMATION_SCHEDULER_INTERVAL_MS = 60 * 1000;
 
+/**
+ * Parses one config-supplied JID string, throwing a loud `ConfigError`
+ * (rather than silently dropping it) on anything `toJid()` rejects — a
+ * malformed value here is a deploy-time config mistake worth failing fast on
+ * at startup, not a per-message exception. Shared by every "trusted JID(s)
+ * from `.env`" field below (`WHATSAPP_GROUP_JID`, `ANYA_ORGANISER_DM_JID`,
+ * `ANYA_CREATOR_JIDS`) so this validation posture can't quietly drift between
+ * them the way three independently hand-copied try/catch blocks eventually
+ * would. `invalidMessage`/`detailKey` are passed through rather than derived,
+ * so each caller keeps its own exact, pre-existing wording and `ConfigError`
+ * detail shape.
+ */
+function parseConfiguredJid(
+  raw: string,
+  invalidMessage: string,
+  detailKey: string,
+): Jid {
+  try {
+    return toJid(raw);
+  } catch (cause) {
+    throw new ConfigError(invalidMessage, { [detailKey]: raw }, { cause });
+  }
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger({
@@ -195,45 +219,33 @@ async function start({
   // onMessage handler below, not an error).
   let configuredGroupJid: Jid | null = null;
   if (config.whatsapp.groupJid) {
-    try {
-      configuredGroupJid = toJid(config.whatsapp.groupJid);
-    } catch (cause) {
-      throw new ConfigError(
-        "WHATSAPP_GROUP_JID is not a valid WhatsApp JID",
-        { groupJid: config.whatsapp.groupJid },
-        { cause },
-      );
-    }
+    configuredGroupJid = parseConfiguredJid(
+      config.whatsapp.groupJid,
+      "WHATSAPP_GROUP_JID is not a valid WhatsApp JID",
+      "groupJid",
+    );
   }
 
   let configuredOrganiserDmJid: Jid | null = null;
   if (config.whatsapp.organiserDmJid) {
-    try {
-      configuredOrganiserDmJid = toJid(config.whatsapp.organiserDmJid);
-    } catch (cause) {
-      throw new ConfigError(
-        "ANYA_ORGANISER_DM_JID is not a valid WhatsApp JID",
-        { organiserDmJid: config.whatsapp.organiserDmJid },
-        { cause },
-      );
-    }
+    configuredOrganiserDmJid = parseConfiguredJid(
+      config.whatsapp.organiserDmJid,
+      "ANYA_ORGANISER_DM_JID is not a valid WhatsApp JID",
+      "organiserDmJid",
+    );
   }
 
   // Same validation posture as `configuredOrganiserDmJid` above, applied to
   // each entry — an invalid JID here is a config mistake worth failing loud
   // on at startup, not silently dropping the one entry that's wrong.
   const configuredCreatorJids = new Set<Jid>(
-    config.whatsapp.creatorJids.map((raw) => {
-      try {
-        return toJid(raw);
-      } catch (cause) {
-        throw new ConfigError(
-          "ANYA_CREATOR_JIDS contains a JID that is not valid",
-          { creatorJid: raw },
-          { cause },
-        );
-      }
-    }),
+    config.whatsapp.creatorJids.map((raw) =>
+      parseConfiguredJid(
+        raw,
+        "ANYA_CREATOR_JIDS contains a JID that is not valid",
+        "creatorJid",
+      ),
+    ),
   );
 
   // ADR 0008: one organization per deployment, found without being named
@@ -243,7 +255,7 @@ async function start({
   const organization = await getOrganization(db, config.organizationSlug);
   if (organization === null) {
     log.warn(
-      "no organization seeded yet — run `pnpm seed:org <profile path>`; everyone but the organiser DM gets no capabilities until then",
+      "no organization seeded yet — run `pnpm seed:org <profile path>`; everyone but the organiser DM and any configured ANYA_CREATOR_JIDS gets no capabilities until then",
     );
   } else {
     log.info({ organization: organization.slug }, "anya: organization loaded");
