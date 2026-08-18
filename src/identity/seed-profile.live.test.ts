@@ -20,6 +20,7 @@ import {
   organizations,
   roleTiers,
 } from "../db/schema.js";
+import { ConfigError } from "../lib/errors.js";
 import { getChapterGroups } from "./groups.js";
 import type { OrganizationProfile } from "./organization-profile.js";
 import { seedOrganizationProfile } from "./seed-profile.js";
@@ -457,5 +458,56 @@ describe("seedOrganizationProfile rank (live)", () => {
       slug: RANK_SLUG,
     });
     expect(await storedRank(organization.id)).toBe(10);
+  });
+
+  /**
+   * Confirms the fail-*before*-transaction property is real, not just "it
+   * throws in isolation" (already covered by `organization-profile.test.ts`'s
+   * fast unit tests) — a malformed rank must never even create the
+   * organization row, since `assertValidRoleTierRanks` runs before
+   * `db.transaction(...)` opens at all.
+   */
+  it("rejects an invalid rank before writing anything at all — no organization row gets created", async () => {
+    await expect(
+      seedOrganizationProfile(handle.db, rankProfile(10.5)),
+    ).rejects.toThrow(ConfigError);
+
+    const row = await handle.db.query.organizations.findFirst({
+      where: eq(organizations.slug, RANK_SLUG),
+    });
+    expect(row).toBeUndefined();
+  });
+
+  /**
+   * A shared rank across tiers is a valid, deliberate design
+   * (`organization-profile.ts`'s own doc comment — "sibling tiers of equal
+   * standing"), so this must succeed, not throw — and the caller needs to
+   * actually see the tie via `SeedResult.duplicateRanks`, not have it
+   * swallowed.
+   */
+  it("succeeds on a duplicate rank across tiers, reporting the tie via duplicateRanks rather than blocking it", async () => {
+    const { organization, duplicateRanks } = await seedOrganizationProfile(
+      handle.db,
+      {
+        slug: RANK_SLUG,
+        name: "Seed Profile Rank Live Test",
+        timezone: "Asia/Kolkata",
+        domains: [],
+        roleTiers: [
+          { slug: "top_lead", name: "Top Lead", capabilities: {}, rank: 10 },
+          {
+            slug: "domain_lead",
+            name: "Domain Lead",
+            capabilities: {},
+            rank: 20,
+          },
+          { slug: "core", name: "Core Member", capabilities: {}, rank: 20 },
+        ],
+      },
+    );
+    expect(organization.slug).toBe(RANK_SLUG);
+    expect(duplicateRanks).toEqual([
+      { rank: 20, tierSlugs: ["domain_lead", "core"] },
+    ]);
   });
 });

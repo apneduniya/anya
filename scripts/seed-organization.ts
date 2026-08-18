@@ -54,7 +54,10 @@ async function main(): Promise<void> {
   const { db, close } = connect(config.databaseUrl);
 
   try {
-    const { removedGroups } = await seedOrganizationProfile(db, profile);
+    const { removedGroups, duplicateRanks } = await seedOrganizationProfile(
+      db,
+      profile,
+    );
     const groupCount = profile.groups?.length ?? 0;
     process.stdout.write(
       `seeded organization "${profile.slug}": ${profile.domains.length} domain(s), ${profile.roleTiers.length} tier(s), ${groupCount} group(s)\n`,
@@ -65,6 +68,14 @@ async function main(): Promise<void> {
     for (const group of removedGroups) {
       process.stdout.write(
         `  removed group "${group.label}" (${group.jid}) — no longer in the profile; Anya will stop responding there after a restart\n`,
+      );
+    }
+    // Informational, not a failure — shared ranks are a valid, deliberate
+    // design (organization-profile.ts's own doc comment), but silent enough
+    // that a copy-paste accident deserves a visible note.
+    for (const dup of duplicateRanks) {
+      process.stdout.write(
+        `  note: tiers ${dup.tierSlugs.map((s) => `"${s}"`).join(", ")} share rank ${dup.rank} — neither can assign the other via chat (fine if intentional for equal-standing tiers)\n`,
       );
     }
   } finally {
