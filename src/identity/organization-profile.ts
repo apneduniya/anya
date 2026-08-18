@@ -110,20 +110,45 @@ export interface DuplicateRankTiers {
  * identical string `"null"`, indistinguishable from an actual `rank: null`;
  * and it unwraps a boxed `Number` object to its primitive value, producing a
  * self-contradictory message ("must be a whole number, got 50").
+ *
+ * The whole body is wrapped in one try/catch — a second-pass review
+ * (2026-08-18, every case live-verified against the real imported function,
+ * not just read) found the first version of this fix was itself not fully
+ * safe, via three independent, empirically-confirmed mechanisms, all fixed
+ * by this one wrapper rather than three separate patches:
+ * - `value instanceof Number` invokes `[[GetPrototypeOf]]`, which throws for
+ *   a `Proxy` trapping it.
+ * - `value.valueOf()` inside that same branch throws
+ *   `TypeError: Number.prototype.valueOf requires that 'this' be a Number`
+ *   for an object that is `instanceof Number` (`instanceof` only walks the
+ *   prototype chain — `Object.setPrototypeOf({}, Number.prototype)`
+ *   satisfies it) but was never actually constructed via `new Number(...)`,
+ *   so it has no internal `[[NumberData]]` slot.
+ * - The old per-branch `try { ... } catch { return String(value); }` still
+ *   let an adversarial object whose `toJSON`/`toString`/`valueOf` all throw
+ *   escape uncaught from that very fallback (`ToPrimitive` does not retry
+ *   `valueOf` once `toString` has already thrown).
+ *
+ * All three reproduce the exact "unrelated crash instead of `ConfigError`"
+ * failure class this function exists to close, just one layer deeper.
+ * `typeof value` is the true last resort in the outer `catch`: it is a
+ * syntactic operator, never a trap invocation, and is specified to never
+ * throw for any value whatsoever, Proxy or spoofed-prototype object
+ * included.
  */
 function describeInvalidRank(value: unknown): string {
-  if (typeof value === "bigint") return `${value}n (a bigint, not a number)`;
-  if (typeof value === "number") {
-    if (Number.isNaN(value)) return "NaN";
-    if (!Number.isFinite(value)) return value > 0 ? "Infinity" : "-Infinity";
-  }
-  if (value instanceof Number) {
-    return `Number(${value.valueOf()}) (a boxed Number object, not a primitive number)`;
-  }
   try {
+    if (typeof value === "bigint") return `${value}n (a bigint, not a number)`;
+    if (typeof value === "number") {
+      if (Number.isNaN(value)) return "NaN";
+      if (!Number.isFinite(value)) return value > 0 ? "Infinity" : "-Infinity";
+    }
+    if (value instanceof Number) {
+      return `Number(${value.valueOf()}) (a boxed Number object, not a primitive number)`;
+    }
     return JSON.stringify(value) ?? String(value);
   } catch {
-    return String(value);
+    return `(an unrepresentable ${typeof value} value)`;
   }
 }
 

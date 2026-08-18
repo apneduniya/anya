@@ -156,6 +156,99 @@ describe("assertValidRoleTierRanks", () => {
     }
   });
 
+  it("throws ConfigError, never a raw Error, for an adversarial object whose toJSON/toString/valueOf all throw", () => {
+    // Regression coverage for a real bug found in a second-pass code review
+    // (2026-08-18): the first version of describeInvalidRank's fallback was
+    // `try { JSON.stringify(value) ?? String(value) } catch { return
+    // String(value) }` — for an object engineered to throw from every
+    // conversion path, JSON.stringify threw (caught), and the fallback
+    // String(value) then threw too, escaping uncaught as a raw Error instead
+    // of the ConfigError this whole function exists to guarantee.
+    const toxic = {
+      toJSON() {
+        throw new Error("toJSON boom");
+      },
+      toString() {
+        throw new Error("toString boom");
+      },
+      valueOf() {
+        throw new Error("valueOf boom");
+      },
+    };
+    const badProfile = profile([
+      {
+        slug: "core",
+        name: "Core",
+        capabilities: {},
+        rank: toxic as unknown as number,
+      },
+    ]);
+    let error: unknown;
+    try {
+      assertValidRoleTierRanks(badProfile);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+  });
+
+  it("throws ConfigError, never a raw Error, for a Proxy whose getPrototypeOf trap throws", () => {
+    // Regression coverage for the same second-pass review: `value instanceof
+    // Number` internally invokes [[GetPrototypeOf]], which a Proxy can make
+    // throw — escaping uncaught before describeInvalidRank's own try/catch
+    // (added for the toxic-object case above) even had a chance to run.
+    const evilProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error("proto boom");
+        },
+      },
+    );
+    const badProfile = profile([
+      {
+        slug: "core",
+        name: "Core",
+        capabilities: {},
+        rank: evilProxy as unknown as number,
+      },
+    ]);
+    let error: unknown;
+    try {
+      assertValidRoleTierRanks(badProfile);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+  });
+
+  it("throws ConfigError, never a raw Error, for an object that is instanceof Number without a genuine boxed value", () => {
+    // Regression coverage found by an independent finder angle in the same
+    // second-pass review: `Object.setPrototypeOf({}, Number.prototype)`
+    // passes `value instanceof Number` (instanceof only walks the prototype
+    // chain) but has no internal [[NumberData]] slot, so `value.valueOf()`
+    // throws `TypeError: Number.prototype.valueOf requires that 'this' be a
+    // Number` — a different mechanism than the Proxy case above (prototype
+    // spoofing vs. a trap), independently confirmed to already be covered by
+    // the same whole-body try/catch.
+    const fakeBoxedNumber = Object.setPrototypeOf({}, Number.prototype);
+    const badProfile = profile([
+      {
+        slug: "core",
+        name: "Core",
+        capabilities: {},
+        rank: fakeBoxedNumber as unknown as number,
+      },
+    ]);
+    let error: unknown;
+    try {
+      assertValidRoleTierRanks(badProfile);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+  });
+
   it("rejects a negative rank, per the documented '0 is the floor' invariant", () => {
     expect(() =>
       assertValidRoleTierRanks(profile([tier("top_lead", -1)])),
