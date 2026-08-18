@@ -77,7 +77,7 @@ describe("seedMockEnvironment", () => {
       first.organizationId,
       priya.jid,
     );
-    expect(priyaCapabilities.has("event_admin")).toBe(true); // top_lead-only capability
+    expect(priyaCapabilities.has("organiser_scope")).toBe(true); // top_lead-only capability
 
     const group = mockGroup();
     expect(group.participants).toHaveLength(6);

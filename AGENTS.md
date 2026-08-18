@@ -335,10 +335,11 @@ Application layout — **built** vs *planned*:
   that exact person described "digs up old chat stuff" and "checks the task board" — capabilities
   `archiveServer`/`rolesServer`'s own server-omission gate in `turn.ts` would never have mounted for
   them. The gate itself was never wrong; nothing told the model's own *prose* about itself to stay
-  grounded in it. Excludes `ask_own_memory` on purpose — `turn.ts`'s own memory-server comment
-  already establishes that key is vestigial (self-inspection is unconditional now, "a right, not a
-  privilege"), and including it as a real yes/no would misrepresent it, the opposite of this block's
-  purpose. `triggers.ts` is the ADR 0013 trigger-rule
+  grounded in it. **Amended 2026-08-18 (ADR 0019)**: originally also explicitly excluded
+  `ask_own_memory` and five other keys (`ask_status`, `notion_write`, `publish_social`,
+  `ask_insight_summary`, `ask_insight_full`) that a capability audit found gated nothing anywhere
+  in the running code. All six are removed from the catalog entirely now, so there is nothing left
+  to exclude — the block simply enumerates what remains. `triggers.ts` is the ADR 0013 trigger-rule
   pipeline (`mentionOrCommandRule`, `createSameSenderContinuationRule`, `createNameKeywordRule`,
   `createReplyToAnyaRule`, `createRelevanceClassifierRule`, composed by `buildGroupTriggerSetup`,
   which reads her name from the character file rather than a literal and puts every soft rule
@@ -603,7 +604,8 @@ Application layout — **built** vs *planned*:
   "if a person cannot inspect their own record, the record should not exist").
 - **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
   `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
-  **only to its own participant, no exception** (`event_admin` does not widen this — an organiser-role
+  **only to its own participant, no exception** (`organiser_scope` — renamed from `event_admin`
+  2026-08-18, ADR 0019 — does not widen this — an organiser-role
   DM bypass existed here once and was deliberately removed 2026-08-12 as "the largest privacy surface
   in the system"; this line previously, wrongly, still described that removed bypass as current,
   corrected 2026-08-16 after a capability audit caught the mismatch against `archive/repository.ts`'s
@@ -769,6 +771,7 @@ revisit trigger.
 | 0016 | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it (formalizes plan 0003) |
 | 0017 | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output (formalizes plan 0004) |
 | 0018 | `ANYA_CREATOR_JIDS`: a real, config-based authority tier strictly above the organiser DM — the same unconditional full-capability bypass, plus immunity from `tools/roles/server.ts`'s rank check the organiser DM structurally lacks (it holds no `role_grants` row to resolve a rank from, so it cannot bootstrap the first role tier through chat; a creator can). `organizations.creatorContacts` stays unchanged and separate — presentation-only, never a capability |
+| 0019 | Capability catalog cleanup: removed 6 keys (`ask_status`, `ask_own_memory`, `ask_insight_summary`, `ask_insight_full`, `notion_write`, `publish_social`) checked nowhere in the running code outside their own definitions; renamed `event_admin` to `organiser_scope` — same key, same effect (organiser-scope memory/workspace visibility only), a name that no longer promises a never-built event-administration tool |
 
 ## Core Architectural Rules
 

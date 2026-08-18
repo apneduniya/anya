@@ -582,7 +582,7 @@ export async function runTurn(
           deps.organizationId,
           {
             jid: input.senderJid,
-            isOrganiser: input.capabilities.has("event_admin"),
+            isOrganiser: input.capabilities.has("organiser_scope"),
             groupJids,
             roleTierIds,
           },
@@ -592,9 +592,8 @@ export async function runTurn(
 
   // Started fresh for this turn, closed over `input.senderJid` specifically
   // — see `tools/memory/server.ts`'s doc comment on why this can never be a
-  // shared, long-lived server. `ask_own_memory` is granted org-wide by
-  // default (every tier in `gdg.example.ts` has it), so this runs on most
-  // turns — cheap by design (an in-process HTTP listener, not a subprocess).
+  // shared, long-lived server. Runs on every turn, in every chat — cheap by
+  // design (an in-process HTTP listener, not a subprocess).
   //
   // Wrapped in try/catch, not left to propagate — a real gap this session
   // hit directly: with no guard here, a transient failure to bind the
@@ -607,24 +606,25 @@ export async function runTurn(
   // follows this same log-and-continue posture; this one didn't, and it
   // should have from the start.
   //
-  // Started for everyone, in every chat, and no longer gated on
-  // `ask_own_memory`. Self-inspection is a right rather than a capability —
-  // memory.md's own words, "if a person cannot inspect their own record, the
-  // record should not exist" — and gating it produced a result nobody intended:
+  // Never capability-gated. Self-inspection is a right rather than a
+  // capability — memory.md's own words, "if a person cannot inspect their
+  // own record, the record should not exist" — and this was tried once, via
+  // a since-removed `ask_own_memory` key, with a result nobody intended:
   // `resolveCapabilities` only counts org-wide grants unless a domain is in
-  // play, so the Web3 domain lead standing in the org-wide group held no
-  // `ask_own_memory` there and Anya truthfully told him she had no lookup tool
-  // at all. A person's access to their own record cannot depend on which room
-  // they are standing in.
+  // play, so a Web3 domain lead standing in the org-wide group held no
+  // `ask_own_memory` there and Anya truthfully told him she had no lookup
+  // tool at all. A person's access to their own record cannot depend on
+  // which room they are standing in — which is also exactly why
+  // `ask_own_memory` was one of the six keys ADR 0019 removed outright
+  // (2026-08-18) rather than kept dormant in the catalog: it never actually
+  // gated this server (unconditional since the bug above was found), so
+  // keeping the key around any longer would have described a permission
+  // that hadn't existed for days.
   //
   // Safe by construction rather than by permission: `callerJid` is closed over,
   // so `whatdoyouknow` and `forget` can only ever reach the caller's own rows;
   // the room filter decides what may be read out here; and `share` of someone
   // else's row still needs `memory_promote`, passed separately below.
-  //
-  // `ask_own_memory` is left in the catalog rather than deleted — removing a
-  // capability key is a migration for every deployed org profile, and this
-  // decision belongs in an ADR before it becomes a schema change.
   let memoryServer: MemoryToolServerHandle | null = null;
   try {
     memoryServer = await startMemoryToolServer({
@@ -632,7 +632,7 @@ export async function runTurn(
       callerJid: input.senderJid,
       asker: {
         jid: input.senderJid,
-        isOrganiser: input.capabilities.has("event_admin"),
+        isOrganiser: input.capabilities.has("organiser_scope"),
         groupJids,
         roleTierIds,
       },
@@ -774,7 +774,7 @@ export async function runTurn(
       callerJid: input.senderJid,
       asker: {
         jid: input.senderJid,
-        isOrganiser: input.capabilities.has("event_admin"),
+        isOrganiser: input.capabilities.has("organiser_scope"),
         groupJids,
         roleTierIds,
       },
@@ -807,7 +807,7 @@ export async function runTurn(
         callerJid: input.senderJid,
         asker: {
           jid: input.senderJid,
-          isOrganiser: input.capabilities.has("event_admin"),
+          isOrganiser: input.capabilities.has("organiser_scope"),
           groupJids,
           roleTierIds,
         },

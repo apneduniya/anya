@@ -316,7 +316,7 @@ export async function insertMemory(
 
 export interface RecallAsker {
   readonly askerJid: Jid;
-  /** Resolved from `event_admin` (org-wide) — see memory.md, "Who counts as
+  /** Resolved from `organiser_scope` (org-wide) — see memory.md, "Who counts as
    * the organiser role, concretely".
    *
    * Gates the `organisers` scope and **nothing else**. It used to also open
@@ -361,7 +361,7 @@ export interface RecallResult {
  *
  * 1. **Entitlement** — is this asker allowed to know it? `private` is the
  *    subject's alone, `group:<jid>` needs current membership of *that* group,
- *    `organisers` needs `event_admin`, `internal` is nobody's.
+ *    `organisers` needs `organiser_scope`, `internal` is nobody's.
  * 2. **Room** — may it be said here? In a group, only that group's own rows.
  *    A DM is the narrowest room, so anything entitled may be said there.
  *

@@ -74,6 +74,19 @@ const profile: OrganizationProfile = {
   // - `event_admin` on `domain_lead`: new, not restored (see above) —
   //   reasoned through where it's actually set, below.
   //
+  // **ADR 0019, 2026-08-18**: the "already deliberately restricted" keys
+  // named above included three — `ask_insight_full`, `notion_write`,
+  // `publish_social` — that a capability audit found were checked nowhere
+  // in the running code, alongside three more (`ask_status`,
+  // `ask_own_memory`, `ask_insight_summary`) this profile had already
+  // dropped from every tier but `top_lead`. All six are removed from the
+  // catalog entirely now, so this profile no longer grants any of them —
+  // not a further restriction, since none of the six ever gated anything
+  // real to begin with. `event_admin` (real, and referenced throughout this
+  // comment and below) was renamed to `organiser_scope` in the same ADR —
+  // same key, same effect, a name that describes what it actually does
+  // instead of an event-administration tool this codebase has never built.
+  //
   // `rank`: see `organization-profile.ts`'s own `rank` doc comment for the
   // full mechanism (why it exists, what omitting it does on first insert vs.
   // a later reseed). This file's own contribution is just the concrete
@@ -87,13 +100,7 @@ const profile: OrganizationProfile = {
       name: "Top Lead",
       rank: 10,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-        publish_social: true,
-        event_admin: true,
+        organiser_scope: true,
         memory_promote: true,
         ask_rapport_memory: true,
         manage_roles: true,
@@ -109,21 +116,17 @@ const profile: OrganizationProfile = {
       name: "Domain Lead",
       rank: 20,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-        // Intent: a domain lead can reschedule/cancel their own domain's
-        // events without needing top_lead every time. `event_admin` itself
-        // has no domain concept in the CapabilityKey catalog — the actual
-        // scoping comes from granting this tier with `tools/roles/`'s own
-        // `domain` parameter (this profile's own "Domain-scoped" note on
-        // `domain_lead` above), not a guarantee this key enforces on its
-        // own. Granting a domain_lead org-wide (omitting that parameter)
-        // would give them event_admin everywhere — a real, correct
-        // possibility, not a mistake this comment should paper over.
-        event_admin: true,
+        // Intent: a domain lead sees organiser-scope memory/workspace notes
+        // relevant to their own domain, without needing top_lead every
+        // time — `organiser_scope` itself has no domain concept in the
+        // CapabilityKey catalog, so the actual scoping comes from granting
+        // this tier with `tools/roles/`'s own `domain` parameter (this
+        // profile's own "Domain-scoped" note on `domain_lead` above), not a
+        // guarantee this key enforces on its own. Granting a domain_lead
+        // org-wide (omitting that parameter) would give them
+        // organiser_scope everywhere — a real, correct possibility, not a
+        // mistake this comment should paper over.
+        organiser_scope: true,
         ask_rapport_memory: true,
         manage_roles: true,
         ask_chat_history: true,
@@ -135,10 +138,6 @@ const profile: OrganizationProfile = {
       name: "Core Member",
       rank: 30,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        notion_write: true,
         ask_rapport_memory: true,
         ask_chat_history: true,
       },
@@ -150,12 +149,9 @@ const profile: OrganizationProfile = {
       name: "Member",
       rank: 40,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        // Universal, same posture as ask_own_memory — the DM-privacy
-        // protection is enforced inside the query itself
-        // (archive/repository.ts), not by withholding this capability.
+        // Universal — the DM-privacy protection is enforced inside the
+        // query itself (archive/repository.ts), not by withholding this
+        // capability.
         ask_chat_history: true,
       },
     },

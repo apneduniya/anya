@@ -42,6 +42,14 @@ const profile: OrganizationProfile = {
   // `manage_roles` to a tier (the natural next step once chat-driven role
   // granting is wanted) needs these values already in place, or it silently
   // reproduces the exact bug `chapter.ts` had before this field existed.
+  //
+  // ADR 0019 (2026-08-18) removed 6 dead capability keys — ask_status,
+  // ask_own_memory, ask_insight_summary, ask_insight_full, notion_write,
+  // publish_social — that this template used to grant every tier, none of
+  // which gated anything real. Also renamed `event_admin` to
+  // `organiser_scope` (same ADR): the name it had promised an event-admin
+  // tool this codebase has never built; the new name says what it actually
+  // does — organiser-scope memory/workspace visibility, nothing else.
   roleTiers: [
     {
       // Org-wide (grants for this tier should be created with domainId: null).
@@ -49,13 +57,7 @@ const profile: OrganizationProfile = {
       name: "Top Lead",
       rank: 10,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-        publish_social: true,
-        event_admin: true,
+        organiser_scope: true,
         memory_promote: true,
         ask_rapport_memory: true,
         ask_chat_history: true,
@@ -69,11 +71,6 @@ const profile: OrganizationProfile = {
       name: "Domain Lead",
       rank: 20,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
         ask_rapport_memory: true,
         ask_chat_history: true,
       },
@@ -84,10 +81,6 @@ const profile: OrganizationProfile = {
       name: "Core Member",
       rank: 30,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        notion_write: true,
         ask_rapport_memory: true,
         ask_chat_history: true,
       },
@@ -99,12 +92,9 @@ const profile: OrganizationProfile = {
       name: "Member",
       rank: 40,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        // Universal, same posture as ask_own_memory — the DM-privacy
-        // protection is enforced inside the query itself
-        // (archive/repository.ts), not by withholding this capability.
+        // Universal — the DM-privacy protection is enforced inside the
+        // query itself (archive/repository.ts), not by withholding this
+        // capability.
         ask_chat_history: true,
       },
     },
