@@ -495,7 +495,12 @@ describe("seedOrganizationProfile rank (live)", () => {
         domains: [],
         roleTiers: [
           { slug: "top_lead", name: "Top Lead", capabilities: {}, rank: 10 },
-          { slug: "domain_lead", name: "Domain Lead", capabilities: {}, rank: 20 },
+          {
+            slug: "domain_lead",
+            name: "Domain Lead",
+            capabilities: {},
+            rank: 20,
+          },
           { slug: "core", name: "Core Member", capabilities: {}, rank: 20 },
         ],
       },

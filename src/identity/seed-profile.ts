@@ -158,7 +158,11 @@ async function seedWithinTransaction(
     // someone deliberately set up — worse than leaving it alone. If a tier's
     // rank should actually change, that has to be a new, explicit value;
     // omission is never read as "reset it".
-    const shared = { name: tier.name, capabilities: tier.capabilities, rank: tier.rank };
+    const shared = {
+      name: tier.name,
+      capabilities: tier.capabilities,
+      rank: tier.rank,
+    };
     await tx
       .insert(roleTiers)
       .values({ organizationId: org.id, slug: tier.slug, ...shared })

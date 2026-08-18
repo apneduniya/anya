@@ -99,6 +99,35 @@ export interface DuplicateRankTiers {
 }
 
 /**
+ * A safe, human-readable description of a malformed `rank` value for the
+ * message `assertValidRoleTierRanks` throws below — deliberately never a
+ * bare `JSON.stringify(value)`. Verified live (code review, 2026-08-18):
+ * `JSON.stringify` throws `TypeError: Do not know how to serialize a BigInt`
+ * for a top-level BigInt, which would abort `assertValidRoleTierRanks`
+ * entirely with an unrelated crash instead of the `ConfigError` it exists to
+ * produce — silently losing every other already-collected issue in the same
+ * call. It also collapses `NaN`, `Infinity`, and `-Infinity` into the
+ * identical string `"null"`, indistinguishable from an actual `rank: null`;
+ * and it unwraps a boxed `Number` object to its primitive value, producing a
+ * self-contradictory message ("must be a whole number, got 50").
+ */
+function describeInvalidRank(value: unknown): string {
+  if (typeof value === "bigint") return `${value}n (a bigint, not a number)`;
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "NaN";
+    if (!Number.isFinite(value)) return value > 0 ? "Infinity" : "-Infinity";
+  }
+  if (value instanceof Number) {
+    return `Number(${value.valueOf()}) (a boxed Number object, not a primitive number)`;
+  }
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
  * Throws `ConfigError` if any tier's explicit `rank` is not a whole number
  * within `[ROLE_TIER_RANK_MIN, ROLE_TIER_RANK_MAX]` — before
  * `seedOrganizationProfile` ever opens a DB transaction, so a malformed
@@ -109,18 +138,26 @@ export interface DuplicateRankTiers {
  *
  * Every bad tier is collected into one message, not just the first found —
  * matching `config/index.ts`'s `loadConfig` (one fix-and-rerun instead of
- * fix-one-rerun-repeat). `typeof rank !== "number"` is checked explicitly,
- * not just `Number.isInteger`, because `scripts/seed-organization.ts` loads a
- * profile via a bare `unknown` cast — nothing at runtime actually guarantees
- * a malformed profile file handed a number where one is typed.
+ * fix-one-rerun-repeat). A single `!Number.isInteger(tier.rank)` check is, on
+ * its own, already enough to catch a wrong runtime type too —
+ * `scripts/seed-organization.ts` loads a profile via a bare `unknown` cast,
+ * so nothing at runtime actually guarantees a malformed profile file handed a
+ * number where one is typed, but `Number.isInteger` returns `false` for any
+ * non-number value with no coercion (verified: true for a boxed `Number`, a
+ * string, `null`, an array, a `bigint`, a `Symbol`, a function, and
+ * `undefined`, per spec — it checks the type before anything else). An
+ * earlier version of this function additionally checked
+ * `typeof tier.rank !== "number"` believing `Number.isInteger` alone
+ * insufficient for that; it wasn't, and reintroducing that clause would be
+ * dead weight, not extra safety.
  */
 export function assertValidRoleTierRanks(profile: OrganizationProfile): void {
   const issues: string[] = [];
   for (const tier of profile.roleTiers) {
     if (tier.rank === undefined) continue;
-    if (typeof tier.rank !== "number" || !Number.isInteger(tier.rank)) {
+    if (!Number.isInteger(tier.rank)) {
       issues.push(
-        `  roleTiers.${tier.slug}.rank: must be a whole number, got ${JSON.stringify(tier.rank)}`,
+        `  roleTiers.${tier.slug}.rank: must be a whole number, got ${describeInvalidRank(tier.rank)}`,
       );
     } else if (
       tier.rank < ROLE_TIER_RANK_MIN ||
@@ -133,7 +170,7 @@ export function assertValidRoleTierRanks(profile: OrganizationProfile): void {
   }
   if (issues.length > 0) {
     throw new ConfigError(
-      `Invalid role tier rank(s) in profile "${profile.slug}":\n${issues.join("\n")}`,
+      `invalid role tier rank(s) in profile "${profile.slug}":\n${issues.join("\n")}`,
       { organizationSlug: profile.slug },
     );
   }
@@ -149,12 +186,38 @@ export function assertValidRoleTierRanks(profile: OrganizationProfile): void {
  * `RemovedGroup` in `seed-profile.ts` for the identical "return data, don't
  * log or throw" precedent this follows).
  *
- * Disclosed limitation: on a *re-seed*, an omitted rank actually means "leave
- * whatever's already in the DB" (`seed-profile.ts`'s tier loop), which this
- * pure, DB-free function can't see — so this reads the profile *file* only,
- * not guaranteed final DB state after a re-seed. Good enough for the dominant
- * case (a fresh org, or an internally-consistent profile) without adding a DB
- * round-trip to what's just a warning.
+ * Disclosed limitation, stronger than it may first read (code review,
+ * 2026-08-18 — reread this if you're relying on the printed note for real):
+ * on a *re-seed*, an omitted rank actually means "leave whatever's already in
+ * the DB" (`seed-profile.ts`'s tier loop), which this pure, DB-free function
+ * can't see — it only ever reads the profile *file*, never the DB's current
+ * row. This is not merely "imprecise near the edges." Trace it through: an
+ * org seeded once with two tiers explicitly tied at the same rank, then
+ * re-seeded after one tier's `rank:` line is dropped (a plausible "I'll fix
+ * this collision later" edit), ends up with **zero** duplicates reported —
+ * the tie is still fully live in Postgres (the dropped-rank tier's stored
+ * value is left untouched, per `seed-profile.ts`'s own tier-loop comment),
+ * but the one tool built to surface exactly this now prints a clean run. The
+ * mirror case — reporting a tie that the real DB does not have — is equally
+ * reachable. Fresh-org and internally-consistent-profile seeds (the actually
+ * dominant case) are unaffected; only a partial-edit re-seed of an
+ * *already-seeded* org can diverge, but that is this script's own documented
+ * normal workflow ("re-running with an edited profile is the intended
+ * workflow, not a one-shot script" — this file's own module header), not a
+ * rare corner. Still judged not worth a DB round-trip for what remains a
+ * warning, not an enforced constraint — but know that a clean report here is
+ * not proof the DB agrees.
+ *
+ * Separately disclosed, not fixed: grouping is by rank only, never by
+ * `slug`. A profile with the exact same tier `slug` listed twice (a
+ * copy-paste left uncleaned) either produces a nonsensical self-paired report
+ * (`{ rank, tierSlugs: [slug, slug] }`) when both copies share a rank, or —
+ * if the copies disagree on rank — reports no duplicate at all even though
+ * `seedWithinTransaction`'s `onConflictDoUpdate` on `[organizationId, slug]`
+ * silently collapses them to one row and discards whichever copy lost.
+ * Detecting a repeated slug is a distinct problem from detecting a repeated
+ * rank, deliberately left for its own change rather than folded into this
+ * one.
  */
 export function findDuplicateRoleTierRanks(
   profile: OrganizationProfile,
