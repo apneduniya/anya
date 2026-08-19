@@ -142,24 +142,67 @@ const AMBIENT_SECRET_ENV_VAR_NAMES = [
  * effect. Both are real, load-bearing behaviours to lose in exchange for a
  * protection this list provides directly.
  *
- * Paths are absolute, resolved from `process.cwd()` at call time, because a
- * relative path in a `--settings` payload does **not** resolve against the
- * project root — the docs are explicit that `.` resolves relative to
- * wherever the settings live, which for a CLI-flag payload is not this repo.
+ * **`workspaceBaseDir`/`claudeConfigDir` are taken as real, resolved config
+ * values, not hardcoded default literals — this was itself a bug in the
+ * first version of this list** (found the same day, adversarial review of
+ * the commit that introduced it): the workspace root
+ * (`ANYA_WORKSPACE_ROOT_DIR`, default `.anya-workspaces`) was missing
+ * entirely, and it is not a minor omission — it holds every scope's private
+ * and group workspace files (`src/workspace/`) *and*, when
+ * `ANYA_BROWSER_ENABLED=true`, each scope's real persistent Chromium profile
+ * (`tools/browser/profile.ts`'s `.browser-profile`), which can hold live
+ * authenticated session cookies for whatever a human logged into. A
+ * `use_shell` holder in one scope reading another scope's workspace over a
+ * raw filesystem path bypasses `scope/visible.ts`'s entire entitlement model
+ * without needing to call any tool that model gates — and reading a
+ * `.browser-profile` cookie is the same "account takeover, not merely a
+ * leak" severity `.wa-session` below already gets. A second, narrower
+ * version of the same mistake: hardcoding the *default* literal for
+ * `.wa-session`/`.anya-claude-config` rather than each one's actual
+ * configured value (`WHATSAPP_SESSION_DIR`/`ANYA_CLAUDE_CONFIG_DIR`) would
+ * deny the wrong path — protecting nothing — the moment either is
+ * reconfigured away from its default. `claudeConfigDir` is included only
+ * when actually set (`turn.ts`'s `deps.claudeConfigDir`): unset means the
+ * CLI resolves its own config location outside this repo, where this list
+ * has no reason to reach.
+ *
+ * Paths are absolute, resolved from `process.cwd()` at call time (except
+ * `claudeConfigDir`, which may already be absolute — `path.resolve` on an
+ * already-absolute input returns it unchanged, so one call handles both),
+ * because a relative path in a `--settings` payload does **not** resolve
+ * against the project root — the docs are explicit that `.` resolves
+ * relative to wherever the settings live, which for a CLI-flag payload is
+ * not this repo.
  *
  * `.env.example` is deliberately absent: it carries no real values, and
  * denying it would only make a harmless file look dangerous.
  */
-const SECRET_BEARING_CWD_PATHS = [
-  /** Every secret this deployment has, in one file. */
-  ".env",
-  /** The dedicated SIM's live WhatsApp session — reading it is reading
-   * Anya's own login, which is a full account takeover, not a leak. */
-  ".wa-session",
-  /** The `claude-cli` provider's own credential directory (ADR 0010's
-   * `ANYA_CLAUDE_CONFIG_DIR`), holding a real subscription session. */
-  ".anya-claude-config",
-] as const;
+function secretBearingCwdPaths(paths: {
+  readonly workspaceBaseDir: string;
+  readonly whatsappSessionDir: string;
+  readonly claudeConfigDir: string | null;
+}): readonly string[] {
+  return [
+    /** Every secret this deployment has, in one file. */
+    ".env",
+    /** The dedicated SIM's live WhatsApp session — reading it is reading
+     * Anya's own login, which is a full account takeover, not a leak. */
+    paths.whatsappSessionDir,
+    /** Every scope's private/group workspace files, and — when the browser
+     * primitive is enabled — every scope's real, cookie-bearing browser
+     * profile. See this function's own doc comment for why this is the
+     * highest-severity path on this list, not the newest. */
+    paths.workspaceBaseDir,
+    ...(paths.claudeConfigDir !== null
+      ? [
+          /** The `claude-cli` provider's own credential directory (ADR
+           * 0010's `ANYA_CLAUDE_CONFIG_DIR`), holding a real subscription
+           * session — only when actually configured. */
+          paths.claudeConfigDir,
+        ]
+      : []),
+  ];
+}
 
 /**
  * An explicit `undefined` per name, meant to be spread into
@@ -199,6 +242,11 @@ export async function resolveExecSandbox(
   db: Db,
   encryptionKey: string,
   scope: ResourceScope,
+  paths: {
+    readonly workspaceBaseDir: string;
+    readonly whatsappSessionDir: string;
+    readonly claudeConfigDir: string | null;
+  },
 ): Promise<ExecSandboxConfig> {
   const eligible =
     encryptionKey.length > 0
@@ -247,7 +295,7 @@ export async function resolveExecSandbox(
         // Absolute, resolved now rather than baked in at module load, so a
         // process started from a different directory still denies its own
         // real files rather than a stale path that protects nothing.
-        files: SECRET_BEARING_CWD_PATHS.map((relative) => ({
+        files: secretBearingCwdPaths(paths).map((relative) => ({
           path: resolve(process.cwd(), relative),
           mode: "deny",
         })),

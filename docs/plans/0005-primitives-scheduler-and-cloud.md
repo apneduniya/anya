@@ -630,10 +630,27 @@ buy over Claude Code's own Bash": the ambient env-var stripping this phase alrea
 useless by itself, because the `claude-cli` provider sets no `cwd`, so a sandboxed command runs in
 the Anya repo and could just read `.env` (measured: readable, 160 lines). Stripping `DATABASE_URL`
 from the environment protects nothing while the file it came from is one `cat` away. Fixed with
-`sandbox.credentials.files` `mode: "deny"` (`exec-sandbox.ts`'s `SECRET_BEARING_CWD_PATHS`) over
-`.env`, `.wa-session` and `.anya-claude-config`. Verified after the change: all three blocked,
-`package.json` still readable (not over-blocked), and a real `use_shell` turn through
-`pnpm mock:whatsapp` still ran `uname -a` while `wc -l < .env` returned "not permitted".
+`sandbox.credentials.files` `mode: "deny"` (`exec-sandbox.ts`'s `secretBearingCwdPaths`) over `.env`,
+the WhatsApp session dir, the workspace root, and the claude config dir when configured.
+
+**The first version of this fix, same day, shipped with a real gap** — caught by an adversarial
+review of that exact commit, before merge: it omitted the workspace root entirely. That directory
+holds every scope's private/group `src/workspace/` files, and when `ANYA_BROWSER_ENABLED=true`,
+each scope's real, cookie-bearing Chromium profile too (`tools/browser/profile.ts`) — a `use_shell`
+holder in one scope could `cat` another scope's workspace or browser cookies over a raw filesystem
+path, bypassing `scope/visible.ts`'s entire entitlement model without calling any tool it gates.
+The same review caught a second, narrower mistake: the WhatsApp-session and claude-config paths
+were hardcoded *default literals* (`.wa-session`, `.anya-claude-config`) rather than each one's
+actual configured value — reconfiguring either away from its default would have silently denied a
+path with nothing real at it. Fixed by threading the real configured strings
+(`RunTurnDeps.workspaceBaseDir`/`whatsappSessionDir`/`claudeConfigDir`) into `resolveExecSandbox`
+instead of hardcoding any of them, and omitting `claudeConfigDir` from the deny list entirely when
+it's unset (nothing to protect at a path the CLI never uses).
+
+Verified after the fix: `package.json` still readable (not over-blocked); a real `use_shell` turn
+through `pnpm mock:whatsapp` still ran `uname -a` while `wc -l < .env` returned "not permitted";
+and a direct read attempt against a planted file under the real `.anya-workspaces/` directory was
+refused by the sandbox, with the model correctly declining a follow-up offer to bypass it.
 
 Rejected alternative, recorded because it is the obvious one: relocating `cwd` to the turn's own
 `src/workspace/` directory. It closes the same hole, but `cwd` is also where Claude Code resolves

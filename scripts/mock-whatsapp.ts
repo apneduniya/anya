@@ -323,6 +323,7 @@ async function main(): Promise<void> {
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
+    whatsappSessionDir: config.whatsapp.sessionDir,
     brokerEncryptionKey: config.broker.encryptionKey,
     chapterTimezone: config.chapterTimezone,
     usageMonthlyCapUsd: config.usage.monthlyCapUsd,

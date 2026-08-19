@@ -220,6 +220,12 @@ export interface RunTurnDeps {
    * that config field's own doc comment for the full incident this fixes,
    * and for why this stays opt-in rather than defaulted. */
   readonly claudeConfigDir: string | null;
+  /** `config.whatsapp.sessionDir` — the dedicated SIM's live login, on disk.
+   * Only real consumer today is `exec-sandbox.ts`'s deny list (2026-08-19):
+   * `resolveExecSandbox` needs the *actual* configured path, not a
+   * hardcoded default literal, or a deployment that reconfigures this away
+   * from `.wa-session` would silently deny nothing real. */
+  readonly whatsappSessionDir: string;
   /** `config.broker.encryptionKey` — plan 0005 Phase 4. Empty string means
    * the broker is unconfigured; `exec-sandbox.ts` treats that the same as
    * "no shell-eligible credentials exist" rather than throwing, since a
@@ -902,6 +908,11 @@ export async function runTurn(
         deps.db,
         deps.brokerEncryptionKey,
         ambientWorkspaceScope(turnScope),
+        {
+          workspaceBaseDir: deps.workspaceBaseDir,
+          whatsappSessionDir: deps.whatsappSessionDir,
+          claudeConfigDir: deps.claudeConfigDir,
+        },
       )
     : null;
   // Two lists, and the difference between them is load-bearing (see

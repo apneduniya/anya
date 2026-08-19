@@ -311,16 +311,28 @@ Application layout — **built** vs *planned*:
   in `messages` like any other reply, so `history.ts` feeds them back as context on later turns and
   she stays consistent with them: a chat that has already accumulated refusals keeps refusing even
   after the underlying cause is fixed, which is worth knowing before concluding a capability fix
-  did not work. **Secret-file reads closed 2026-08-19** (`SECRET_BEARING_CWD_PATHS`): the env-var
+  did not work. **Secret-file reads closed 2026-08-19** (`secretBearingCwdPaths`): the env-var
   stripping above was measurably near-useless on its own, because the `claude-cli` provider passes
   no `cwd`, so a sandboxed command ran *in this repository* and could simply read `.env` (verified:
   160 readable lines). The sandbox's default boundary is cwd *containment* — a `/tmp` write really
   is blocked — which is a different property from secret protection, and was being relied on for
-  both. Fixed with `sandbox.credentials.files` `mode: "deny"` over `.env`, `.wa-session` (the live
-  WhatsApp login — reading it is account takeover, not merely a leak) and `.anya-claude-config`.
-  Verified after: all three blocked, `package.json` still readable so nothing is over-blocked, and
-  a real `use_shell` turn through `pnpm mock:whatsapp` still ran `uname -a` while `wc -l < .env`
-  came back "not permitted". Deliberately **not** fixed by relocating `cwd` to the turn's own
+  both. Fixed with `sandbox.credentials.files` `mode: "deny"` over `.env`, `WHATSAPP_SESSION_DIR`
+  (the live WhatsApp login — reading it is account takeover, not merely a leak), the workspace root
+  (`ANYA_WORKSPACE_ROOT_DIR`), and `ANYA_CLAUDE_CONFIG_DIR` when actually configured. **First
+  version of this fix (same day) omitted the workspace root entirely** — caught by an adversarial
+  review of the commit that introduced it, before merge, not after: every scope's private/group
+  `src/workspace/` files live there, and when `ANYA_BROWSER_ENABLED=true` so does each scope's real,
+  cookie-bearing Chromium profile (`tools/browser/profile.ts`), so the omission was the
+  highest-severity gap on the list, not a minor one. The same review caught a second, narrower
+  mistake in the first version: hardcoding each path's *default* literal (`.wa-session`,
+  `.anya-claude-config`) rather than its actual configured value — reconfiguring either away from
+  the default would have silently denied a path nothing real lived at. Fixed by threading the real
+  configured strings (`RunTurnDeps.workspaceBaseDir`/`whatsappSessionDir`/`claudeConfigDir`) into
+  `resolveExecSandbox` instead. Verified after: all three real paths blocked, `package.json` still
+  readable so nothing is over-blocked, a `use_shell` turn through `pnpm mock:whatsapp` still ran
+  `uname -a` while `wc -l < .env` came back "not permitted", and a direct read attempt against a
+  planted file under `.anya-workspaces/` was refused (and correctly declined a follow-up offer to
+  bypass the sandbox for it). Deliberately **not** fixed by relocating `cwd` to the turn's own
   `src/workspace/` directory, which was the first idea and does close the same hole: `cwd` is also
   what Claude Code resolves project-scoped Agent Skills from, measured directly (`research-and-save`
   answers YES in this repo, NO anywhere else), and it is what loads `CLAUDE.md`→`AGENTS.md` at all.

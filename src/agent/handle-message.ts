@@ -162,6 +162,7 @@ export interface MessageHandlerDeps {
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
+  readonly whatsappSessionDir: RunTurnDeps["whatsappSessionDir"];
   readonly brokerEncryptionKey: RunTurnDeps["brokerEncryptionKey"];
   readonly chapterTimezone: RunTurnDeps["chapterTimezone"];
   readonly usageMonthlyCapUsd: RunTurnDeps["usageMonthlyCapUsd"];
@@ -655,6 +656,7 @@ export async function processTurnForBatch(
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
         claudeConfigDir: deps.claudeConfigDir,
+        whatsappSessionDir: deps.whatsappSessionDir,
         brokerEncryptionKey: deps.brokerEncryptionKey,
         chapterTimezone: deps.chapterTimezone,
         usageMonthlyCapUsd: deps.usageMonthlyCapUsd,

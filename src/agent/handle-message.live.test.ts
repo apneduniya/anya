@@ -149,6 +149,7 @@ function baseDeps(
     browserEnabled: false,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
+    whatsappSessionDir: ".wa-session",
     // Not under test here — no fixture scenario grants `use_shell`.
     brokerEncryptionKey: "",
     // Not under test here — `monthlyCapUsd` unset means uncapped.
