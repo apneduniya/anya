@@ -55,7 +55,7 @@ describe("evaluateTriggers", () => {
     const result = await evaluateTriggers(rules, {
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(result).toEqual({ triggered: false, rule: "none" });
   });
@@ -72,7 +72,7 @@ describe("evaluateTriggers", () => {
     const result = await evaluateTriggers(rules, {
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(result.rule).toBe("first");
     expect(secondRuleCalled).toBe(false);
@@ -84,7 +84,7 @@ describe("mentionOrCommandRule", () => {
     const verdict = await mentionOrCommandRule({
       message: message({ isMentioned: true }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toEqual({ triggered: true, rule: "mention_or_command" });
   });
@@ -93,7 +93,7 @@ describe("mentionOrCommandRule", () => {
     const verdict = await mentionOrCommandRule({
       message: message({ isCommand: true }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict?.triggered).toBe(true);
   });
@@ -102,7 +102,7 @@ describe("mentionOrCommandRule", () => {
     const verdict = await mentionOrCommandRule({
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toBeNull();
   });
@@ -116,7 +116,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: "does ANYA know the venue" }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toEqual({ triggered: true, rule: "name_keyword" });
   });
@@ -125,7 +125,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: "the ananya design is done" }), // "ananya", not "anya"
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toBeNull();
   });
@@ -134,7 +134,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: null }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toBeNull();
   });
@@ -143,7 +143,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text: "thanks anya." }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toEqual({ triggered: true, rule: "name_keyword" });
   });
@@ -158,7 +158,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule()({
       message: message({ text }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toBeNull();
   });
@@ -169,7 +169,7 @@ describe("createNameKeywordRule", () => {
     const verdict = await freshRule("アーニャ")({
       message: message({ text: "アーニャ、会場どこ" }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toEqual({ triggered: true, rule: "name_keyword" });
   });
@@ -179,7 +179,7 @@ describe("createNameKeywordRule", () => {
     const ctx = {
       message: message({ text: "anya what's the status" }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     };
 
     expect(await rule(ctx)).toEqual({ triggered: true, rule: "name_keyword" });
@@ -197,12 +197,12 @@ describe("createNameKeywordRule", () => {
     const inChatA = {
       message: message({ text: "anya?", chatId: toJid("111@g.us") }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     };
     const inChatB = {
       message: message({ text: "anya?", chatId: toJid("222@g.us") }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     };
 
     expect((await rule(inChatA))?.triggered).toBe(true);
@@ -237,7 +237,7 @@ describe("createSameSenderContinuationRule", () => {
     const verdict = await freshRule()({
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toEqual({
       triggered: true,
@@ -250,7 +250,7 @@ describe("createSameSenderContinuationRule", () => {
     const verdict = await rule({
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
   });
@@ -272,7 +272,7 @@ describe("createSameSenderContinuationRule", () => {
     const verdict = await freshRule()({
       message: message({ chatId: toJid("999@g.us") }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-2",
+      recordedMessageIds: ["msg-2"],
     });
     expect(verdict?.triggered).toBe(true);
   });
@@ -290,7 +290,7 @@ describe("createSameSenderContinuationRule", () => {
     const verdict = await rule({
       message: message(),
       recentMessageCount: 31,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
     expect(checkCalled).toBe(false);
@@ -313,22 +313,22 @@ describe("createSameSenderContinuationRule", () => {
     await rule({
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(sinceSeen).toEqual(new Date(600_000 - 5 * 60_000));
   });
 
-  it("passes the recordedMessageId through as excludeMessageId, including null", async () => {
-    let excludeSeen: string | null | undefined;
+  it("passes recordedMessageIds through as excludeMessageIds, including empty", async () => {
+    let excludeSeen: readonly string[] | undefined;
     const rule = freshRule({
       checkContinuation: async (
         _db,
         _chatId,
         _senderJid,
         _since,
-        excludeMessageId,
+        excludeMessageIds,
       ) => {
-        excludeSeen = excludeMessageId;
+        excludeSeen = excludeMessageIds;
         return true;
       },
     });
@@ -336,9 +336,36 @@ describe("createSameSenderContinuationRule", () => {
     await rule({
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
-    expect(excludeSeen).toBeNull();
+    expect(excludeSeen).toEqual([]);
+  });
+
+  it("passes every bubble's id through, not just the last — the multi-bubble batch case", async () => {
+    let excludeSeen: readonly string[] | undefined;
+    const rule = freshRule({
+      checkContinuation: async (
+        _db,
+        _chatId,
+        _senderJid,
+        _since,
+        excludeMessageIds,
+      ) => {
+        excludeSeen = excludeMessageIds;
+        return true;
+      },
+    });
+
+    await rule({
+      message: message(),
+      recentMessageCount: 1,
+      recordedMessageIds: ["bubble-1", "bubble-2", "bubble-3"],
+    });
+    // Passing only the last id here is the bug fixed 2026-08-19: the earlier
+    // bubbles would stay in the "what was the last message in this chat"
+    // query as the caller's own rows, so the rule saw a human — never Anya —
+    // as most recent and could not fire for any batched follow-up at all.
+    expect(excludeSeen).toEqual(["bubble-1", "bubble-2", "bubble-3"]);
   });
 });
 
@@ -369,7 +396,7 @@ describe("createReplyToAnyaRule", () => {
         repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
       }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toEqual({
       triggered: true,
@@ -382,7 +409,7 @@ describe("createReplyToAnyaRule", () => {
     const verdict = await freshRule()({
       message: message({ repliedTo: null }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
   });
@@ -391,7 +418,7 @@ describe("createReplyToAnyaRule", () => {
     const verdict = await freshRule()({
       message: message({ repliedTo: repliedTo(null) }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
   });
@@ -402,7 +429,7 @@ describe("createReplyToAnyaRule", () => {
         repliedTo: repliedTo({ isFromMe: false, text: "someone else's message" }),
       }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
   });
@@ -413,7 +440,7 @@ describe("createReplyToAnyaRule", () => {
         repliedTo: repliedTo({ isFromMe: true, text: null }),
       }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
   });
@@ -425,7 +452,7 @@ describe("createReplyToAnyaRule", () => {
         repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
       }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
   });
@@ -461,7 +488,7 @@ describe("createReplyToAnyaRule", () => {
         repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
       }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
     expect(classifyCalled).toBe(false);
@@ -475,7 +502,7 @@ describe("createReplyToAnyaRule", () => {
         repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
       }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict?.triggered).toBe(true);
   });
@@ -489,7 +516,7 @@ describe("createReplyToAnyaRule", () => {
         repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
       }),
       recentMessageCount: 1,
-      recordedMessageId: "msg-1",
+      recordedMessageIds: ["msg-1"],
     });
     expect(verdict).toBeNull();
   });
@@ -514,7 +541,7 @@ describe("createRelevanceClassifierRule", () => {
     const verdict = await rule({
       message: message(),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toEqual({
       triggered: true,
@@ -545,7 +572,7 @@ describe("createRelevanceClassifierRule", () => {
     const verdict = await rule({
       message: message(),
       recentMessageCount: 31,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toBeNull();
     expect(classifyCalled).toBe(false);
@@ -569,7 +596,7 @@ describe("createRelevanceClassifierRule", () => {
     const verdict = await rule({
       message: message({ text: null }),
       recentMessageCount: 1,
-      recordedMessageId: null,
+      recordedMessageIds: [],
     });
     expect(verdict).toBeNull();
   });
