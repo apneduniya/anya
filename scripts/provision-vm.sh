@@ -103,11 +103,23 @@ else
 fi
 
 # 5. Clone or update the repo.
+#
+#    `-c safe.directory` on the update path is load-bearing, not defensive
+#    boilerplate (found on the first real run of the runbook, 2026-08-19): these
+#    git commands run as root because creating $INSTALL_DIR under /opt requires
+#    it and any clone credential belongs to root, but the line below hands the
+#    whole checkout to $DEPLOY_USER — so from the second run onward git sees a
+#    repository owned by somebody else, refuses with "detected dubious
+#    ownership", and exits 128. That made every re-run fail here, breaking the
+#    idempotency this script's own header promises, on the *first* step where a
+#    re-run diverges from a fresh box. Scoped to this one invocation rather than
+#    written into a global config: the exception should last exactly as long as
+#    the command that needs it.
 if [ -d "$INSTALL_DIR/.git" ]; then
   echo "==> $INSTALL_DIR already a git checkout — fetching and resetting to $BRANCH"
-  git -C "$INSTALL_DIR" fetch origin "$BRANCH"
-  git -C "$INSTALL_DIR" checkout "$BRANCH"
-  git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH"
+  git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" fetch origin "$BRANCH"
+  git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" checkout "$BRANCH"
+  git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" reset --hard "origin/$BRANCH"
 else
   echo "==> Cloning $REPO_URL into $INSTALL_DIR"
   git clone --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
