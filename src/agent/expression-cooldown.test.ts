@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  EMOJI_REPEAT_COOLDOWN_MESSAGES,
+  STICKER_COOLDOWN_MESSAGES,
   buildExpressionDirective,
   capEmojiDensity,
   computeExpressionBudget,
@@ -32,12 +34,12 @@ describe("computeExpressionBudget", () => {
 
   it("re-allows a sticker once enough of her own messages have passed", () => {
     const budget = computeExpressionBudget([
-      text("ok"),
-      text("sure"),
-      text("sounds good"),
+      ...Array.from({ length: STICKER_COOLDOWN_MESSAGES }, () => text("ok")),
       sticker(),
     ]);
-    // 3 of her own messages since the sticker — the configured window.
+    // STICKER_COOLDOWN_MESSAGES of her own messages since the sticker —
+    // the configured window (built dynamically, not a hardcoded count, so
+    // this doesn't drift if the constant is ever retuned).
     expect(budget.stickerAllowed).toBe(true);
   });
 
@@ -95,12 +97,13 @@ describe("computeExpressionBudget", () => {
 
   it("does not put an emoji on cooldown once it has aged out of the window", () => {
     const budget = computeExpressionBudget([
-      text("ok"),
-      text("sure"),
-      text("sounds good"),
+      ...Array.from({ length: EMOJI_REPEAT_COOLDOWN_MESSAGES }, () =>
+        text("ok"),
+      ),
       text("want a note instead? 👀"),
     ]);
-    // 3 of her own messages since the 👀 — the configured window.
+    // EMOJI_REPEAT_COOLDOWN_MESSAGES of her own messages since the 👀 —
+    // the configured window (built dynamically, not a hardcoded count).
     expect(budget.recentlyUsedEmoji).not.toContain("👀");
   });
 
@@ -269,5 +272,24 @@ describe("capEmojiDensity", () => {
 
   it("does not touch text with no emoji at all", () => {
     expect(capEmojiDensity("Sounds good, on it.")).toBe("Sounds good, on it.");
+  });
+
+  it("preserves a bare newline the model wrote for bubble-marker.ts to split on", () => {
+    // Regression (code review, PR #28): this used to collapse \s{2,},
+    // which silently ate a blank-line paragraph break down to a single
+    // space before extractBubbleMarkers ever ran, defeating the
+    // newline-default bubble split for any reply that also triggered
+    // emoji-density capping.
+    expect(capEmojiDensity("First thought.\nSecond thought.")).toBe(
+      "First thought.\nSecond thought.",
+    );
+    expect(capEmojiDensity("First thought.\n\nSecond thought.")).toBe(
+      "First thought.\nSecond thought.",
+    );
+  });
+
+  it("still collapses repeated horizontal whitespace left behind by dropping excess emoji", () => {
+    const result = capEmojiDensity("Yay 🎉  🎉  so happy", 1);
+    expect(result).toBe("Yay 🎉 so happy");
   });
 });

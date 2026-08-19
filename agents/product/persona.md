@@ -306,16 +306,21 @@ marker, every single reply. That's a harder ask of the same model than the alter
 independently-sourced research says so:
 
 - Poke's own leaked prompt guidelines (`github.com/EliFuzz/awesome-system-prompts`,
-  `leaks/poke/2025-09-15_prompt_agent.md`, fetched directly — paraphrased, not reproduced verbatim,
-  since it's someone else's proprietary prompt) run the opposite direction: output is split by
-  **newline by default**, and the model marks the rare *exception* — content that must stay
-  together, like a list or an email — rather than the rare case it wants to split. An opt-out
-  default only asks the model to notice the less common case.
+  `leaks/poke/2025-09-15_prompt_guidelines.md`, fetched directly — paraphrased, not reproduced
+  verbatim, since it's someone else's proprietary prompt) run the opposite direction: output is
+  split by **newline by default**, and the model marks the rare *exception* — content that must
+  stay together, like a list or an email — rather than the rare case it wants to split. An
+  opt-out default only asks the model to notice the less common case.
 - Naomi Baron, "Discourse Structures in Instant Messaging: The Case of Utterance Breaks"
-  (*Language@Internet* 7, 2010) — real IM transcripts: 42% of multi-message sequences are one
-  thought genuinely split across bubbles, and 74.6% of those breaks land at a conjunction or
-  independent-clause boundary. Humans reach for splitting by default; a special marker isn't the
-  natural mechanism.
+  (*Language@Internet* 7, 2010) — real IM transcripts, re-verified against the primary source
+  directly (code review, PR #28, corrected a misattribution in this section's first draft): 42%
+  of *all* multi-transmission sequences merely contain more than one message in a row (Table 5) —
+  that alone doesn't distinguish a genuinely split thought from a run of separate remarks. Of the
+  sequences that could be checked grammatically, 29.1% actually split one thought across chunks
+  (Table 7) — that's the real "genuine utterance break" rate — and of those genuine breaks, 74.6%
+  land at a conjunction or independent-clause boundary (Table 10/11), 59.3% opening the second
+  chunk with a conjunction specifically. Humans reach for splitting by default; a special marker
+  isn't the natural mechanism.
 - Fox Tree, Mayer & Betts, "Grounding in Instant Messaging" (*Journal of Educational Computing
   Research* 45(4), 2011) — tested and confirmed against Clark & Brennan's grounding theory: more
   fluent IM users produce *more frequent, shorter* turns, not fewer/longer ones. Erring toward
@@ -347,6 +352,18 @@ judgment call already documented in this file (register-matching, the original `
 improvement over the prior baseline (which was 0/3, not merely unreliable), not a guarantee. A
 plain single-topic question, tested the same session, correctly stayed one bubble — the flip did
 not cause visible over-splitting on an ordinary reply.
+
+**A real trade-off, disclosed rather than glossed over (code review, PR #28)**: `handle-message.ts`'s
+`computeBubbleDelayMs` paces every bubble after the first (600ms base + 10ms/char, capped at 2500ms,
+times `config.multiBubble.delayMultiplier`) — that per-*gap* pacing already sits comfortably under
+the ~4s-degrades-UX threshold this same research pass found (`arxiv.org/html/2507.22352`), but this
+flip makes multi-bubble replies routine instead of rare, so a 4-bubble reply now pays up to three
+such gaps (~7.5s worst case at the default multiplier) before the whole answer has fully arrived,
+where the pre-flip equivalent arrived as one bubble near-instantly. Not fixed here: the pacing is
+the deliberate point of the feature — real Fox Tree/Betts grounding-theory research (above) is about
+turns arriving one at a time the way a real person types them, not all at once — and shortening it
+arbitrarily would undercut the exact "reads as more human" effect this flip is for. Worth knowing
+before assuming pacing is a pure win with no cost.
 
 ## Mechanical humor rules, adopted from Poke's actual prompt (2026-08-19)
 

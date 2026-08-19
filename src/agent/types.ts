@@ -74,14 +74,19 @@ export interface AgentTurnResult {
   readonly replyText: string | null;
   /**
    * The ordered bubbles `handle-message.ts` sends as separate WhatsApp
-   * messages (`agent/bubble-marker.ts`, ADR 0013-adjacent — a structural
-   * marker the model emits inline, same shape as the sticker/retract
-   * markers). `null` exactly when `replyText` is `null` (nothing to say at
-   * all); otherwise always at least one entry — a reply with no `[[break]]`
-   * marker (or with the feature disabled) is `[replyText]`, a strict
-   * superset of the pre-multi-bubble behaviour, never a different one.
-   * `memoryNote`/`usageNote` (the two deterministic, never-model-authored
-   * appends) are attached to the **last** entry only.
+   * messages (`agent/bubble-marker.ts`, ADR 0013-adjacent — structural
+   * splitting, same treatment as the sticker/retract markers). `null`
+   * exactly when `replyText` is `null` (nothing to say at all); otherwise
+   * always at least one entry. **Not** a "no marker ⟹ one segment"
+   * invariant since PR #28 flipped bubble-splitting from opt-in to
+   * opt-out (corrected here, code review, PR #28 — this comment
+   * previously stated that stale invariant): a reply with the feature
+   * disabled is always `[replyText]`, but with it enabled, a bare newline
+   * alone — no `[[break]]` needed — routinely produces more than one
+   * segment; the only real guarantee is "at least one entry, capped at
+   * `MAX_BUBBLES_PER_TURN`." `memoryNote`/`usageNote` (the two
+   * deterministic, never-model-authored appends) are attached to the
+   * **last** entry only.
    */
   readonly replySegments: readonly string[] | null;
   /** A mood to send as a sticker alongside the reply, or null. Only ever a

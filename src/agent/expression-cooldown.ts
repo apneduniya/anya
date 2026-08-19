@@ -24,7 +24,35 @@ import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { messages } from "../db/schema.js";
 import { ANYA_CONTACT_JID } from "../transport/repository.js";
+import { MAX_BUBBLES_PER_TURN } from "./bubble-marker.js";
 import { type StickerMood } from "./persona/stickers/manifest.js";
+
+/**
+ * Every cooldown/lookback constant below is denominated in `messages`
+ * *rows*, and was originally sized assuming one row per turn (a fair
+ * assumption when this file was written — `bubble-marker.ts`'s newline-
+ * default split, PR #28, made that assumption false: a single turn now
+ * routinely produces several rows, up to `MAX_BUBBLES_PER_TURN`). Left
+ * un-scaled, a cooldown meant to hold for ~N *conversational turns* could
+ * be satisfied by bubbles from a *single* turn's own multi-bubble reply,
+ * silently weakening every guarantee in this file (code review, PR #28 —
+ * a real, confirmed regression, not a hypothetical).
+ *
+ * Scaled by `MAX_BUBBLES_PER_TURN` as a conservative, worst-case
+ * mitigation rather than a precise fix: a precise fix needs a real
+ * per-turn grouping (a `messages` column tying every bubble back to the
+ * turn that produced it), which is a schema change out of scope for a
+ * texting-cadence PR. Scaling every constant by the same worst-case
+ * factor keeps "N turns must pass" holding even when every intervening
+ * turn maxes out its bubble count — at the cost of a longer effective
+ * cooldown than before in the common case where most turns don't. That
+ * trade (a guarantee that's now too conservative sometimes, rather than
+ * silently too loose) is the safe direction — same posture this file's
+ * own header already takes ("a marker becomes eligible a little early,
+ * never stuck forbidden forever" is the *other* safe direction this
+ * module already accepts elsewhere).
+ */
+const COOLDOWN_ROWS_PER_TURN = MAX_BUBBLES_PER_TURN;
 
 /** How many of Anya's own most recent messages in this chat must pass
  * without a given marker before it's eligible again. Independent per
@@ -32,9 +60,9 @@ import { type StickerMood } from "./persona/stickers/manifest.js";
  * measured against a frequency baseline in the source material (no such
  * baseline was verifiable) — revisit if real usage shows these are too
  * tight or too loose. */
-const STICKER_COOLDOWN_MESSAGES = 3;
-const CATCHPHRASE_COOLDOWN_MESSAGES = 4;
-const TELEPATHY_GAG_COOLDOWN_MESSAGES = 5;
+export const STICKER_COOLDOWN_MESSAGES = 3 * COOLDOWN_ROWS_PER_TURN;
+export const CATCHPHRASE_COOLDOWN_MESSAGES = 4 * COOLDOWN_ROWS_PER_TURN;
+export const TELEPATHY_GAG_COOLDOWN_MESSAGES = 5 * COOLDOWN_ROWS_PER_TURN;
 
 /** How many of Anya's own most recent messages are checked for "has this
  * exact emoji character already appeared" before a repeat is stripped.
@@ -51,7 +79,7 @@ const TELEPATHY_GAG_COOLDOWN_MESSAGES = 5;
  * exact bug the next time the model latches onto a different emoji instead
  * — the general fix is to cool down *whichever* emoji Anya herself only
  * just used, not any one specific character. */
-const EMOJI_REPEAT_COOLDOWN_MESSAGES = 3;
+export const EMOJI_REPEAT_COOLDOWN_MESSAGES = 3 * COOLDOWN_ROWS_PER_TURN;
 
 /** A flat per-reply ceiling, not a cross-turn cooldown — "emoji frequency"
  * is its own category (distinct from the telepathy-gag/catchphrase markers
@@ -61,14 +89,17 @@ const EMOJI_REPEAT_COOLDOWN_MESSAGES = 3;
 const MAX_EMOJI_PER_REPLY = 2;
 
 /** Enough of Anya's own past messages to evaluate the widest cooldown window
- * above (5) — kept as its own small, targeted query rather than reusing
- * `history.ts`'s mixed-sender `HISTORY_MESSAGE_LIMIT` window, because a busy
- * chat full of other people's messages would otherwise silently push Anya's
- * own recent sends out of a shared window long before their cooldown
- * actually expired. Degrading to "cooldown looks expired" once a lookback
- * genuinely can't see far enough back is the safe failure direction (a
- * marker becomes eligible a little early, never stuck forbidden forever). */
-const LOOKBACK_LIMIT = 6;
+ * above (`TELEPATHY_GAG_COOLDOWN_MESSAGES`) — kept as its own small, targeted
+ * query rather than reusing `history.ts`'s mixed-sender `HISTORY_MESSAGE_LIMIT`
+ * window, because a busy chat full of other people's messages would otherwise
+ * silently push Anya's own recent sends out of a shared window long before
+ * their cooldown actually expired. Degrading to "cooldown looks expired" once
+ * a lookback genuinely can't see far enough back is the safe failure
+ * direction (a marker becomes eligible a little early, never stuck forbidden
+ * forever). Derived from the widest cooldown rather than hardcoded, so the
+ * two constants can't silently drift apart the way they would have if this
+ * PR had only scaled one of them. */
+const LOOKBACK_LIMIT = TELEPATHY_GAG_COOLDOWN_MESSAGES + 1;
 
 const CATCHPHRASE_PATTERN = /waku waku|~nya\b/i;
 const TELEPATHY_GAG_PATTERN = /👁️\s*👁️|anya knows/i;
@@ -192,17 +223,38 @@ export function buildExpressionDirective(budget: ExpressionBudget): string {
  * of a sentence, removing one of these can't leave a sentence that doesn't
  * parse. Cleans up the whitespace/stray punctuation a removal can leave
  * behind. */
-function stripPhrase(text: string, pattern: RegExp): string {
+/**
+ * Cleans up whitespace left behind by stripping a phrase/emoji out of the
+ * middle of a reply, **without** ever destroying a newline — `bubble-
+ * marker.ts`'s newline-default splitting runs after every function in this
+ * file, and a blind `\s{2,}` collapse (the original version here) silently
+ * ate a blank-line paragraph break down to a single space before
+ * `extractBubbleMarkers` ever saw it, defeating that feature for any reply
+ * that also happened to trip a cooldown here (code review, PR #28 — a real,
+ * confirmed bug, not a hypothetical). Collapses repeated *horizontal*
+ * whitespace and repeated newlines each to a single instance of themselves,
+ * and trims horizontal whitespace hugging a newline, so a single or blank-
+ * line break the model wrote survives intact for the split step downstream.
+ */
+function collapseExtraWhitespace(text: string): string {
   return text
-    .replace(pattern, "")
-    .replace(/\s{2,}/g, " ")
-    .replace(/\s+([,.!?])/g, "$1")
-    // A phrase removed from the very front of the reply can leave an
-    // orphaned leading punctuation mark behind (e.g. "Waku waku, that's
-    // huge!" -> ", that's huge!") — the whitespace-only cleanup above
-    // doesn't touch that, so it needs its own pass.
-    .replace(/^[,.!?]+\s*/, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]*\n[ \t]*/g, "\n")
+    .replace(/\n{2,}/g, "\n")
     .trim();
+}
+
+function stripPhrase(text: string, pattern: RegExp): string {
+  return (
+    collapseExtraWhitespace(text.replace(pattern, ""))
+      .replace(/\s+([,.!?])/g, "$1")
+      // A phrase removed from the very front of the reply can leave an
+      // orphaned leading punctuation mark behind (e.g. "Waku waku, that's
+      // huge!" -> ", that's huge!") — the whitespace-only cleanup above
+      // doesn't touch that, so it needs its own pass.
+      .replace(/^[,.!?]+\s*/, "")
+      .trim()
+  );
 }
 
 /**
@@ -229,7 +281,9 @@ export function enforceExpressionBudget(
     result = result.split(emoji).join("");
   }
   if (budget.recentlyUsedEmoji.length > 0) {
-    result = result.replace(/\s{2,}/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
+    result = collapseExtraWhitespace(result)
+      .replace(/\s+([,.!?])/g, "$1")
+      .trim();
   }
   return {
     text: result,
@@ -245,11 +299,10 @@ export function capEmojiDensity(
   max: number = MAX_EMOJI_PER_REPLY,
 ): string {
   let count = 0;
-  return text
-    .replace(EMOJI_PATTERN, (match) => {
+  return collapseExtraWhitespace(
+    text.replace(EMOJI_PATTERN, (match) => {
       count += 1;
       return count <= max ? match : "";
-    })
-    .replace(/\s{2,}/g, " ")
-    .trim();
+    }),
+  );
 }
