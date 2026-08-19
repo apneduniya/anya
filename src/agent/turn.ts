@@ -16,7 +16,10 @@ import {
   resolveDisallowedBuiltinTools,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
-import { resolveExecSandbox } from "./exec-sandbox.js";
+import {
+  buildShellInstruction,
+  resolveExecSandbox,
+} from "./exec-sandbox.js";
 import { checkUsageCap, usageWarningLine } from "../usage/cap.js";
 import { recordUsage } from "../usage/repository.js";
 import { computeTranscriptionCostUsd } from "../usage/pricing.js";
@@ -1004,6 +1007,12 @@ export async function runTurn(
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
     ...(deps.multiBubbleEnabled ? [buildBubbleInstruction()] : []),
+    // Only for a turn that actually holds `use_shell`. Without this the
+    // model reliably refuses to call `Bash` at all despite it being present
+    // and permitted — measured 0/6 without, 4/4 with; see
+    // `buildShellInstruction`'s own doc comment for the full measurement and
+    // for why the generic capability-summary line is not sufficient alone.
+    ...(hasShellCapability ? [buildShellInstruction()] : []),
   ].join("\n\n");
   const context = await assembleContext(
     deps.db,

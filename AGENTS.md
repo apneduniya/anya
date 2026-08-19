@@ -295,10 +295,29 @@ Application layout — **built** vs *planned*:
   hostnames a stored credential's real value may be proxy-injected into for an HTTP(S) call the
   sandbox's own TLS-terminating proxy sees; the plaintext otherwise lives only in Anya's own process
   env, same trust boundary as every other secret here, never in the sandboxed process itself. Shipped
-  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14, but with one
-  open, unresolved finding recorded in plan 0005 Phase 4: end-to-end mock:whatsapp testing shows the
-  model declining to ever attempt `Bash` even though it is verifiably present and permitted — a
-  model-behavior question, not a wiring bug; `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
+  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14. **Resolved
+  2026-08-19** — plan 0005 Phase 4's long-open finding ("the model declines to ever attempt `Bash`
+  even though it is verifiably present and permitted") was a correct diagnosis of a real
+  model-behavior problem, and the fix is `exec-sandbox.ts`'s `buildShellInstruction()`, a
+  system-prompt carve-out `turn.ts` injects only for a turn actually holding `use_shell`. Measured
+  against the real CLI with the real persona, using `uname -a` so a fabricated answer could not
+  pass: **0 of 6** trials called `Bash` without it, **4 of 4** with it, and **3 of 3** still
+  correctly refused when the capability said `no`. Permission mode and the sandbox settings were
+  each ruled out by direct A/B first — none of them were the cause. Verified end to end through
+  `pnpm mock:whatsapp`: Anya returned this machine's exact kernel string. Two things worth carrying
+  forward. The anti-fabrication clause in that instruction is load-bearing, not decoration — on one
+  of the rare pre-fix turns where she did not refuse, she instead *claimed* a command had run and
+  invented its output, then retracted it a turn later unprompted. And her own refusals are archived
+  in `messages` like any other reply, so `history.ts` feeds them back as context on later turns and
+  she stays consistent with them: a chat that has already accumulated refusals keeps refusing even
+  after the underlying cause is fixed, which is worth knowing before concluding a capability fix
+  did not work. **Disclosed, unresolved, and separate**: `permissions.ts` classifies `Bash`
+  unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
+  directly, a real sandboxed command ran with no confirmation asked. The practical boundary that
+  *did* hold is the sandbox itself (a `/tmp` write was blocked and the model's own bypass attempt
+  refused outright), so this is a gap between the documented confirmation design and actual
+  behaviour rather than an open door, but it is not what the design claims;
+  `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through — an approved confirmation only unlocks the
   exact call it was raised for, verified by comparing the confirmed call's arguments against
   `pending_confirmations.input_snapshot` (`inputsMatch`, plan 0006), never "any call to that tool

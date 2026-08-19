@@ -575,7 +575,7 @@ worse one.
 The vendor patch this phase needed (`providerOptions.settings` → `--settings`) shipped separately —
 see the commit adding it and `vendor/rocky-proxy/README.md`'s patch-tracking section.
 
-### ⚠️ Real, unresolved finding, distinct from the workspace bug — the model won't attempt `Bash` at all
+### ✅ RESOLVED 2026-08-19 — was: the model won't attempt `Bash` at all
 
 Live-tested end-to-end via mock:whatsapp (Aditya, the organiser-DM-bypass path, which resolves
 `use_shell` correctly — confirmed directly, not assumed) with a real stored credential
@@ -606,9 +606,32 @@ just the raw CLI with `Bash` mounted) to isolate whether the persona content its
 ✅ **Wiring shipped and live-tested**: capability gate, sandbox config construction, credential masking
 (4/4 live tests against real Postgres/pgcrypto), confirmation-gate classification for `Bash`.
 
-⬜ **Not met — blocked on the finding above, not on missing code**: a live test was run in exactly the
-shape this criterion describes (real command, real sandbox, real credential), but the command was
-never actually executed because the model declined to attempt it. Truncation and quoting are addressed
+✅ **Met 2026-08-19.** The finding above is fixed by `exec-sandbox.ts`'s `buildShellInstruction()` —
+a system-prompt carve-out injected only for a turn holding `use_shell`. Measured against the real
+CLI with the real persona, using `uname -a` so a fabricated answer could not pass: **0/6** trials
+called `Bash` without it, **4/4** with it, **3/3** still refused when the capability said `no`.
+Permission mode (`default` vs `bypassPermissions`) and the sandbox settings (attached / absent /
+explicitly disabled) were each ruled out by direct A/B before landing on the prompt as the cause.
+Verified end to end via `pnpm mock:whatsapp`: Anya ran `uname -a` and returned this machine's exact
+kernel string, and separately was correctly blocked by the sandbox when asked to write to `/tmp`
+(her own attempt to retry outside the sandbox was refused too).
+
+Two findings came out of this worth keeping. **Fabrication, not just refusal**: on one rare pre-fix
+turn she claimed a command had run and reported invented output, retracting it unprompted a turn
+later — which is why the instruction forbids guessing output in the same breath as it forbids
+denying access. **Refusals are self-reinforcing**: her replies are archived in `messages` and fed
+back by `history.ts`, so a chat that has already accumulated refusals keeps refusing even after the
+cause is fixed ("still no... asking a fourth time won't change that"). Clearing that chat's history
+was necessary to observe the fix at all. Treat a stale refusal history as a confound before
+concluding any capability fix failed.
+
+⬜ **Still not met, and now the only open item here**: `permissions.ts` classifies `Bash`
+unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
+directly against the DB after a real sandboxed command ran with nothing asked. The sandbox is doing
+the real containment (the `/tmp` case above), so this is a mismatch between the documented
+confirmation design and actual behaviour rather than an open door — but the confirmation gate this
+phase claims for `Bash` is not in fact firing, and that should either be made true or the claim
+withdrawn. Truncation and quoting are addressed
 above (one solved by reuse, one an accepted, disclosed gap) rather than live-tested against real output,
 since no command ever ran to produce any.
 

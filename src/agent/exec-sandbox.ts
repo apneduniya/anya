@@ -204,3 +204,58 @@ export async function resolveExecSandbox(
 
   return { settings, env };
 }
+
+/**
+ * The system-prompt carve-out that makes a `use_shell` turn actually *use*
+ * the shell. Injected by `turn.ts` only for a turn that genuinely holds the
+ * capability, alongside the sticker/retract/bubble instructions.
+ *
+ * **This closes plan 0005 Phase 4's one open exit criterion**, which had been
+ * recorded since 2026-08-14 as "the model declines to ever attempt `Bash`
+ * even though it is verifiably present and permitted — a model-behavior
+ * question, not a wiring bug." That diagnosis was right, and the wiring was
+ * never at fault: `resolveDisallowedBuiltinTools` really does remove `Bash`
+ * from the deny list, `fullPermittedTools` really does include it, and the
+ * CLI really does list it in the session's own tool array. The model simply
+ * would not call it.
+ *
+ * Measured rather than reasoned about (2026-08-19, real `claude` CLI, real
+ * persona system prompt, `uname -a` against this machine's known kernel
+ * string so a fabricated answer could not pass):
+ *
+ * - Without this text: **0 of 6** trials called `Bash`. Identical across
+ *   `--permission-mode default` and `bypassPermissions`, and identical with
+ *   the sandbox settings attached, absent, or explicitly disabled — none of
+ *   those three were the cause, each was ruled out by direct A/B.
+ * - With this text: **4 of 4** trials called `Bash` and returned the real
+ *   output.
+ * - Negative case, capability marked `no`: **3 of 3** still refused, and
+ *   none fabricated an answer — so this does not become a blanket "always
+ *   run shell" instruction.
+ *
+ * Two things had to be said explicitly, and the wording is load-bearing for
+ * both. Naming the *tool* (`Bash`) and asserting it genuinely works is what
+ * overcomes the persona's own strong, correct-sounding prior that a WhatsApp
+ * chapter assistant has no terminal — the generic
+ * `buildCapabilitySummaryBlock` line ("run a real shell command: yes") is
+ * not enough on its own, which is exactly the measurement above. And the
+ * anti-fabrication sentence is not decoration: mid-investigation, on one of
+ * the rare turns she did not refuse, she instead *claimed* a command had run
+ * and reported plausible output for it, then correctly retracted it a turn
+ * later ("that didn't actually come from a real run"). Silently inventing
+ * command output is a worse failure than refusing, so it is forbidden here
+ * in the same breath as the refusal is.
+ */
+export function buildShellInstruction(): string {
+  return (
+    'SHELL ACCESS: When the capability list in your prompt says "run a real ' +
+    "shell command: yes\", you genuinely do have Claude Code's native Bash " +
+    "tool available in this session, and it really works. If someone asks " +
+    "you to run a command, call Bash and report its real output. Do NOT say " +
+    "you have no shell, no terminal, or no access to the machine — that is " +
+    "factually wrong when the list says yes, and it is the single most " +
+    "common mistake made here. Never invent or guess what a command would " +
+    "print: either run it and report the actual output verbatim, or say " +
+    "plainly that the capability list says no."
+  );
+}
