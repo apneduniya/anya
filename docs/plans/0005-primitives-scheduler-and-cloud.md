@@ -625,6 +625,23 @@ cause is fixed ("still no... asking a fourth time won't change that"). Clearing 
 was necessary to observe the fix at all. Treat a stale refusal history as a confound before
 concluding any capability fix failed.
 
+✅ **Secret-file reads closed 2026-08-19.** Found while answering "what does `use_shell` actually
+buy over Claude Code's own Bash": the ambient env-var stripping this phase already had was close to
+useless by itself, because the `claude-cli` provider sets no `cwd`, so a sandboxed command runs in
+the Anya repo and could just read `.env` (measured: readable, 160 lines). Stripping `DATABASE_URL`
+from the environment protects nothing while the file it came from is one `cat` away. Fixed with
+`sandbox.credentials.files` `mode: "deny"` (`exec-sandbox.ts`'s `SECRET_BEARING_CWD_PATHS`) over
+`.env`, `.wa-session` and `.anya-claude-config`. Verified after the change: all three blocked,
+`package.json` still readable (not over-blocked), and a real `use_shell` turn through
+`pnpm mock:whatsapp` still ran `uname -a` while `wc -l < .env` returned "not permitted".
+
+Rejected alternative, recorded because it is the obvious one: relocating `cwd` to the turn's own
+`src/workspace/` directory. It closes the same hole, but `cwd` is also where Claude Code resolves
+project-scoped Agent Skills from — measured directly, the repo's `research-and-save` skill is
+available in this repo and absent from any other directory — and it is what causes
+`CLAUDE.md`→`AGENTS.md` to load at all. Two real behaviours to lose for a protection the deny list
+provides on its own.
+
 ⬜ **Still not met, and now the only open item here**: `permissions.ts` classifies `Bash`
 unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
 directly against the DB after a real sandboxed command ran with nothing asked. The sandbox is doing

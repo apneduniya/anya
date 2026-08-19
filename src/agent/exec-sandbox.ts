@@ -65,6 +65,7 @@
  * an allowlist, so the CLI's own ability to actually run isn't put at risk
  * by a guessed-incomplete "safe" allowlist.
  */
+import { resolve } from "node:path";
 import type { Db } from "../db/index.js";
 import {
   listShellEligibleCredentials,
@@ -110,6 +111,54 @@ const AMBIENT_SECRET_ENV_VAR_NAMES = [
   "WHATSAPP_GROUP_JID",
   "ANYA_ORGANISER_DM_JID",
   "ORGANIZATION_SLUG",
+] as const;
+
+/**
+ * The secret-bearing paths inside the spawned CLI's own working directory,
+ * denied for reads inside the sandbox (`sandbox.credentials.files`, `mode:
+ * "deny"` — Claude Code's own purpose-built mechanism for exactly this,
+ * schema verified 2026-08-19 against `code.claude.com/docs/en/sandboxing`,
+ * requires CLI >= 2.1.187 and this deployment runs 2.1.235).
+ *
+ * **Why this is necessary and not belt-and-braces.** Stripping the env vars
+ * above accomplishes very little on its own, and that was measured rather
+ * than assumed (2026-08-19): the `claude-cli` provider passes no `cwd`, so
+ * the subprocess inherits Anya's own working directory — this repository —
+ * and a sandboxed command there could read `.env` outright (`test -r .env`
+ * → readable, 160 lines). Removing `DATABASE_URL` from the environment is
+ * pointless while the file it came from sits in the same directory, plainly
+ * readable. The sandbox's default boundary is *cwd containment* (a write to
+ * `/tmp` really is blocked, verified), which is a different property from
+ * secret protection and was being relied on for both.
+ *
+ * Denying reads is deliberately preferred over relocating `cwd` to the
+ * turn's own `src/workspace/` directory, which was the first fix considered
+ * and is why this comment exists. Moving `cwd` genuinely closes the same
+ * hole, but it also silently breaks Claude Code's project-scoped Agent
+ * Skills discovery, which resolves from `cwd` — measured directly: asked
+ * whether the repo's one real skill (`research-and-save`) was available, a
+ * session in this repo answered YES and a session in any other directory
+ * answered NO. It would also stop `CLAUDE.md`→`AGENTS.md` loading as a side
+ * effect. Both are real, load-bearing behaviours to lose in exchange for a
+ * protection this list provides directly.
+ *
+ * Paths are absolute, resolved from `process.cwd()` at call time, because a
+ * relative path in a `--settings` payload does **not** resolve against the
+ * project root — the docs are explicit that `.` resolves relative to
+ * wherever the settings live, which for a CLI-flag payload is not this repo.
+ *
+ * `.env.example` is deliberately absent: it carries no real values, and
+ * denying it would only make a harmless file look dangerous.
+ */
+const SECRET_BEARING_CWD_PATHS = [
+  /** Every secret this deployment has, in one file. */
+  ".env",
+  /** The dedicated SIM's live WhatsApp session — reading it is reading
+   * Anya's own login, which is a full account takeover, not a leak. */
+  ".wa-session",
+  /** The `claude-cli` provider's own credential directory (ADR 0010's
+   * `ANYA_CLAUDE_CONFIG_DIR`), holding a real subscription session. */
+  ".anya-claude-config",
 ] as const;
 
 /**
@@ -195,6 +244,13 @@ export async function resolveExecSandbox(
       failIfUnavailable: true,
       credentials: {
         envVars,
+        // Absolute, resolved now rather than baked in at module load, so a
+        // process started from a different directory still denies its own
+        // real files rather than a stale path that protects nothing.
+        files: SECRET_BEARING_CWD_PATHS.map((relative) => ({
+          path: resolve(process.cwd(), relative),
+          mode: "deny",
+        })),
       },
       // Required for `mode: "mask"` to ever substitute a real value back in
       // at all — the proxy must terminate TLS to see request contents.

@@ -311,10 +311,23 @@ Application layout — **built** vs *planned*:
   in `messages` like any other reply, so `history.ts` feeds them back as context on later turns and
   she stays consistent with them: a chat that has already accumulated refusals keeps refusing even
   after the underlying cause is fixed, which is worth knowing before concluding a capability fix
-  did not work. **Disclosed, unresolved, and separate**: `permissions.ts` classifies `Bash`
+  did not work. **Secret-file reads closed 2026-08-19** (`SECRET_BEARING_CWD_PATHS`): the env-var
+  stripping above was measurably near-useless on its own, because the `claude-cli` provider passes
+  no `cwd`, so a sandboxed command ran *in this repository* and could simply read `.env` (verified:
+  160 readable lines). The sandbox's default boundary is cwd *containment* — a `/tmp` write really
+  is blocked — which is a different property from secret protection, and was being relied on for
+  both. Fixed with `sandbox.credentials.files` `mode: "deny"` over `.env`, `.wa-session` (the live
+  WhatsApp login — reading it is account takeover, not merely a leak) and `.anya-claude-config`.
+  Verified after: all three blocked, `package.json` still readable so nothing is over-blocked, and
+  a real `use_shell` turn through `pnpm mock:whatsapp` still ran `uname -a` while `wc -l < .env`
+  came back "not permitted". Deliberately **not** fixed by relocating `cwd` to the turn's own
+  `src/workspace/` directory, which was the first idea and does close the same hole: `cwd` is also
+  what Claude Code resolves project-scoped Agent Skills from, measured directly (`research-and-save`
+  answers YES in this repo, NO anywhere else), and it is what loads `CLAUDE.md`→`AGENTS.md` at all.
+  **Still disclosed and unresolved, separately**: `permissions.ts` classifies `Bash`
   unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
   directly, a real sandboxed command ran with no confirmation asked. The practical boundary that
-  *did* hold is the sandbox itself (a `/tmp` write was blocked and the model's own bypass attempt
+  *did* hold is the sandbox itself (the `/tmp` write above, and the model's own bypass attempt
   refused outright), so this is a gap between the documented confirmation design and actual
   behaviour rather than an open door, but it is not what the design claims;
   `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
