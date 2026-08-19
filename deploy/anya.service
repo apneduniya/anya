@@ -19,6 +19,16 @@ WorkingDirectory=__INSTALL_DIR__
 # else for a deploy-specific launcher to differ on.
 ExecStart=/usr/bin/node --env-file=__INSTALL_DIR__/.env __INSTALL_DIR__/dist/index.js
 
+# The `claude` CLI this process spawns for every main-model turn tries to
+# self-update, which writes outside ANYA_CLAUDE_CONFIG_DIR — under the
+# ProtectSystem=strict below that write fails, and the only thing it produces
+# is a recurring error in the journal on a box whose CLI version is pinned by
+# scripts/provision-vm.sh anyway (deliberately, so the VM and the container
+# path never disagree about which release this codebase was verified against).
+# Upgrading is a re-provision with a bumped pin, not something the running
+# service should do to itself behind the operator's back.
+Environment=DISABLE_AUTOUPDATER=1
+
 # Restart on crash, but not in a tight loop that masks a real boot failure
 # (e.g. a bad .env) as "still starting up" forever in `systemctl status`.
 Restart=on-failure

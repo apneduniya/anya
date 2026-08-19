@@ -17,6 +17,12 @@ nothing below should need to change based on which of those it actually is.
 - **Postgres (Neon) already exists and its connection string is in hand.** Nothing about
   provisioning creates a database — ADR 0004 constraint 1 keeps Postgres external on purpose, so
   the VM stays genuinely disposable.
+- **Decide the model provider before you provision, because it changes what "done" means.** With
+  `ANTHROPIC_API_KEY` blank, this deployment can only reply through a real `claude` CLI
+  subscription session, and `resolveDefaultProvider` (`src/agent/rocky/index.ts`) throws
+  `NoUsableClaudeProviderError` at boot if it can't find one — a crash-loop, not a degraded mode.
+  See "The Claude CLI" below; the provisioning script now stops with instructions rather than
+  letting that reach systemd.
 - **Every credential in `.env.example` is either obtained or deliberately left blank** (blank is a
   supported, absent-means-disabled state for most of them — see each field's own comment). Fill
   in `.env` *before* running the provisioning script's later steps; it will stop and tell you if
@@ -33,17 +39,58 @@ nothing below should need to change based on which of those it actually is.
    sudo ./provision-vm.sh <git-remote-url> [branch]
    ```
    It installs Node 24 and pnpm (matching `package.json`'s own `engines`/`packageManager` fields
-   exactly, not whatever the distro repos carry), creates a dedicated unprivileged `anya` service
-   user (never root — a compromised subprocess should hold only this one directory's permissions),
-   clones the repo to `/opt/anya`, installs dependencies, and builds.
+   exactly, not whatever the distro repos carry), installs the Claude Code CLI system-wide at the
+   version pinned in the script, creates a dedicated unprivileged `anya` service user (never root —
+   a compromised subprocess should hold only this one directory's permissions), clones the repo to
+   `/opt/anya`, installs dependencies, and builds.
 4. **It will stop here** if `/opt/anya/.env` doesn't exist yet. Copy `.env.example` to `.env`, fill
    in every value, `chown anya:anya .env && chmod 600 .env`, then re-run the same command — every
    step above is idempotent, so re-running is the intended flow, not a workaround.
-5. Re-running past that point: installs Playwright's Chromium *only* if `ANYA_BROWSER_ENABLED=true`
+5. **It will stop a second time** if `ANYA_CLAUDE_CONFIG_DIR` names a directory with no
+   `claude` login in it and `ANTHROPIC_API_KEY` is blank — see "The Claude CLI" below. Log in
+   once, then re-run.
+6. Re-running past that point: installs Playwright's Chromium *only* if `ANYA_BROWSER_ENABLED=true`
    is actually set (no point spending disk/bandwidth on an unused binary otherwise), runs pending
    database migrations against the external Postgres, installs and enables the systemd units
    (`anya.service` for the process itself, `anya-health-check.timer` for CD6's periodic resource
    check — every 5 minutes, see `scripts/health-check.ts`).
+
+## The Claude CLI
+
+Anya's main conversation runs through the `claude` binary whenever a real subscription is usable
+(`resolveDefaultProvider` prefers the `claude-cli` provider over billing `ANTHROPIC_API_KEY` — this
+codebase's "never bill a turn against API credits when a subscription is available" posture). Three
+things about that are specific to the VM path and easy to get wrong:
+
+- **It must be installed system-wide, not per-user.** `vendor/rocky-proxy/claude-cli/src/provider.ts`
+  invokes it by bare name (`run('claude', ['--version'])`), resolved from `PATH` — and under systemd
+  that's the minimal default `PATH`. The per-user native installer (`claude.ai/install.sh`) puts the
+  binary in the *invoking* account's `~/.local/bin`, which the `anya` service user cannot read and
+  systemd would not find anyway. `provision-vm.sh` uses `npm install -g`, whose symlink lands in
+  `/usr/bin`.
+- **`ANYA_CLAUDE_CONFIG_DIR` is effectively mandatory here**, despite `.env.example` describing it as
+  optional. `deploy/anya.service` runs under `ProtectSystem=strict`, so the whole filesystem is
+  read-only except its three `ReadWritePaths` — the service user's own `$HOME` included. A CLI
+  writing to the default `~/.claude` cannot work. Set it to `/opt/anya/.anya-claude-config`, which
+  the unit already whitelists for exactly this reason.
+- **The login must be performed as the service user, against that same directory.** `anya` has a
+  `nologin` shell, and `sudo` resets the environment, so:
+
+  ```
+  sudo -u anya env CLAUDE_CONFIG_DIR=/opt/anya/.anya-claude-config claude auth login
+  ```
+
+  Not the operator's own config dir — that one holds their entire Claude Code history across every
+  project, not just Anya (same reasoning `agents/workflows/local-docker.md` gives for the
+  container's dedicated dir).
+
+Verifying it worked is not `claude --version`. `isClaudeCliUsable` checks *both* the binary
+(`isAvailable()`) and `claude auth status` against `ANYA_CLAUDE_CONFIG_DIR` — the 2026-08-15 fix
+documented in its own doc comment exists because an earlier version probed a different directory
+than a real turn used, passed, and then failed every single turn. The honest confirmation is the
+boot log line `agent: using the claude CLI session` with `provider: claude-cli`; a
+`falling back to ANTHROPIC_API_KEY` warning or a boot-time `NoUsableClaudeProviderError` means the
+login didn't land where the probe looks.
 
 ## First start
 

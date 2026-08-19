@@ -32,6 +32,14 @@ BRANCH="${2:-main}"
 DEPLOY_USER="${ANYA_DEPLOY_USER:-anya}"
 INSTALL_DIR="/opt/anya"
 NODE_MAJOR="24"
+# Pinned, for the same reason the Dockerfile pins it (Greptile P2, review
+# 2026-08-15): an unpinned `npm install -g` would silently install a different
+# CLI release on every re-provision of the identical commit, with nothing in
+# the repo to explain a resulting behaviour change. Keep this in lockstep with
+# the Dockerfile's own `@anthropic-ai/claude-code@` pin — the container path
+# and the VM path should never disagree about which CLI this codebase was
+# verified against.
+CLAUDE_CLI_VERSION="2.1.233"
 
 echo "==> Provisioning for user '$DEPLOY_USER', repo at $INSTALL_DIR"
 
@@ -57,7 +65,7 @@ else
 fi
 
 # 3. pnpm via corepack, which ships with Node — pinned version resolved
-#    *after* step 4 updates the checkout (see the "Re-resolve" comment
+#    *after* step 5 updates the checkout (see the "Re-resolve" comment
 #    there), not here. Found in review 2026-08-15: resolving it here, before
 #    the checkout is updated, read whatever pinned version the *previous*
 #    commit happened to have on a rerun against an already-provisioned box —
@@ -70,7 +78,31 @@ fi
 echo "==> Enabling corepack / pnpm"
 corepack enable
 
-# 4. Clone or update the repo.
+# 4. The Claude Code CLI, system-wide. Anya's main conversation runs through
+#    this binary whenever a real subscription is usable (agent/rocky/index.ts's
+#    resolveDefaultProvider prefers the `claude-cli` provider over billing
+#    ANTHROPIC_API_KEY), so on a deployment with no API key set it is not
+#    optional tooling — it is the only way the process can reply at all, and
+#    its absence is a boot-time throw (NoUsableClaudeProviderError).
+#
+#    Installed globally via npm, NOT via the per-user native installer
+#    (`claude.ai/install.sh`), which lands the binary in the *invoking user's*
+#    ~/.local/bin. Two reasons that would not work here: the service runs as
+#    the unprivileged $DEPLOY_USER, which cannot read another account's home;
+#    and vendor/rocky-proxy/claude-cli/src/provider.ts invokes the binary by
+#    bare name (`run('claude', ['--version'])`), resolved from PATH — under
+#    systemd that is the minimal default PATH, with no ~/.local/bin on it.
+#    NodeSource's npm puts the global symlink in /usr/bin, which is on that
+#    minimal PATH for every user including a `nologin` service account.
+INSTALLED_CLAUDE_CLI="$(claude --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)"
+if [ "$INSTALLED_CLAUDE_CLI" != "$CLAUDE_CLI_VERSION" ]; then
+  echo "==> Installing Claude Code CLI $CLAUDE_CLI_VERSION (found: ${INSTALLED_CLAUDE_CLI:-none})"
+  npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}"
+else
+  echo "==> Claude Code CLI $CLAUDE_CLI_VERSION already present"
+fi
+
+# 5. Clone or update the repo.
 if [ -d "$INSTALL_DIR/.git" ]; then
   echo "==> $INSTALL_DIR already a git checkout — fetching and resetting to $BRANCH"
   git -C "$INSTALL_DIR" fetch origin "$BRANCH"
@@ -90,12 +122,12 @@ chown -R "$DEPLOY_USER":"$DEPLOY_USER" "$INSTALL_DIR"
 PNPM_VERSION="$(node -p "require('$INSTALL_DIR/package.json').packageManager" | cut -d@ -f2)"
 corepack prepare "pnpm@${PNPM_VERSION}" --activate
 
-# 5. Install dependencies and build, as the service user (never root — same
+# 6. Install dependencies and build, as the service user (never root — same
 #    reasoning as step 1, and npm/pnpm lifecycle scripts run arbitrary code).
 echo "==> Installing dependencies and building"
 sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && pnpm install --frozen-lockfile && pnpm build"
 
-# 6. .env must already exist by this point — copy .env.example, fill it in by
+# 7. .env must already exist by this point — copy .env.example, fill it in by
 #    hand, then re-run this script (steps above are idempotent) or continue
 #    straight to systemd setup. Refusing to proceed past this point without
 #    one is deliberate: a systemd unit that starts against a missing .env
@@ -115,7 +147,70 @@ fi
 chown "$DEPLOY_USER":"$DEPLOY_USER" "$INSTALL_DIR/.env"
 chmod 600 "$INSTALL_DIR/.env"
 
-# 7. Real Chromium for the browser primitive, only if it's actually enabled —
+# 8. The dedicated Claude config directory, and a real check that it holds a
+#    login. ANYA_CLAUDE_CONFIG_DIR is documented as optional in .env.example,
+#    but on THIS deployment shape it is effectively mandatory: deploy/anya.service
+#    runs under ProtectSystem=strict, which leaves the whole filesystem
+#    read-only except its three ReadWritePaths — so $DEPLOY_USER's own $HOME is
+#    read-only at runtime and a CLI writing to the default ~/.claude cannot
+#    work. The unit already whitelists $INSTALL_DIR/.anya-claude-config for
+#    exactly this; pointing ANYA_CLAUDE_CONFIG_DIR at it is what makes the
+#    whitelist meaningful.
+#
+#    The auth check runs `claude auth status` against that exact directory,
+#    because that is precisely what isClaudeCliUsable does at boot (and the
+#    2026-08-15 fix in its doc comment exists because an earlier version
+#    checked a *different* directory than a real turn used, passed, and then
+#    failed every turn). Checking the same thing here turns that into a
+#    provisioning-time stop with instructions, rather than a crash-loop the
+#    operator has to read journalctl to understand.
+#
+#    Parsed from `--json`'s `loggedIn`, deliberately, rather than trusted to
+#    the exit status: verified against CLI 2.1.234, bare `claude auth status`
+#    exits 1 when logged out (usable) but `claude auth status --json` exits **0**
+#    either way, printing `"loggedIn": false` in the body. A check written the
+#    obvious way against `--json` would therefore pass on a logged-out box and
+#    hand the operator the exact crash-loop this gate exists to prevent.
+CLAUDE_CONFIG_DIR_VALUE="$(grep -E '^ANYA_CLAUDE_CONFIG_DIR=' "$INSTALL_DIR/.env" | tail -1 | cut -d= -f2- | tr -d "\"'" | xargs || true)"
+if [ -n "$CLAUDE_CONFIG_DIR_VALUE" ]; then
+  case "$CLAUDE_CONFIG_DIR_VALUE" in
+    /*) CLAUDE_CONFIG_ABS="$CLAUDE_CONFIG_DIR_VALUE" ;;
+    *)  CLAUDE_CONFIG_ABS="$INSTALL_DIR/$CLAUDE_CONFIG_DIR_VALUE" ;;
+  esac
+  echo "==> Ensuring Claude config dir $CLAUDE_CONFIG_ABS"
+  mkdir -p "$CLAUDE_CONFIG_ABS"
+  chown -R "$DEPLOY_USER":"$DEPLOY_USER" "$CLAUDE_CONFIG_ABS"
+  chmod 700 "$CLAUDE_CONFIG_ABS"
+
+  CLAUDE_AUTH_JSON="$(sudo -u "$DEPLOY_USER" env "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_ABS" \
+    claude auth status --json 2>/dev/null || true)"
+  if printf '%s' "$CLAUDE_AUTH_JSON" | grep -qE '"loggedIn"[[:space:]]*:[[:space:]]*true'; then
+    echo "==> Claude CLI is authenticated against $CLAUDE_CONFIG_ABS"
+  elif grep -qE '^ANTHROPIC_API_KEY=.+' "$INSTALL_DIR/.env" 2>/dev/null; then
+    echo "==> WARNING: no claude-cli login in $CLAUDE_CONFIG_ABS — this deployment"
+    echo "    will fall back to the ANTHROPIC_API_KEY provider and bill API credits."
+  else
+    cat >&2 <<EOF
+
+==> STOP: no claude-cli login in $CLAUDE_CONFIG_ABS, and ANTHROPIC_API_KEY is blank.
+resolveDefaultProvider (src/agent/rocky/index.ts) throws NoUsableClaudeProviderError
+at boot in exactly this state, so anya.service would crash-loop. Log in once, as
+the service user, against that same directory:
+
+  sudo -u $DEPLOY_USER env CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_ABS claude auth login
+
+then re-run this script (safe to re-run — every step above is idempotent).
+EOF
+    exit 3
+  fi
+else
+  echo "==> WARNING: ANYA_CLAUDE_CONFIG_DIR is blank in .env."
+  echo "    The claude CLI will use \$HOME/.claude, which anya.service's"
+  echo "    ProtectSystem=strict makes read-only at runtime. Set it to"
+  echo "    $INSTALL_DIR/.anya-claude-config (already in the unit's ReadWritePaths)."
+fi
+
+# 9. Real Chromium for the browser primitive, only if it's actually enabled —
 #    matches config/index.ts's own "not configured means the tool doesn't
 #    exist this turn" posture; installing an unused browser binary on every
 #    box regardless would be real disk/bandwidth spent on nothing.
@@ -126,13 +221,13 @@ else
   echo "==> Browser primitive not enabled — skipping Chromium install"
 fi
 
-# 8. Run pending migrations against the external Postgres (Neon) — ADR 0004
+# 10. Run pending migrations against the external Postgres (Neon) — ADR 0004
 #    constraint 1: nothing irreplaceable lives on this instance, Postgres is
 #    the one thing that already isn't.
 echo "==> Running database migrations"
 sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && pnpm db:migrate"
 
-# 9. systemd units. deploy/*.service and deploy/*.timer in the repo are the
+# 11. systemd units. deploy/*.service and deploy/*.timer in the repo are the
 #    source of truth; copying them on every provisioning run keeps the
 #    installed units from silently drifting from what's checked in.
 echo "==> Installing systemd units"
