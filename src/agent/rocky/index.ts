@@ -184,11 +184,17 @@ const UNSAFE_DEFAULT_MODES = new Set(["auto", "acceptEdits", "bypassPermissions"
  * codebase already takes elsewhere rather than a claim of completeness this
  * investigation can't actually back.
  */
-export function checkClaudePermissionMode(claudeConfigDir: string | null): {
-  readonly unsafe: boolean;
-  readonly effectiveDir: string;
-  readonly reason?: string;
-} {
+export type ClaudePermissionModeCheck =
+  | { readonly unsafe: false; readonly effectiveDir: string }
+  | {
+      readonly unsafe: true;
+      readonly effectiveDir: string;
+      readonly reason: string;
+    };
+
+export function checkClaudePermissionMode(
+  claudeConfigDir: string | null,
+): ClaudePermissionModeCheck {
   const effectiveDir =
     claudeConfigDir ?? resolveClaudeConfigDir() ?? join(homedir(), ".claude");
   const settingsPath = join(effectiveDir, "settings.json");
@@ -381,7 +387,7 @@ export async function resolveDefaultProvider(
    * real check reads a real settings.json off disk. */
   checkPermissionMode: (
     dir: string | null,
-  ) => ReturnType<typeof checkClaudePermissionMode> = checkClaudePermissionMode,
+  ) => ClaudePermissionModeCheck = checkClaudePermissionMode,
 ): Promise<ProviderId> {
   if (await probeClaudeCli(log)) {
     // A working, authenticated claude-cli session is necessary but not
@@ -391,7 +397,7 @@ export async function resolveDefaultProvider(
     // here, once, rather than per-turn, for the same reason `probeClaudeCli`
     // already is — this essentially never changes mid-process.
     const permissionCheck = checkPermissionMode(claudeConfigDir);
-    if (permissionCheck.unsafe && permissionCheck.reason !== undefined) {
+    if (permissionCheck.unsafe) {
       // Deliberately NOT a silent fallback to the direct-API provider, unlike
       // every other branch below — that would silently switch this turn's
       // billing from the subscription to metered API usage (the exact

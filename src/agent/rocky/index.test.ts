@@ -32,6 +32,7 @@ import {
   UnsafeClaudePermissionModeError,
   checkClaudePermissionMode,
   resolveDefaultProvider,
+  type ClaudePermissionModeCheck,
 } from "./index.js";
 
 const log = createLogger({ level: "silent", pretty: false });
@@ -39,11 +40,11 @@ const log = createLogger({ level: "silent", pretty: false });
 const cliUsable = async () => true;
 const cliUnusable = async () => false;
 
-const checkPermissionModeSafe = () => ({
+const checkPermissionModeSafe = (): ClaudePermissionModeCheck => ({
   unsafe: false,
   effectiveDir: "/fake/safe-dir",
 });
-const checkPermissionModeUnsafe = () => ({
+const checkPermissionModeUnsafe = (): ClaudePermissionModeCheck => ({
   unsafe: true,
   effectiveDir: "/fake/unsafe-dir",
   reason: 'has permissions.defaultMode set to "auto"',
@@ -178,7 +179,7 @@ describe("checkClaudePermissionMode", () => {
     (mode) => {
       const dir = tempConfigDir({ permissions: { defaultMode: mode } });
       const result = checkClaudePermissionMode(dir);
-      expect(result.unsafe).toBe(true);
+      if (!result.unsafe) throw new Error("expected unsafe: true");
       expect(result.reason).toContain(mode);
     },
   );
@@ -196,7 +197,7 @@ describe("checkClaudePermissionMode", () => {
       autoMode: { environment: ["### Org-wide", "some context line"] },
     });
     const result = checkClaudePermissionMode(dir);
-    expect(result.unsafe).toBe(true);
+    if (!result.unsafe) throw new Error("expected unsafe: true");
     expect(result.reason).toContain("autoMode.environment");
   });
 
