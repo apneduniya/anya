@@ -207,8 +207,14 @@ describe("runTurn", () => {
 
       expect(result.isError).toBe(true);
       expect(result.replyText).not.toBeNull();
-      // The whole point: no session — and therefore no tool call, no
-      // confirmation-bypassed write — was ever attempted for this turn.
+      // The whole point: no session was ever constructed at all — not
+      // merely that nothing was sent to one, which a future refactor could
+      // satisfy by moving this check later while still building a session
+      // (e.g. after mounting MCP servers) and only skipping the `send`
+      // call. `providerIdsRequested` is populated inside `createSession`
+      // itself (`agent/fake/index.ts`), so this actually pins "no session,"
+      // not just "no message."
+      expect(recorder.providerIdsRequested).toHaveLength(0);
       expect(recorder.sentInputs).toHaveLength(0);
     });
 
@@ -227,6 +233,7 @@ describe("runTurn", () => {
       );
 
       expect(result.isError).toBe(true);
+      expect(recorder.providerIdsRequested).toHaveLength(0);
       expect(recorder.sentInputs).toHaveLength(0);
     });
 
