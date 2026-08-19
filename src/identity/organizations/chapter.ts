@@ -157,15 +157,9 @@ const profile: OrganizationProfile = {
     },
   ],
 
-  // Deliberately omitted for now — leave WHATSAPP_GROUP_JID unset in .env,
-  // pair via QR, and watch the logs: the first message from your real group
-  // logs a "discovery mode" line with the real chatId. Add it here as a
-  // `groups` entry once you have it, then re-run `pnpm seed:org` — see
-  // agents/workflows/whatsapp-pairing.md's "Discovery mode" section.
-  //
-  // groups: [
-  //   { jid: "120363000000000001@g.us", label: "Main Chapter Group" },
-  // ],
+  groups: [
+    { jid: "120363411742566877@g.us", label: "Main Chapter Group" },
+  ],
 };
 
 export default profile;
