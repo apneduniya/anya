@@ -61,9 +61,8 @@ beforeAll(async () => {
         slug: "top_lead",
         name: "Top Lead",
         capabilities: {
-          publish_social: true,
-          event_admin: true,
-          ask_status: true,
+          organiser_scope: true,
+          manage_roles: true,
         },
       },
       {
@@ -71,8 +70,7 @@ beforeAll(async () => {
         slug: "domain_lead",
         name: "Domain Lead",
         capabilities: {
-          notion_write: true,
-          ask_status: true,
+          memory_promote: true,
           unknown_future_key: true,
         },
       },
@@ -127,8 +125,8 @@ describe("resolveCapabilities (live)", () => {
       topLeadJid,
       web3DomainId,
     );
-    expect(caps.has("publish_social")).toBe(true);
-    expect(caps.has("event_admin")).toBe(true);
+    expect(caps.has("manage_roles")).toBe(true);
+    expect(caps.has("organiser_scope")).toBe(true);
   });
 
   it("does not leak a domain-scoped grant into a different domain's context", async () => {
@@ -138,7 +136,7 @@ describe("resolveCapabilities (live)", () => {
       web3LeadJid,
       designDomainId,
     );
-    expect(caps.has("notion_write")).toBe(false);
+    expect(caps.has("memory_promote")).toBe(false);
   });
 
   it("applies a domain-scoped grant when the matching domain is asked about", async () => {
@@ -148,12 +146,12 @@ describe("resolveCapabilities (live)", () => {
       web3LeadJid,
       web3DomainId,
     );
-    expect(caps.has("notion_write")).toBe(true);
+    expect(caps.has("memory_promote")).toBe(true);
   });
 
   it("excludes a domain-scoped grant entirely when no domain context is given", async () => {
     const caps = await resolveCapabilities(handle.db, orgId, web3LeadJid);
-    expect(caps.has("notion_write")).toBe(false);
+    expect(caps.has("memory_promote")).toBe(false);
   });
 
   it("drops an unrecognised capability key rather than including it", async () => {

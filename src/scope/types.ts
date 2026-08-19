@@ -61,7 +61,7 @@ export type ResourceScope =
    * 0001 finding D9 — membership is checked at read time, not baked in when
    * the row was written, so leaving a group removes access to its scope. */
   | { readonly kind: "group"; readonly groupJid: Jid }
-  /** Derived from the `event_admin` capability, org-wide — never an
+  /** Derived from the `organiser_scope` capability, org-wide — never an
    * enumerated list of people, so it self-maintains as tiers change
    * (`agents/architecture/memory.md`, "Who counts as the organiser role"). */
   | { readonly kind: "organisers" }
@@ -104,7 +104,7 @@ export interface Grant {
  */
 export interface Asker {
   readonly jid: Jid;
-  /** Holds `event_admin`, org-wide. Gates the `organisers` scope and
+  /** Holds `organiser_scope`, org-wide. Gates the `organisers` scope and
    * nothing else — notably **not** `private` (plan 0001 §6 Q1). */
   readonly isOrganiser: boolean;
   /** Every group the asker is currently a participant of. Empty is normal (a

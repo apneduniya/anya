@@ -162,6 +162,8 @@ export interface MessageHandlerDeps {
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
+  readonly checkClaudePermissionMode?: RunTurnDeps["checkClaudePermissionMode"];
+  readonly whatsappSessionDir: RunTurnDeps["whatsappSessionDir"];
   readonly brokerEncryptionKey: RunTurnDeps["brokerEncryptionKey"];
   readonly chapterTimezone: RunTurnDeps["chapterTimezone"];
   readonly usageMonthlyCapUsd: RunTurnDeps["usageMonthlyCapUsd"];
@@ -291,8 +293,29 @@ export function handleIncomingMessage(
  * `BatchGroup` (usually one bubble, sometimes several debounced together by
  * `message-batch.ts`). Every reference to `message` below is the group's
  * merged synthetic message (`mergeBatchMessages`); `sourceMessageId` is the
- * *last* bubble's own recorded row id, used for extraction attribution,
- * trigger-continuation exclusion, and `runTurn`'s own bookkeeping.
+ * *last* bubble's own recorded row id, used for extraction attribution and
+ * `runTurn`'s own bookkeeping.
+ *
+ * `recordedMessageIds` is every bubble's row id, and is a different thing
+ * from `sourceMessageId` on purpose (found in code review, 2026-08-19, two
+ * confirmed bugs sharing one root cause). Batching records **N** rows in
+ * `messages` — `handleIncomingMessage` calls `recordInboundMessage` per raw
+ * bubble, before this function ever runs — and then fires exactly **one**
+ * turn for them. Anything downstream that reasons about "the rows this turn
+ * just added" therefore has to know about all N, not only the last one, or
+ * it silently miscounts by however many bubbles the person happened to send:
+ *
+ * - the open-confirmation check below counts rows since the confirmation was
+ *   raised, and a `<= 1` bound reads a two-bubble "yes" / "go ahead" as *two*
+ *   later messages, i.e. "they moved on", dropping a real approval;
+ * - `createSameSenderContinuationRule` excludes the current message from its
+ *   own "what was the last row in this chat" query, and excluding only the
+ *   last bubble leaves the *first* bubble sitting there as most-recent — a
+ *   human row, never Anya — so the rule could never fire for a merged batch
+ *   at all.
+ *
+ * Both are the same mistake: `1 message = 1 turn` stopped being true when
+ * batching shipped, and these two call sites were not updated with it.
  */
 export async function processTurnForBatch(
   deps: MessageHandlerDeps,
@@ -300,6 +323,11 @@ export async function processTurnForBatch(
 ): Promise<void> {
   const message = mergeBatchMessages(entries);
   const sourceMessageId = entries[entries.length - 1]!.sourceMessageId;
+  // `null` for a deduplicated redelivery, which records no row — so this is
+  // genuinely "rows this batch added", not simply `entries.length`.
+  const recordedMessageIds = entries
+    .map((e) => e.sourceMessageId)
+    .filter((id): id is string => id !== null);
 
   {
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
@@ -319,8 +347,23 @@ export async function processTurnForBatch(
     // has the full mechanism) — a DM check, same shape as the organiser DM
     // above, deliberately independent of `isFromCreatorContact` below
     // (the existing, unchanged, presentation-only DB honorific).
+    // `chatId === senderJid` as well as `!isGroup` (added 2026-08-19, code
+    // review). Both are a DM check and in a real WhatsApp DM the two JIDs are
+    // the same value, so this changes no reachable behaviour today — it closes
+    // an asymmetry that was genuinely the wrong way round. `resolveAccess`
+    // grants the full `CAPABILITY_KEYS` set on this flag but then resolves the
+    // capabilities *for* `contactJid: message.senderJid`, so `chatId` alone
+    // decided the bypass while `senderJid` decided who received it. The
+    // presentation-only `isFromCreatorContact` immediately below — which grants
+    // nothing but an honorific — already guarded that the two agree, meaning the
+    // cosmetic check was strictly stricter than the one with real authority
+    // behind it. Whether a transport could ever surface a DM whose room and
+    // sender disagree (LID addressing renders the same human two ways) is not
+    // something this file should have to be sure about to stay safe.
     const isFromCreatorJid =
-      !message.isGroup && deps.configuredCreatorJids.has(message.chatId);
+      !message.isGroup &&
+      message.chatId === message.senderJid &&
+      deps.configuredCreatorJids.has(message.chatId);
 
     // A "Creator" contact (`organizations.creatorContacts`) gets the same
     // DM admission and mention-free treatment as the organiser DM.
@@ -466,7 +509,22 @@ export async function processTurnForBatch(
     //
     // The intent was always "their next message is the answer", which is a
     // position in the conversation rather than a duration — so it is counted.
-    // The current message is already recorded by the time this runs, hence `<= 1`.
+    //
+    // The bound is `recordedMessageIds.length`, not a literal `1` (fixed
+    // 2026-08-19, code review — see this function's own header for the shared
+    // root cause). Every bubble of this turn is already recorded by the time
+    // this runs, so a batched reply legitimately contributes more than one
+    // row: someone answering a group confirmation with "yes" and "go ahead"
+    // a second apart lands two rows, one merged turn, and the old `<= 1`
+    // scored that as "they sent two messages since, so they've moved on" —
+    // dropping a real approval on the floor and, in a group with no mention
+    // and the soft rules off by default, replying nothing at all. Comparing
+    // against the rows *this turn itself* added restores the original
+    // "their next message is the answer" meaning, one bubble or four.
+    //
+    // `max(1, …)` because a deduplicated redelivery records no row: the
+    // count would then be 0 and the person's genuine reply must still count
+    // as their next message rather than being scored as no message at all.
     const open =
       message.text === null
         ? null
@@ -483,7 +541,7 @@ export async function processTurnForBatch(
         message.chatId,
         message.senderJid,
         open.createdAt,
-      )) <= 1;
+      )) <= Math.max(1, recordedMessageIds.length);
     if (awaitingReply) {
       deps.log.debug(
         { chatId: message.chatId, senderJid: message.senderJid },
@@ -507,7 +565,7 @@ export async function processTurnForBatch(
       const verdict = await evaluateTriggers(deps.groupTriggerRules, {
         message,
         recentMessageCount,
-        recordedMessageId: sourceMessageId,
+        recordedMessageIds,
       });
       if (verdict.triggered) {
         deps.log.debug(
@@ -599,6 +657,8 @@ export async function processTurnForBatch(
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
         claudeConfigDir: deps.claudeConfigDir,
+        checkClaudePermissionMode: deps.checkClaudePermissionMode,
+        whatsappSessionDir: deps.whatsappSessionDir,
         brokerEncryptionKey: deps.brokerEncryptionKey,
         chapterTimezone: deps.chapterTimezone,
         usageMonthlyCapUsd: deps.usageMonthlyCapUsd,

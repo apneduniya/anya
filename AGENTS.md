@@ -253,7 +253,51 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum). `isClaudeCliUsable`'s `auth.status()` check (found in code review,
+  ADR 0010 addendum). **Added 2026-08-19, closes a codebase-wide gap, not a `use_shell`-specific
+  one**: `checkClaudePermissionMode` (`UnsafeClaudePermissionModeError`) additionally refuses
+  `claude-cli` outright — never a silent fallback to the API-key provider, since that would
+  silently swap billing as a side effect of a safety check — when the Claude Code identity Anya
+  would authenticate as has `permissions.defaultMode` set to `"auto"`/`"acceptEdits"`/
+  `"bypassPermissions"`, **or** a populated `autoMode.environment` block (a second, separate
+  auto-mode mechanism, found only because the first check alone still let a real bypass through on
+  a different real account). Found chasing why `Bash`'s write-confirmation gate was investigated
+  as maybe-unfired (see `exec-sandbox.ts`'s own notes above): verified directly against the raw
+  stream-json protocol, with a registered `canUseTool` handler that unconditionally denies
+  everything, that BOTH a real `Bash` call and a real MCP tool call (a bespoke in-process test
+  server, unrelated to any real Anya server) ran to completion with **zero** `control_request`
+  frames ever sent by the CLI under either mechanism — not merely answered wrong, never asked at
+  all. This means the finding is not "Bash specifically lacks confirmation" but "this codebase's
+  entire `pending_confirmations` write-confirmation architecture (ADR 0011 §5) can be silently
+  bypassed for *any* write-classified tool, MCP or native, whenever the ambient Claude Code account
+  has either form of auto-mode configured" — exactly the risk `ANYA_CLAUDE_CONFIG_DIR` already
+  existed to isolate against, except nothing previously verified the identity it resolves to (set
+  or not) actually has a safe mode. Confirmed live end to end: with this repo's own `.env` exactly
+  as checked in (`ANYA_CLAUDE_CONFIG_DIR` blank), a real `pnpm exec tsx src/index.ts` boot on the
+  machine this was built on failed loudly with this exact error — before the fix, that same boot
+  would have started fine and run every turn with the confirmation gate silently inert. A
+  lower-precedence override (`--settings`/`providerOptions.settings` setting
+  `permissions.defaultMode` back to `"default"`) was tried and does not work when the ambient
+  account's own settings already say otherwise — the only reliable lever is which identity
+  (`CLAUDE_CONFIG_DIR`) is used at all, which is exactly what this check gates. Disclosed, not
+  chased further: this checks the two mechanisms found and live-verified; a future CLI version
+  adding a third would need a matching update, the same disclosed-gap posture already taken
+  elsewhere rather than a completeness claim this investigation can't back. **Amended the same
+  day, adversarial review of this exact commit before merge**: a boot-time-only check leaves a
+  real staleness window open when `ANYA_CLAUDE_CONFIG_DIR` is unset — the effective identity then
+  resolves *live*, every turn, from `CLAUDE_CONFIG_DIR`/claude-profiles state
+  (`resolveClaudeConfigDir`/`readActiveProfileDir` re-read a `.default` file from disk on every
+  call), so a profile switch or a later `/auto-mode-setup` run after boot would silently reopen the
+  exact bypass this check exists to close, with nothing to catch it before restart. Closed by
+  re-running the identical check every turn in `turn.ts` (`RunTurnDeps.checkClaudePermissionMode`,
+  overridable for tests the same way `resolveDefaultProvider`'s own `checkPermissionMode` parameter
+  already is) — affordable specifically because, unlike `isClaudeCliUsable`'s real `claude auth
+  status` subprocess spawn, this is a synchronous local file read, cheap enough to redo every turn.
+  Skipped for the direct `"claude"` provider, which this mechanism does not apply to (its Agent SDK
+  path calls `canUseTool` in-process, no separate CLI subprocess whose settings.json could
+  interfere — verified directly). Fails **closed**, deliberately the opposite of the usage-cap
+  check beside it in `turn.ts` — a metering hiccup silencing Anya is an acceptable cost, a
+  config-read hiccup silently reopening this exact bypass is not. `isClaudeCliUsable`'s
+  `auth.status()` check (found in code review,
   2026-08-15, alongside the incident below) additionally needs a *real* subscription, not just any
   key: the vendored controller reports `authenticated: true` from `ANTHROPIC_API_KEY`'s mere
   presence *before ever checking the binary's real login state*, so a device with a key but no
@@ -295,10 +339,54 @@ Application layout — **built** vs *planned*:
   hostnames a stored credential's real value may be proxy-injected into for an HTTP(S) call the
   sandbox's own TLS-terminating proxy sees; the plaintext otherwise lives only in Anya's own process
   env, same trust boundary as every other secret here, never in the sandboxed process itself. Shipped
-  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14, but with one
-  open, unresolved finding recorded in plan 0005 Phase 4: end-to-end mock:whatsapp testing shows the
-  model declining to ever attempt `Bash` even though it is verifiably present and permitted — a
-  model-behavior question, not a wiring bug; `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
+  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14. **Resolved
+  2026-08-19** — plan 0005 Phase 4's long-open finding ("the model declines to ever attempt `Bash`
+  even though it is verifiably present and permitted") was a correct diagnosis of a real
+  model-behavior problem, and the fix is `exec-sandbox.ts`'s `buildShellInstruction()`, a
+  system-prompt carve-out `turn.ts` injects only for a turn actually holding `use_shell`. Measured
+  against the real CLI with the real persona, using `uname -a` so a fabricated answer could not
+  pass: **0 of 6** trials called `Bash` without it, **4 of 4** with it, and **3 of 3** still
+  correctly refused when the capability said `no`. Permission mode and the sandbox settings were
+  each ruled out by direct A/B first — none of them were the cause. Verified end to end through
+  `pnpm mock:whatsapp`: Anya returned this machine's exact kernel string. Two things worth carrying
+  forward. The anti-fabrication clause in that instruction is load-bearing, not decoration — on one
+  of the rare pre-fix turns where she did not refuse, she instead *claimed* a command had run and
+  invented its output, then retracted it a turn later unprompted. And her own refusals are archived
+  in `messages` like any other reply, so `history.ts` feeds them back as context on later turns and
+  she stays consistent with them: a chat that has already accumulated refusals keeps refusing even
+  after the underlying cause is fixed, which is worth knowing before concluding a capability fix
+  did not work. **Secret-file reads closed 2026-08-19** (`secretBearingCwdPaths`): the env-var
+  stripping above was measurably near-useless on its own, because the `claude-cli` provider passes
+  no `cwd`, so a sandboxed command ran *in this repository* and could simply read `.env` (verified:
+  160 readable lines). The sandbox's default boundary is cwd *containment* — a `/tmp` write really
+  is blocked — which is a different property from secret protection, and was being relied on for
+  both. Fixed with `sandbox.credentials.files` `mode: "deny"` over `.env`, `WHATSAPP_SESSION_DIR`
+  (the live WhatsApp login — reading it is account takeover, not merely a leak), the workspace root
+  (`ANYA_WORKSPACE_ROOT_DIR`), and `ANYA_CLAUDE_CONFIG_DIR` when actually configured. **First
+  version of this fix (same day) omitted the workspace root entirely** — caught by an adversarial
+  review of the commit that introduced it, before merge, not after: every scope's private/group
+  `src/workspace/` files live there, and when `ANYA_BROWSER_ENABLED=true` so does each scope's real,
+  cookie-bearing Chromium profile (`tools/browser/profile.ts`), so the omission was the
+  highest-severity gap on the list, not a minor one. The same review caught a second, narrower
+  mistake in the first version: hardcoding each path's *default* literal (`.wa-session`,
+  `.anya-claude-config`) rather than its actual configured value — reconfiguring either away from
+  the default would have silently denied a path nothing real lived at. Fixed by threading the real
+  configured strings (`RunTurnDeps.workspaceBaseDir`/`whatsappSessionDir`/`claudeConfigDir`) into
+  `resolveExecSandbox` instead. Verified after: all three real paths blocked, `package.json` still
+  readable so nothing is over-blocked, a `use_shell` turn through `pnpm mock:whatsapp` still ran
+  `uname -a` while `wc -l < .env` came back "not permitted", and a direct read attempt against a
+  planted file under `.anya-workspaces/` was refused (and correctly declined a follow-up offer to
+  bypass the sandbox for it). Deliberately **not** fixed by relocating `cwd` to the turn's own
+  `src/workspace/` directory, which was the first idea and does close the same hole: `cwd` is also
+  what Claude Code resolves project-scoped Agent Skills from, measured directly (`research-and-save`
+  answers YES in this repo, NO anywhere else), and it is what loads `CLAUDE.md`→`AGENTS.md` at all.
+  **Still disclosed and unresolved, separately**: `permissions.ts` classifies `Bash`
+  unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
+  directly, a real sandboxed command ran with no confirmation asked. The practical boundary that
+  *did* hold is the sandbox itself (the `/tmp` write above, and the model's own bypass attempt
+  refused outright), so this is a gap between the documented confirmation design and actual
+  behaviour rather than an open door, but it is not what the design claims;
+  `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through — an approved confirmation only unlocks the
   exact call it was raised for, verified by comparing the confirmed call's arguments against
   `pending_confirmations.input_snapshot` (`inputsMatch`, plan 0006), never "any call to that tool
@@ -335,10 +423,11 @@ Application layout — **built** vs *planned*:
   that exact person described "digs up old chat stuff" and "checks the task board" — capabilities
   `archiveServer`/`rolesServer`'s own server-omission gate in `turn.ts` would never have mounted for
   them. The gate itself was never wrong; nothing told the model's own *prose* about itself to stay
-  grounded in it. Excludes `ask_own_memory` on purpose — `turn.ts`'s own memory-server comment
-  already establishes that key is vestigial (self-inspection is unconditional now, "a right, not a
-  privilege"), and including it as a real yes/no would misrepresent it, the opposite of this block's
-  purpose. `triggers.ts` is the ADR 0013 trigger-rule
+  grounded in it. **Amended 2026-08-18 (ADR 0019)**: originally also explicitly excluded
+  `ask_own_memory` and five other keys (`ask_status`, `notion_write`, `publish_social`,
+  `ask_insight_summary`, `ask_insight_full`) that a capability audit found gated nothing anywhere
+  in the running code. All six are removed from the catalog entirely now, so there is nothing left
+  to exclude — the block simply enumerates what remains. `triggers.ts` is the ADR 0013 trigger-rule
   pipeline (`mentionOrCommandRule`, `createSameSenderContinuationRule`, `createNameKeywordRule`,
   `createReplyToAnyaRule`, `createRelevanceClassifierRule`, composed by `buildGroupTriggerSetup`,
   which reads her name from the character file rather than a literal and puts every soft rule
@@ -603,7 +692,8 @@ Application layout — **built** vs *planned*:
   "if a person cannot inspect their own record, the record should not exist").
 - **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
   `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
-  **only to its own participant, no exception** (`event_admin` does not widen this — an organiser-role
+  **only to its own participant, no exception** (`organiser_scope` — renamed from `event_admin`
+  2026-08-18, ADR 0019 — does not widen this — an organiser-role
   DM bypass existed here once and was deliberately removed 2026-08-12 as "the largest privacy surface
   in the system"; this line previously, wrongly, still described that removed bypass as current,
   corrected 2026-08-16 after a capability audit caught the mismatch against `archive/repository.ts`'s
@@ -769,6 +859,7 @@ revisit trigger.
 | 0016 | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it (formalizes plan 0003) |
 | 0017 | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output (formalizes plan 0004) |
 | 0018 | `ANYA_CREATOR_JIDS`: a real, config-based authority tier strictly above the organiser DM — the same unconditional full-capability bypass, plus immunity from `tools/roles/server.ts`'s rank check the organiser DM structurally lacks (it holds no `role_grants` row to resolve a rank from, so it cannot bootstrap the first role tier through chat; a creator can). `organizations.creatorContacts` stays unchanged and separate — presentation-only, never a capability |
+| 0019 | Capability catalog cleanup: removed 6 keys (`ask_status`, `ask_own_memory`, `ask_insight_summary`, `ask_insight_full`, `notion_write`, `publish_social`) checked nowhere in the running code outside their own definitions; renamed `event_admin` to `organiser_scope` — same key, same effect (organiser-scope memory/workspace visibility only), a name that no longer promises a never-built event-administration tool |
 
 ## Core Architectural Rules
 

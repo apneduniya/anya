@@ -8,9 +8,16 @@
  * Anya can actually do is fixed and code-owned (this file); which tier holds
  * which of those things is organization data (`role_tiers.capabilities`).
  *
- * These keys are the same seven intents `agents/architecture/permissions-and-intents.md`
- * already named — that page's `CAPABILITIES[role]` constant is superseded by
- * this module, not duplicated by it.
+ * **2026-08-18 (ADR 0019):** this catalog held 12 keys until a capability
+ * audit (2026-08-16) found 6 of them — `ask_status`, `ask_own_memory`,
+ * `ask_insight_summary`, `ask_insight_full`, `notion_write`, `publish_social`
+ * — checked nowhere in the running code outside their own definitions here.
+ * They were removed rather than kept as aspirational: a capability that
+ * looks real in a seed profile but gates nothing is worse than no capability
+ * at all, since it invites exactly the false confidence this catalog exists
+ * to prevent. See ADR 0019 for the full audit and the case against keeping
+ * any of the six. `agents/architecture/permissions-and-intents.md`'s table
+ * is the up-to-date, human-readable mirror of what remains.
  */
 import { and, eq, isNull, or } from "drizzle-orm";
 import type { Db } from "../db/index.js";
@@ -18,45 +25,35 @@ import { roleGrants, roleTiers } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
 
 export const CAPABILITY_KEYS = [
-  /** What's happening, who owns what. */
-  "ask_status",
-  /** `whatdoyouknow`, `forget` (model-callable tools, not slash commands) — a
-   * person's own memory record. */
-  "ask_own_memory",
-  /** Event analytics, aggregates only — no per-person breakdown. */
-  "ask_insight_summary",
-  /** Event analytics, full detail including per-person breakdowns. A tier
-   * granting this without ask_insight_summary is a config mistake this
-   * module does not correct for — see the header note on explicit mapping. */
-  "ask_insight_full",
-  /** Create/edit tasks, assign owners — whichever task-tracking app the
-   * organization actually connected (Notion originally, but never assumed;
-   * AGENTS.md rule 4). Key name predates that generalisation; not renamed
-   * without a reason to touch every seeded org profile that already sets it. */
-  "notion_write",
-  /** Post to LinkedIn / X / Instagram. Irreversible and public — see
-   * permissions-and-intents.md on why this stays the most tightly held key. */
-  "publish_social",
   /**
    * Counts as "the organiser role" for memory and workspace visibility:
    * unlocks every `"organisers"`-scope memory row org-wide (`scope/
    * visible.ts`'s `case "organisers"`), not just the holder's own, and
-   * feeds the same `isOrganiser` flag into `canAccessWorkspace`.
+   * feeds the same `isOrganiser` flag into `canAccessWorkspace`. That is
+   * the key's **entire** real effect — nothing else in this codebase reads
+   * it.
    *
-   * The name promises more than this — "change event dates, cancel,
-   * override a proactive rule" was this key's original description, but no
-   * such tool exists anywhere in this codebase (verified 2026-08-16: no
-   * `events` table, nothing in `tools/`/`agent/`/`scheduler/` that changes
-   * or cancels an event). That feature was designed once, never built, and
-   * the key's own description was never corrected to describe what it
-   * actually gates today. Does **not** grant any exception for reading a
-   * private DM through chat-history search — that bypass existed once and
-   * was deliberately removed 2026-08-12 ("the largest privacy surface in
-   * the system", `archive/repository.ts`'s own `ArchiveAsker` doc comment)
-   * — a claim that used to be documented here and in AGENTS.md, corrected
-   * the same day this note was added.
+   * Named `event_admin` until 2026-08-18 (ADR 0019) — "change event dates,
+   * cancel, override a proactive rule" was that name's original
+   * description, but no such tool exists anywhere in this codebase
+   * (verified 2026-08-16 and again 2026-08-18: no `events` table, nothing
+   * in `tools/`/`agent/`/`scheduler/` that changes or cancels an event).
+   * That feature was designed once, never built, and the old name kept
+   * promising it long after the description itself was corrected to admit
+   * as much. Renamed to describe the one thing it actually does — grant
+   * organiser-scope visibility — rather than a feature that was never
+   * built and, per the operator, isn't needed: "the event is going to
+   * happen" is something Anya can already hold in memory, the archive, or a
+   * workspace note, through mechanisms that already exist, without this
+   * capability being the thing that makes any of that possible.
+   *
+   * Does **not** grant any exception for reading a private DM through
+   * chat-history search — that bypass existed once and was deliberately
+   * removed 2026-08-12 ("the largest privacy surface in the system",
+   * `archive/repository.ts`'s own `ArchiveAsker` doc comment) — a claim
+   * that used to be documented here and in AGENTS.md, corrected 2026-08-16.
    */
-  "event_admin",
+  "organiser_scope",
   /** Widen a memory's scope (e.g. private -> group). */
   "memory_promote",
   /** Query a `rapport`-kind memory ABOUT SOMEONE ELSE. Never gates a
@@ -90,7 +87,7 @@ export const CAPABILITY_KEYS = [
    * not something this key's own mounting gate enforces. The real
    * protection is inside the query itself, not this key: a group message
    * is visible to any asker; a DM message is visible **only to its own
-   * participant, no exception** — `event_admin` does **not** widen this.
+   * participant, no exception** — `organiser_scope` does **not** widen this.
    * A DM-visibility bypass for an organiser-like role existed once and was
    * deliberately removed 2026-08-12 as "the largest privacy surface in the
    * system" (`archive/repository.ts`'s own `ArchiveAsker` doc comment);

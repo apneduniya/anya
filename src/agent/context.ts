@@ -151,7 +151,7 @@ export async function assembleContext(
     db,
     {
       askerJid: senderJid,
-      isOrganiser: capabilities.has("event_admin"),
+      isOrganiser: capabilities.has("organiser_scope"),
       hasRapportCapability: capabilities.has("ask_rapport_memory"),
       groupJids,
       roleTierIds,
@@ -418,28 +418,18 @@ function buildChatContextBlock(group: ChapterGroup | null): string {
  * every gated key in the catalog, so a description of her own abilities can
  * be checked against fact instead of falling back to the generic bio.
  *
- * Deliberately excludes `ask_own_memory`: `turn.ts`'s own memory-server
- * mounting comment already establishes it no longer gates anything (memory
- * self-inspection is unconditional, "a right, not a privilege") — including
- * it here as a real yes/no would misrepresent a key that's vestigial in
- * practice, the opposite of what this block exists to prevent.
- *
- * **Also excludes `ask_status`, `notion_write`, `publish_social`,
- * `ask_insight_summary`, `ask_insight_full`** (Greptile P1, this PR's own
- * review, verified real): grepping the whole codebase turns up zero real
- * gating on any of the five outside this file and the catalog itself.
- * `ask_insight_summary`/`ask_insight_full` named a feature (`insights/`)
- * that was deleted entirely on 2026-08-14 — nothing backs them at all now.
- * `ask_status`/`notion_write`/`publish_social` named per-vendor MCP servers
- * from before ADR 0016; task-board/social-platform access today is decided
- * per Pipedream connection (`tools/pipedream/scope.ts`), which this sender's
- * own capability grants never influence — connecting an app is self-service
- * and ungated (`tools/connections/`). A yes/no here would tell the model it
- * may deny a connected-app action the sender actually has a live connection
- * for, or claim one for which no tool is mounted at all — exactly the
- * failure mode this block exists to prevent. What replaces them below is a
- * pointer at the truth that actually governs that access: this turn's own
- * mounted tool list.
+ * **2026-08-18 (ADR 0019)**: this block used to also explicitly document
+ * *excluding* six keys — `ask_own_memory`, `ask_status`, `notion_write`,
+ * `publish_social`, `ask_insight_summary`, `ask_insight_full` — that were
+ * checked nowhere in the running code. Those keys are gone from the catalog
+ * entirely now (removed, not merely excluded here), so there is nothing left
+ * to exclude and nothing for this comment to explain. What their removal
+ * doesn't change: task-board lookups/edits, posting to social platforms, and
+ * event analytics are still decided entirely by which apps a person has
+ * actually connected (`tools/pipedream/scope.ts`), never by anything in the
+ * `CapabilityKey` catalog — the line below points the model at that truth
+ * directly, rather than at a yes/no this catalog was never able to answer
+ * correctly.
  */
 function buildCapabilitySummaryBlock(
   capabilities: ReadonlySet<CapabilityKey>,
@@ -452,7 +442,7 @@ function buildCapabilitySummaryBlock(
     `- grant or revoke someone's role: ${yn("manage_roles")}`,
     `- widen who can see a memory: ${yn("memory_promote")}`,
     `- look up saved notes about OTHER people (not their own): ${yn("ask_rapport_memory")}`,
-    `- change event dates, cancel one, or override a proactive rule: ${yn("event_admin")}`,
+    `- see organiser-only notes and files, beyond your own: ${yn("organiser_scope")}`,
     `- run a real shell command: ${yn("use_shell")}`,
     "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list — they depend entirely on which apps this specific person has connected (visible to you as actual mounted tools this turn, if any). Never say yes or no to those from general knowledge of your own job; if no tool for it is mounted, you don't have it right now, and if one is mounted, you do, regardless of anything above.",
     'Never describe yourself as able to do something marked "no" above, even though it\'s true for other people — say plainly you don\'t have it for them here, rather than reciting your general job description as if it always applies to whoever you\'re talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]',

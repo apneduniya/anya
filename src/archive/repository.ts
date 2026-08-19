@@ -3,7 +3,7 @@
  * calls for. Filtered by the ASKER's role: a group message is visible to
  * anyone; a DM message is visible **only to its own participant, no
  * exception** — no organiser bypass, unlike `memory/repository.ts`'s
- * `recallRelevantMemories` (which does have one, via `event_admin`, for
+ * `recallRelevantMemories` (which does have one, via `organiser_scope`, for
  * `"organisers"`-scope *memories*, a different resource entirely). This
  * file's own `ArchiveAsker` doc comment below has the full story: an
  * organiser-role DM exception existed here once too, and was deliberately

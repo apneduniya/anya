@@ -89,19 +89,18 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
   // to exercise `tools/roles/server.ts` end to end) would silently inherit
   // the exact "every tier rank=100, manage_roles inert" bug this same PR
   // fixed for the real `chapter.ts` profile.
+  // ADR 0019 (2026-08-18) removed 6 dead capability keys — ask_status,
+  // ask_own_memory, ask_insight_summary, ask_insight_full, notion_write,
+  // publish_social — that this mock profile used to grant every tier, none
+  // of which gated anything real. Each tier below keeps only what it held
+  // that survived the removal.
   roleTiers: [
     {
       slug: "top_lead",
       name: "Top Lead",
       rank: 10,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-        publish_social: true,
-        event_admin: true,
+        organiser_scope: true,
         memory_promote: true,
       },
     },
@@ -109,34 +108,19 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
       slug: "domain_lead",
       name: "Domain Lead",
       rank: 20,
-      capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-      },
+      capabilities: {},
     },
     {
       slug: "core",
       name: "Core Member",
       rank: 30,
-      capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        notion_write: true,
-      },
+      capabilities: {},
     },
     {
       slug: "member",
       name: "Member",
       rank: 40,
-      capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-      },
+      capabilities: {},
     },
   ],
 };

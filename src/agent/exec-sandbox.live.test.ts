@@ -24,6 +24,11 @@ let handle: DbHandle;
 const owner = toJid("919876500301@s.whatsapp.net");
 const ENCRYPTION_KEY = `test-key-${randomUUID()}`;
 const scope = { kind: "private" as const, ownerJid: owner };
+const TEST_PATHS = {
+  workspaceBaseDir: ".anya-workspaces",
+  whatsappSessionDir: ".wa-session",
+  claudeConfigDir: null,
+};
 
 function clockAt(date: Date) {
   return () => date;
@@ -60,6 +65,7 @@ describe("resolveExecSandbox (live)", () => {
       handle.db,
       ENCRYPTION_KEY,
       scope,
+      TEST_PATHS,
     );
 
     const envValues = Object.values(result.env);
@@ -95,6 +101,7 @@ describe("resolveExecSandbox (live)", () => {
       handle.db,
       ENCRYPTION_KEY,
       scope,
+      TEST_PATHS,
     );
     const envNames = Object.keys(result.env);
     expect(envNames.some((n) => n.includes("NOT_SHELL_ELIGIBLE"))).toBe(false);
@@ -115,6 +122,7 @@ describe("resolveExecSandbox (live)", () => {
       handle.db,
       ENCRYPTION_KEY,
       scope,
+      TEST_PATHS,
     );
     const settings = result.settings as {
       sandbox: { credentials: { envVars: { injectHosts: readonly string[] }[] } };
@@ -126,7 +134,7 @@ describe("resolveExecSandbox (live)", () => {
   });
 
   it("an unconfigured broker (empty encryption key) still returns a real, enabled sandbox with no real credential to mask", async () => {
-    const result = await resolveExecSandbox(handle.db, "", scope);
+    const result = await resolveExecSandbox(handle.db, "", scope, TEST_PATHS);
     // `env` is never literally empty any more — it always carries the
     // ambient-secret-stripping entries below — so this checks for the
     // absence of any real (string-valued) credential rather than a zero
@@ -147,7 +155,7 @@ describe("resolveExecSandbox (live)", () => {
       allowedHosts: ["api.example.com"],
     });
 
-    const result = await resolveExecSandbox(handle.db, ENCRYPTION_KEY, scope);
+    const result = await resolveExecSandbox(handle.db, ENCRYPTION_KEY, scope, TEST_PATHS);
 
     // Every one of this app's own real secret env vars must be explicitly
     // `undefined` in the returned env — this is what suppresses the CLI
@@ -167,5 +175,54 @@ describe("resolveExecSandbox (live)", () => {
       expect(name in result.env).toBe(true);
       expect(result.env[name]).toBeUndefined();
     }
+  });
+
+  /**
+   * Regression test for a CONFIRMED bug found in adversarial review,
+   * 2026-08-19: the workspace root was missing from the sandbox's file-deny
+   * list entirely — the highest-severity omission on that list, since it
+   * holds every scope's private/group workspace files and, when the browser
+   * primitive is enabled, a live cookie-bearing browser profile per scope.
+   */
+  it("denies the workspace root, the WhatsApp session dir, and (when set) the claude config dir — never a stale default literal", async () => {
+    const result = await resolveExecSandbox(handle.db, "", scope, {
+      workspaceBaseDir: "custom-workspaces",
+      whatsappSessionDir: "custom-wa-session",
+      claudeConfigDir: "/absolute/custom-claude-config",
+    });
+    const settings = result.settings as {
+      sandbox: { credentials: { files: { path: string; mode: string }[] } };
+    };
+    const deniedPaths = settings.sandbox.credentials.files
+      .filter((f) => f.mode === "deny")
+      .map((f) => f.path);
+
+    expect(deniedPaths.some((p) => p.endsWith("custom-workspaces"))).toBe(
+      true,
+    );
+    expect(deniedPaths.some((p) => p.endsWith("custom-wa-session"))).toBe(
+      true,
+    );
+    expect(deniedPaths).toContain("/absolute/custom-claude-config");
+    // The stale default literals from before this fix must NOT appear —
+    // proving the deny list tracks the real configured value, not a
+    // hardcoded ".anya-workspaces"/".wa-session" that would silently
+    // protect nothing once either is reconfigured.
+    expect(deniedPaths.some((p) => p.endsWith(".anya-workspaces"))).toBe(
+      false,
+    );
+    expect(deniedPaths.some((p) => p.endsWith(".wa-session"))).toBe(false);
+  });
+
+  it("omits claudeConfigDir from the deny list when unset, rather than guessing a path", async () => {
+    const result = await resolveExecSandbox(handle.db, "", scope, {
+      workspaceBaseDir: ".anya-workspaces",
+      whatsappSessionDir: ".wa-session",
+      claudeConfigDir: null,
+    });
+    const settings = result.settings as {
+      sandbox: { credentials: { files: { path: string; mode: string }[] } };
+    };
+    expect(settings.sandbox.credentials.files).toHaveLength(3);
   });
 });

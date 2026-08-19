@@ -49,7 +49,7 @@ function profile(groups: OrganizationProfile["groups"]): OrganizationProfile {
       {
         slug: "top_lead",
         name: "Top Lead",
-        capabilities: { ask_status: true },
+        capabilities: { manage_roles: true },
       },
     ],
     ...(groups === undefined ? {} : { groups }),
@@ -387,7 +387,7 @@ describe("seedOrganizationProfile rank (live)", () => {
         {
           slug: "top_lead",
           name: "Top Lead",
-          capabilities: { ask_status: true },
+          capabilities: { manage_roles: true },
           ...(rank === undefined ? {} : { rank }),
         },
       ],
