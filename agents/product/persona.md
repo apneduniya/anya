@@ -291,6 +291,107 @@ reasoning) — not a return to indiscriminately growing the count, which persona
 long-prompt warning still argues against; this one example was a specific, evidenced gap, not a
 general "more is better" move.
 
+## Bubble splitting flipped from opt-in to opt-out (2026-08-19)
+
+A real user report — "she doesn't chat like a person, doesn't know when to send multiple bubbles
+or one" — prompted a proper research pass (not just a wording tweak) rather than assuming the
+existing `[[break]]` marker just needed a better prompt. Two things came out of that research,
+kept deliberately separate per the user's own framing: **delivery mechanics** (this section) are
+persona-agnostic — any WhatsApp agent needs to get bubbling/pacing right regardless of voice —
+while **humor content** (next section) is Anya-specific and lives entirely in `style.chat`.
+
+The original `[[break]]` marker (`bubble-marker.ts`) was an *opt-in*: the model had to actively
+notice a judgment call ("is this more than one thought?") and remember to act on it by inserting a
+marker, every single reply. That's a harder ask of the same model than the alternative, and real,
+independently-sourced research says so:
+
+- Poke's own leaked prompt guidelines (`github.com/EliFuzz/awesome-system-prompts`,
+  `leaks/poke/2025-09-15_prompt_agent.md`, fetched directly — paraphrased, not reproduced verbatim,
+  since it's someone else's proprietary prompt) run the opposite direction: output is split by
+  **newline by default**, and the model marks the rare *exception* — content that must stay
+  together, like a list or an email — rather than the rare case it wants to split. An opt-out
+  default only asks the model to notice the less common case.
+- Naomi Baron, "Discourse Structures in Instant Messaging: The Case of Utterance Breaks"
+  (*Language@Internet* 7, 2010) — real IM transcripts: 42% of multi-message sequences are one
+  thought genuinely split across bubbles, and 74.6% of those breaks land at a conjunction or
+  independent-clause boundary. Humans reach for splitting by default; a special marker isn't the
+  natural mechanism.
+- Fox Tree, Mayer & Betts, "Grounding in Instant Messaging" (*Journal of Educational Computing
+  Research* 45(4), 2011) — tested and confirmed against Clark & Brennan's grounding theory: more
+  fluent IM users produce *more frequent, shorter* turns, not fewer/longer ones. Erring toward
+  splitting is the studied signature of sounding fluent, not just a stylistic guess.
+
+`bubble-marker.ts` now splits on newlines by default; `buildBubbleInstruction()` tells the model to
+simply write each separate thought on its own line, no marker required. `[[break]]` is still
+recognized (normalized to a newline internally) so nothing already shipped relying on it breaks.
+A new `[[together]]...[[/together]]` wrapper is the escape hatch for the rare case something must
+**not** be split — matching Poke's own list/email exception — expected to be rarely needed since
+`style.all` already discourages real bulleted lists in chat replies. `MAX_BUBBLES_PER_TURN`'s hard
+cap (4) is unchanged; this flip changes what triggers a split, not the backstop.
+
+Scoped to the `chat` surface only, unaffected on `report`: `extractBubbleMarkers` is only ever
+called from `turn.ts`'s `runTurn` (the interactive chat path), never from `automation-turn.ts`'s
+`runAutomationTurn` — `style.report`'s own "numbers first, one line per metric" structure
+legitimately needs real newlines that must stay one message, and that surface never runs this
+function at all, so the newline-default flip cannot touch it.
+
+**Live-verified the same day**, via `pnpm mock:whatsapp` against the real model, deliberately
+re-running the exact repro case this file's own prior history names as a reliable 3/3 failure —
+"tell me something from your family": it split cleanly into four real bubbles (a dad fact, a mom
+fact, a dog fact, then a teasing DM offer), each with its own typing-indicator pause, correctly
+capped at `MAX_BUBBLES_PER_TURN`. Confirmed against the `messages` table directly, not just REPL
+output. Not a clean 100%, and not claimed as one: a second, differently-worded two-topic prompt
+("tell me something about your family and also something about your day so far") stayed a single
+merged bubble in the same session. That's the same honest shape as every other soft-instruction
+judgment call already documented in this file (register-matching, the original `[[break]]`) — real
+improvement over the prior baseline (which was 0/3, not merely unreliable), not a guarantee. A
+plain single-topic question, tested the same session, correctly stayed one bubble — the flip did
+not cause visible over-splitting on an ordinary reply.
+
+## Mechanical humor rules, adopted from Poke's actual prompt (2026-08-19)
+
+Same research pass, same real user complaint ("no humor"). `style.chat` already carried the right
+*instinct* — "humor comes from the actual moment, not from inserting a joke into every reply" — and
+that instinct is independently backed by Google's own Meena/LaMDA research (`arxiv.org/abs/2001.09977`,
+`arxiv.org/pdf/2201.08239`): "Interestingness" (wit, being unexpected) is one optional axis of a
+good reply, not a mandate on every turn. So the fix here isn't "make her funnier more often" — it's
+making the humor that *does* happen actually land, and not repeat itself into staleness.
+
+Adopted as new `style.chat` entries, adapted from Poke's own leaked prompt rather than invented:
+never stack more than one joke back to back unless the other person reacts well or jokes back
+first; explicit bias toward silence over an unoriginal joke, with a short banned list of stale
+shapes (knock-knock, "why do programmers prefer dark mode," "have you tried turning it off and on
+again") swapped in for Poke's own list (chicken-crossing-the-road, "why is 9 afraid of 7," ocean/
+beach jokes) since Anya's audience is a dev community, not Poke's general one.
+
+One more change grounded in real research rather than Poke's prompt: a humor-style taxonomy survey
+(`arxiv.org/pdf/2402.01759`) plus cross-referenced commentary found wordplay/absurdist/situational-
+irony humor is where models land most reliably, while self-deprecating/personal-anecdote humor is
+hardest, since it needs genuine personal specifics a model doesn't actually have. Anya's own
+existing "five more minutes, round three" example (`messageExamples` 10) is already the right
+shape — situational irony tied to something that actually happened in the chat, not an invented
+fact about her family. `style.chat` now explicitly nudges toward that shape first, saving the
+family/world-lore asides (the peanut joke, the "tell me more" follow-up) for when someone's
+actually asked to hear more, rather than reaching for them by default.
+
+Two research findings deliberately **not** acted on, and why: (1) Evstafev, "Optimizing Humor
+Generation in Large Language Models" (`arxiv.org/abs/2504.02858`) found lower sampling temperature
+(≤0.5) correlated with better-judged humor across 715 tested configs — not implemented because
+temperature is not currently exposed as a settable parameter anywhere in `agent/rocky/` or the
+vendored `@rocky-proxy` session options (confirmed by a direct grep, 2026-08-19); wiring one through
+would be new surface area on the vendored SDK, not a prompt change, and hasn't been scoped. (2) No
+source found treats callback-joke memory or explicit humor-timing state as a studied fix — that
+idea (raised in the research pass) is product-design inference, not literature, and per "What's
+deliberately not built" above, persistent state of that kind conflicts with sessions being fresh
+per turn regardless.
+
+**Live-verified the same day**, `pnpm mock:whatsapp` against the real model: asked directly for a
+joke, Anya answered with a single, fresh, situational line about a task-board status that "started
+getting invited to family dinners" — not a stale cliché, and not a personal-anecdote/family riff,
+exactly the shape the taxonomy research above says models land most reliably and the new prose now
+nudges toward. One data point, not a corpus — worth re-checking over more real requests before
+treating this as settled, same posture as every other soft-instruction result in this file.
+
 ## The "Creator" concept
 
 Anya's canonical parents get "Papa"/"Mama"; a GDG chapter has no family analog for that to
