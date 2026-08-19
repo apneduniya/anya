@@ -149,6 +149,16 @@ function baseDeps(
     browserEnabled: false,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
+    // Not under test here — this file's own live test suite is
+    // `agent/rocky/index.test.ts`. Injected safe rather than left to the
+    // real implementation, which reads whatever Claude Code identity is
+    // actually active on the machine running this suite (found the hard
+    // way, 2026-08-19: every real profile on the build machine turned out
+    // to have auto-mode configured one way or another).
+    checkClaudePermissionMode: () => ({
+      unsafe: false,
+      effectiveDir: "/fake/safe-dir",
+    }),
     whatsappSessionDir: ".wa-session",
     // Not under test here — no fixture scenario grants `use_shell`.
     brokerEncryptionKey: "",

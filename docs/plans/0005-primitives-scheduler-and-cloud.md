@@ -687,7 +687,17 @@ override (`--settings` setting `permissions.defaultMode` back to `"default"`) wa
 does not work once the ambient account's own settings already say otherwise — the only reliable
 lever is which identity is used at all, which is what this check gates. Disclosed, not chased
 further: only these two mechanisms were found and live-verified; a future CLI version adding a
-third would need a matching update. Truncation and quoting are addressed
+third would need a matching update.
+
+**Amended the same day, adversarial review before merge**: the boot-only check left a real
+staleness window — with `ANYA_CLAUDE_CONFIG_DIR` unset, the effective identity resolves *live*
+every turn via claude-profiles state, so a profile switch or a later `/auto-mode-setup` run after
+boot would silently reopen the bypass with nothing to catch it before restart. Closed by
+re-running the same check every turn in `turn.ts`, fail-**closed** on an unexpected error (the
+deliberate opposite of the usage-cap check beside it — a metering hiccup silencing Anya is
+acceptable, silently reopening this exact bypass is not), skipped for the direct `"claude"`
+provider this mechanism doesn't apply to. Affordable per-turn because it's a synchronous file
+read, not a subprocess spawn. Truncation and quoting are addressed
 above (one solved by reuse, one an accepted, disclosed gap) rather than live-tested against real output,
 since no command ever ran to produce any.
 

@@ -37,6 +37,7 @@ import { buildPermissionHandler } from "./permissions.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
+import { checkClaudePermissionMode } from "./rocky/index.js";
 import type { SessionFactory } from "./rocky/index.js";
 import {
   buildRetractInstruction,
@@ -220,6 +221,15 @@ export interface RunTurnDeps {
    * that config field's own doc comment for the full incident this fixes,
    * and for why this stays opt-in rather than defaulted. */
   readonly claudeConfigDir: string | null;
+  /** Overridable for tests only — defaults to the real
+   * `checkClaudePermissionMode` (2026-08-19, see its own call site below for
+   * why this is re-checked every turn, not only once at boot). The real
+   * implementation reads a real settings.json off whatever Claude Code
+   * identity is currently active on the host, which a unit or live test
+   * cannot install, log out of, or safely assume a particular shape for —
+   * same reasoning as `agent/rocky/index.ts`'s own injectable
+   * `checkPermissionMode` parameter on `resolveDefaultProvider`. */
+  readonly checkClaudePermissionMode?: typeof checkClaudePermissionMode | undefined;
   /** `config.whatsapp.sessionDir` — the dedicated SIM's live login, on disk.
    * Only real consumer today is `exec-sandbox.ts`'s deny list (2026-08-19):
    * `resolveExecSandbox` needs the *actual* configured path, not a
@@ -531,6 +541,68 @@ export async function runTurn(
           deps.organizationId,
           input.senderJid,
         );
+
+  // Re-checked here, every turn, not only once at boot
+  // (`agent/rocky/index.ts`'s `resolveDefaultProvider`) — added 2026-08-19,
+  // adversarial review of that boot-time check's own commit, closing the
+  // TOCTOU it disclosed but left open: when `ANYA_CLAUDE_CONFIG_DIR` is
+  // unset, the effective Claude Code identity resolves live from
+  // `CLAUDE_CONFIG_DIR`/claude-profiles state (`resolveClaudeConfigDir`),
+  // which can change mid-process — a profile switch, a later
+  // `/auto-mode-setup` run — with nothing to catch it before this existed.
+  // Cheap enough to redo every turn specifically because, unlike
+  // `isClaudeCliUsable`'s real `claude auth status` subprocess spawn this
+  // mirrors nothing of, `checkClaudePermissionMode` is a synchronous local
+  // file read. Skipped entirely for the direct `"claude"` provider, which
+  // this whole mechanism (Claude Code's own account-level "auto mode") does
+  // not apply to — verified directly: the Agent SDK path calls its
+  // registered `canUseTool` in-process, with no separate CLI subprocess
+  // whose ambient settings.json could interfere.
+  //
+  // Fails CLOSED on an unexpected error — the deliberate opposite of the
+  // usage-cap check just below. A metering hiccup silencing Anya over a
+  // false positive is an acceptable cost (CB4); a config-read hiccup
+  // silently reopening the exact confirmation-gate bypass this check exists
+  // to close is not.
+  if (deps.provider === "claude-cli") {
+    let permissionCheck: ReturnType<typeof checkClaudePermissionMode>;
+    try {
+      permissionCheck = (
+        deps.checkClaudePermissionMode ?? checkClaudePermissionMode
+      )(deps.claudeConfigDir);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: per-turn permission-mode re-check threw — failing this turn closed rather than risking a silent confirmation-gate bypass",
+      );
+      return {
+        replyText:
+          "Anya can't reply right now — something on her end needs an operator's attention.",
+        replySegments: null,
+        sticker: null,
+        retract: false,
+        isError: true,
+      };
+    }
+    if (permissionCheck.unsafe) {
+      deps.log.error(
+        {
+          senderJid: input.senderJid,
+          effectiveDir: permissionCheck.effectiveDir,
+          reason: permissionCheck.reason,
+        },
+        "agent: refusing this turn — the claude-cli identity's permission mode became unsafe after boot",
+      );
+      return {
+        replyText:
+          "Anya can't reply right now — something on her end needs an operator's attention.",
+        replySegments: null,
+        sticker: null,
+        retract: false,
+        isError: true,
+      };
+    }
+  }
 
   // Plan 0005 Phase 3 — checked before any of the expensive work below
   // (persona load, MCP server construction, the main model call itself)

@@ -281,7 +281,22 @@ Application layout — **built** vs *planned*:
   (`CLAUDE_CONFIG_DIR`) is used at all, which is exactly what this check gates. Disclosed, not
   chased further: this checks the two mechanisms found and live-verified; a future CLI version
   adding a third would need a matching update, the same disclosed-gap posture already taken
-  elsewhere rather than a completeness claim this investigation can't back. `isClaudeCliUsable`'s
+  elsewhere rather than a completeness claim this investigation can't back. **Amended the same
+  day, adversarial review of this exact commit before merge**: a boot-time-only check leaves a
+  real staleness window open when `ANYA_CLAUDE_CONFIG_DIR` is unset — the effective identity then
+  resolves *live*, every turn, from `CLAUDE_CONFIG_DIR`/claude-profiles state
+  (`resolveClaudeConfigDir`/`readActiveProfileDir` re-read a `.default` file from disk on every
+  call), so a profile switch or a later `/auto-mode-setup` run after boot would silently reopen the
+  exact bypass this check exists to close, with nothing to catch it before restart. Closed by
+  re-running the identical check every turn in `turn.ts` (`RunTurnDeps.checkClaudePermissionMode`,
+  overridable for tests the same way `resolveDefaultProvider`'s own `checkPermissionMode` parameter
+  already is) — affordable specifically because, unlike `isClaudeCliUsable`'s real `claude auth
+  status` subprocess spawn, this is a synchronous local file read, cheap enough to redo every turn.
+  Skipped for the direct `"claude"` provider, which this mechanism does not apply to (its Agent SDK
+  path calls `canUseTool` in-process, no separate CLI subprocess whose settings.json could
+  interfere — verified directly). Fails **closed**, deliberately the opposite of the usage-cap
+  check beside it in `turn.ts` — a metering hiccup silencing Anya is an acceptable cost, a
+  config-read hiccup silently reopening this exact bypass is not. `isClaudeCliUsable`'s
   `auth.status()` check (found in code review,
   2026-08-15, alongside the incident below) additionally needs a *real* subscription, not just any
   key: the vendored controller reports `authenticated: true` from `ANTHROPIC_API_KEY`'s mere
