@@ -1,28 +1,90 @@
 /**
- * The `[[break]]` convention: Anya inserts this marker between genuinely
- * separate thoughts in a reply when she'd naturally send them as several
- * short WhatsApp messages rather than one long paragraph — the way a person
- * keeps typing after hitting send. Modelled directly on the `[[sticker:mood]]`
- * / `[[retract]]` markers (ADR 0012, `sticker-marker.ts`/`retract-marker.ts`):
- * a structural intent the model signals inline in its own text, extracted by
- * code, never an MCP tool call (the same reasoning applies here as there —
- * this is "part of what to say," not an external system integration).
+ * Bubble splitting: Anya's reply text is broken into an ordered list of
+ * pieces ("bubbles"), each of which `handle-message.ts` sends as its own
+ * WhatsApp message — the way a person keeps typing after hitting send,
+ * instead of cramming several separate thoughts into one long paragraph.
+ * `chunk-message.ts`'s existing length-based safety net still runs on each
+ * bubble individually, in case any one piece is itself over one WhatsApp
+ * message's worth.
  *
- * Unlike those two, this marker doesn't produce a boolean/single value — it
- * *splits* the text into an ordered list of pieces ("bubbles"), each of which
- * `handle-message.ts` sends as its own WhatsApp message (still passed through
- * `chunk-message.ts`'s existing length-based safety net individually, in case
- * any one bubble the model wrote is itself over one WhatsApp message's worth).
+ * **Flipped from opt-in to opt-out, 2026-08-19, on real research rather than
+ * a guess.** The original version required the model to actively decide to
+ * fragment a reply by inserting a `[[break]]` marker between thoughts — an
+ * *opt-in* to splitting, matching the `[[sticker:mood]]`/`[[retract]]`
+ * markers (ADR 0012) it was modelled on. That measured as unreliable in
+ * practice (see this file's own prior doc comment history, preserved below
+ * in git blame) — the model has to actively notice a judgment call and
+ * remember to act on it every single time, and a real user report ("she
+ * doesn't chat like a person, doesn't know when to bubble") plus a proper
+ * research pass confirmed the design itself was suspect, not just the
+ * wording of the instruction:
  *
- * `MAX_BUBBLES_PER_TURN` is a hard backstop, not a suggestion — the same
+ * - Poke's own leaked prompt guidelines
+ *   (`raw.githubusercontent.com/EliFuzz/awesome-system-prompts/main/leaks/poke/2025-09-15_prompt_guidelines.md`,
+ *   fetched directly, paraphrased here since the source is someone else's
+ *   proprietary prompt) run the opposite direction: its output is split by
+ *   **newline by default**, and the model marks the rare *exception* (a
+ *   list, an email — content that must stay together) rather than the rare
+ *   case it wants to split. An opt-out default only ever asks the model to
+ *   notice the less common case; an opt-in default asks it to actively
+ *   remember to act on the more common one, which is a strictly harder ask
+ *   of the same model on every single turn.
+ * - Naomi Baron, "Discourse Structures in Instant Messaging: The Case of
+ *   Utterance Breaks" (2010) — real IM transcripts: 74.6% of genuine
+ *   utterance-breaks (one thought split across bubbles) land at a
+ *   conjunction/independent-clause boundary. Humans default to splitting;
+ *   they don't reach for a special marker to do it.
+ * - Fox Tree, Mayer & Betts, "Grounding in Instant Messaging" (2011) — more
+ *   fluent IM users produce *more frequent, shorter* turns, tested and
+ *   confirmed against Clark & Brennan's grounding theory. Erring toward
+ *   splitting, not away from it, is the studied signature of sounding
+ *   fluent rather than stilted.
+ *
+ * `[[break]]` is still recognized (normalized to a newline boundary below)
+ * so nothing already shipped relying on it breaks, but it's no longer what
+ * the model is instructed to reach for — `buildBubbleInstruction()` now
+ * tells it to simply write separate thoughts on separate lines. The new
+ * `[[together]]...[[/together]]` wrapper is the escape hatch for the rare
+ * case something must **not** be split (matching Poke's own list/email
+ * exception) — WhatsApp markup already discourages real bulleted lists in
+ * chat replies (`style.all`), so this is expected to be rarely needed, but
+ * it exists rather than leaving no way out. A verbatim multi-line block
+ * (an address, a quoted block) still needs the model to actually reach for
+ * this wrapper — see `buildBubbleInstruction()`'s own doc comment for the
+ * honest limits of that as a soft, prompted instruction rather than a hard
+ * guarantee.
+ *
+ * `MAX_BUBBLES_PER_TURN` is still a hard backstop, not a suggestion — same
  * "never fully trust the model's own judgment on quantity, always backstop
  * mechanically" posture `expression-cooldown.ts`'s `enforceExpressionBudget`
- * already takes for stickers/emoji density. Excess trailing pieces are
- * merged back into the last allowed bubble (joined with a space), never
- * dropped — losing content is worse than one overlong final bubble.
+ * takes for stickers/emoji density. Excess trailing pieces are still merged
+ * back into the last allowed bubble, never dropped.
+ *
+ * **Correctness pass, same day, code review (PR #28):** the first version
+ * of this file used a literal NUL byte as the placeholder delimiter and a
+ * single backtracking `[\s\S]*?` regex to find `[[together]]` spans — three
+ * real, confirmed bugs: (1) a NUL byte in a source file makes git/GitHub
+ * treat the whole file as binary, hiding the diff from every normal review
+ * path; (2) the placeholder-restore step was anchored to the *entire*
+ * trimmed split-piece, so a together-span sharing a line with any other
+ * text failed to restore and leaked the raw placeholder (NUL bytes
+ * included) straight into a real sent WhatsApp message, which then failed
+ * to even record in `messages.body` (a plain Postgres `text` column rejects
+ * embedded NULs) — silently missing from Anya's own history despite having
+ * been sent; (3) many consecutive unclosed `[[together]]` opens caused
+ * quadratic backtracking in the lazy regex, measured at ~3.3s of
+ * synchronous, single-threaded blocking for a 32,000-repetition input.
+ * Fixed by (1) an all-ASCII placeholder with no control characters, (2) a
+ * global, non-anchored restore within each split piece, and (3) a manual
+ * linear scan (`protectTogetherSpans`, plain `indexOf`, no backtracking)
+ * instead of a single unbounded regex.
  */
 
-const MARKER_PATTERN = /\[\[break\]\]/gi;
+const TOGETHER_OPEN = "[[together]]";
+const TOGETHER_CLOSE = "[[/together]]";
+const LEGACY_BREAK_PATTERN = /\[\[break\]\]/gi;
+const PLACEHOLDER = (i: number) => `@@BUBBLE_TOGETHER_${i}@@`;
+const PLACEHOLDER_PATTERN = /@@BUBBLE_TOGETHER_(\d+)@@/g;
 
 /**
  * Matches OpenClaw's own documented conversational-design guidance ("avoid
@@ -32,25 +94,109 @@ const MARKER_PATTERN = /\[\[break\]\]/gi;
 export const MAX_BUBBLES_PER_TURN = 4;
 
 /**
- * Splits `rawText` on every `[[break]]` occurrence, trims each resulting
- * piece, and drops any that end up empty (consecutive markers, or one at the
- * very start/end of the text). Never returns fewer than one entry: when no
- * marker is present at all, this degrades to `[rawText.trim()]` — the exact
- * "behaves like today" invariant every caller depends on.
+ * Finds every well-formed `[[together]]...[[/together]]` span via a single
+ * forward linear scan (plain `indexOf`, never a backtracking regex — see
+ * this file's own header comment for the incident that made that necessary)
+ * and replaces each with an all-ASCII placeholder token. An unclosed
+ * `[[together]]` (no matching `[[/together]]` anywhere after it) is left as
+ * literal text from that point on, matching how every other malformed
+ * marker in this codebase already degrades — never silently swallowing text
+ * it can't safely protect.
  *
- * The one genuinely degenerate case — the text is nothing but marker(s) and
- * whitespace, so splitting leaves zero non-empty pieces — falls back to the
- * marker-stripped, trimmed whole text as a single bubble (which is simply
- * `""` if the model truly said nothing at all) rather than an empty array.
+ * Any legacy `[[break]]` marker *inside* a protected span is stripped (to a
+ * space) before the content is stored — otherwise it would sit untouched in
+ * `pieces` and reappear as literal `[[break]]` text once restored, since the
+ * newline-normalization pass below only ever sees the placeholder, never the
+ * real content underneath it.
+ *
+ * Case-insensitive, matching `[[break]]`'s own existing behaviour — the
+ * model's casing of its own markers has never been a contract here.
+ */
+function protectTogetherSpans(text: string): {
+  readonly working: string;
+  readonly pieces: readonly string[];
+} {
+  const pieces: string[] = [];
+  const lower = text.toLowerCase();
+  let working = "";
+  let cursor = 0;
+
+  while (cursor < text.length) {
+    const openIndex = lower.indexOf(TOGETHER_OPEN, cursor);
+    if (openIndex === -1) {
+      working += text.slice(cursor);
+      break;
+    }
+    const closeIndex = lower.indexOf(
+      TOGETHER_CLOSE,
+      openIndex + TOGETHER_OPEN.length,
+    );
+    if (closeIndex === -1) {
+      // Unclosed — nothing safe to protect from here on; leave it literal.
+      working += text.slice(cursor);
+      break;
+    }
+
+    working += text.slice(cursor, openIndex);
+    const inner = text
+      .slice(openIndex + TOGETHER_OPEN.length, closeIndex)
+      .replace(LEGACY_BREAK_PATTERN, " ")
+      .trim();
+    const index = pieces.push(inner) - 1;
+    working += PLACEHOLDER(index);
+    cursor = closeIndex + TOGETHER_CLOSE.length;
+  }
+
+  return { working, pieces };
+}
+
+/**
+ * Splits `rawText` into bubbles, newline-by-default:
+ *
+ * 1. Any `[[together]]...[[/together]]` span is protected first (see
+ *    `protectTogetherSpans`) — the one thing that overrides the default
+ *    split, and the only content allowed to carry its own internal newlines
+ *    through to a single output bubble.
+ * 2. Any legacy `[[break]]` marker in what's left is normalized to a
+ *    newline boundary, so text written under the old convention still
+ *    splits exactly where it used to.
+ * 3. The result is split on one-or-more consecutive newlines (a single
+ *    line break and a blank-line paragraph break are both a boundary).
+ * 4. Every protected placeholder is restored **inline** — a global replace
+ *    within each piece, not an anchor against the whole piece — since a
+ *    together-span sharing a line with other prose is the common case, not
+ *    an edge case. Everything is then trimmed, and empty pieces are
+ *    dropped.
+ *
+ * Never returns fewer than one entry: a reply with no newline and no marker
+ * at all degrades to `[rawText.trim()]` — the same "behaves like a single
+ * message" invariant every caller depends on. The one genuinely degenerate
+ * case — the text is nothing but marker(s)/newlines/whitespace, so nothing
+ * survives — falls back to the marker-stripped, trimmed whole text as a
+ * single bubble (which is simply `""` if the model said nothing at all)
+ * rather than an empty array.
  */
 export function extractBubbleMarkers(rawText: string): readonly string[] {
-  const pieces = rawText
-    .split(MARKER_PATTERN)
-    .map((piece) => piece.trim())
+  const { working: withPlaceholders, pieces: protectedPieces } =
+    protectTogetherSpans(rawText);
+  const normalized = withPlaceholders.replace(LEGACY_BREAK_PATTERN, "\n");
+
+  function restore(piece: string): string {
+    return piece.replace(PLACEHOLDER_PATTERN, (_match, indexStr: string) => {
+      return protectedPieces[Number(indexStr)] ?? "";
+    });
+  }
+
+  const pieces = normalized
+    .split(/\n+/)
+    .map((piece) => restore(piece).trim())
     .filter((piece) => piece.length > 0);
 
   if (pieces.length === 0) {
-    return [rawText.replace(MARKER_PATTERN, "").trim()];
+    const fallback = restore(
+      withPlaceholders.replace(LEGACY_BREAK_PATTERN, ""),
+    ).trim();
+    return [fallback];
   }
   if (pieces.length <= MAX_BUBBLES_PER_TURN) return pieces;
 
@@ -62,37 +208,40 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
 /**
  * What Anya is told about the convention.
  *
- * The original one-line version (matching `sticker-marker.ts`'s own
- * "long persona prompts measurably erode instruction-following" reasoning)
- * measured, live, as too weak to actually change behavior — found 2026-08-15
- * from a real reported case: asked "tell me something from your family",
- * Anya answered with three clearly distinct facts (dad, mom, the dog) run
- * together in one flowing paragraph, zero `[[break]]`. Reproduced 3/3 via
- * `pnpm mock:whatsapp` against the real model on similarly-shaped casual
- * questions (a second family riff, a "hobbies + weird habit" question) —
- * every one stayed a single bubble. The instruction only reliably worked
- * earlier when a message *explicitly* asked for separate items ("three
- * separate quick updates... not one paragraph") — i.e. it wasn't steering
- * the model's own judgment at all, only echoing a structure the human had
- * already spelled out.
+ * Rewritten 2026-08-19 from a marker-based opt-in to a newline-based
+ * opt-out (see this file's own header comment for the full research behind
+ * the flip). The prior one-line abstract version, and later a version with
+ * one concrete example, both still asked the model to *notice* a judgment
+ * call and *act* on it by inserting a marker; this version asks for nothing
+ * extra at all — just write it the way she'd actually type it, each
+ * separate thought on its own line, which is the default a real texter
+ * reaches for without thinking about it.
  *
- * Unlike the sticker/retract markers — a closed-set label or a boolean, where
- * one line is genuinely enough — this one asks for a judgment call ("is this
- * more than one thought"), and an abstract rule turned out not to be enough
- * to steer that judgment; a concrete example is. This is still short and
- * still narrow about *when* (a single flowing point still needs zero
- * breaks), it just now shows rather than only tells.
+ * The `[[together]]` example is deliberately concrete (an address), not
+ * just named in the abstract ("a short list") — code review flagged that a
+ * reply quoting genuine multi-line verbatim data (an address, something
+ * `style.all`'s verbatim-data rule requires copying exactly) has no
+ * mechanical guarantee of staying together post-flip, only this prompted
+ * instruction. That's a real, disclosed limit, not a solved problem: this
+ * is a soft instruction like every other judgment call in `persona.md`
+ * (register-matching, the original `[[break]]`), not a hard backstop — a
+ * concrete worked example is what this file's own history shows actually
+ * moves the needle on a judgment call, not an abstract rule alone.
  */
 export function buildBubbleInstruction(): string {
   return (
-    `If your reply covers more than one genuinely separate thought — different people, facts, ` +
-    `or topics, even inside one casual answer — send each as its own short message by putting ` +
-    `the marker [[break]] on its own between them, the way a person keeps typing after hitting ` +
-    `send instead of cramming it all into one paragraph. For example, instead of "My dad's got ` +
-    `this whole serious-desk-job energy, my mom's temper could clear a room, and the dog's ` +
-    `definitely hiding something," write: "My dad's got this whole serious-desk-job energy. ` +
-    `[[break]] My mom's temper could clear a room faster than a fire drill. [[break]] And the ` +
-    `dog's definitely hiding something." A reply that's really just one point — a single fact, ` +
-    `a short answer, a one-line joke — still needs zero breaks.`
+    `Text the way a person actually does: if what you're saying covers more than one genuinely ` +
+    `separate thought — different people, facts, or topics, even inside one casual answer — just ` +
+    `write each one on its own line, like you're sending a quick follow-up right after the first, ` +
+    `instead of cramming it all into one paragraph. You don't need any special marker for this — ` +
+    `every line becomes its own message automatically. For example, instead of "My dad's got this ` +
+    `whole serious-desk-job energy, my mom's temper could clear a room, and the dog's definitely ` +
+    `hiding something," write:\nMy dad's got this whole serious-desk-job energy.\nMy mom's temper ` +
+    `could clear a room faster than a fire drill.\nAnd the dog's definitely hiding something.\n\n` +
+    `A reply that's really just one point — a single fact, a short answer, a one-line joke — still ` +
+    `stays on one line. If you're quoting something that genuinely has to stay together and read as ` +
+    `one whole block — a short list, or verbatim multi-line detail like a full address someone gave ` +
+    `you (e.g. "221B Baker Street, London NW1 6XE, UK") — wrap just that part in [[together]] and ` +
+    `[[/together]] so it isn't split up, and never reword or re-line anything inside that wrapper.`
   );
 }

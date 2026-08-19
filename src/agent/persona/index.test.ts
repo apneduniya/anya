@@ -203,6 +203,7 @@ describe("real character file — flavor leakage and required content", () => {
     expect(chat).toContain("totally normal, totally boring job"); // an in-character joke
     expect(chat).toContain("peeked, 3 open"); // matches a casual sender's own register
     expect(chat).toContain("promise~nya"); // the only correctly-formed "~nya" example
+    expect(chat).toContain("'five more minutes' round three"); // situational irony over invented anecdote
   });
 
   /**

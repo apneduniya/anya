@@ -1427,11 +1427,15 @@ export async function runTurn(
   }
 
   return {
-    // Equal to `text + memoryNote + usageNote` whenever there's exactly one
-    // segment (no `[[break]]` used, or the feature is disabled) — `.join`
-    // on a one-element array inserts no separator, so this is a strict,
-    // verified-identical superset of the pre-multi-bubble behaviour, not a
-    // different one.
+    // Equal to `text + memoryNote + usageNote` only when `replySegments`
+    // has exactly one entry — with the feature disabled, always; with it
+    // enabled (since PR #28's opt-in-to-opt-out flip), only when the reply
+    // genuinely had nothing to split, never guaranteed just because the
+    // model didn't use `[[break]]` (corrected here, code review, PR #28 —
+    // this comment previously stated that stale guarantee). `.join` on a
+    // one-element array inserts no separator either way, so the disabled
+    // case is still a strict, verified-identical superset of the
+    // pre-multi-bubble behaviour.
     replyText: replySegments !== null ? replySegments.join("\n\n") : null,
     replySegments,
     sticker,
