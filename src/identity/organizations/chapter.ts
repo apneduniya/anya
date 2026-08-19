@@ -157,8 +157,25 @@ const profile: OrganizationProfile = {
     },
   ],
 
+  // Both JIDs came from the discovery-mode log line (see
+  // agents/workflows/whatsapp-pairing.md), not guessed. Order here is
+  // meaningless — `getChapterGroups` keys by JID.
+  //
+  // **This list is not "the chapter's groups", it is "every group Anya
+  // answers in for this organization"** — and those are deliberately not the
+  // same thing here (operator decision, 2026-08-19). `AKM` below is a
+  // personal group with no GDG connection at all; it is listed because Anya
+  // should be usable from it, which is exactly what a `chapter_groups` row
+  // grants. Two real consequences worth knowing before adding another
+  // non-chapter group the same way: a group-scoped memory or file stays
+  // pinned to its own group (`scope/types.ts`'s `group:<jid>`, plan 0001's
+  // D1 fix), so nothing said in one leaks into the other; but membership in
+  // *any* configured group is what lets someone DM her at all
+  // (`handle-message.ts`'s `isFromKnownMemberDm`), so everyone in a listed
+  // group gains DM access to her.
   groups: [
-    { jid: "120363411742566877@g.us", label: "Main Chapter Group" },
+    { jid: "120363407134210481@g.us", label: "Main Chapter Group" },
+    { jid: "120363411742566877@g.us", label: "AKM (personal, not GDG)" },
   ],
 };
 
