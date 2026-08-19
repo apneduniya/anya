@@ -147,8 +147,34 @@ fi
 chown "$DEPLOY_USER":"$DEPLOY_USER" "$INSTALL_DIR/.env"
 chmod 600 "$INSTALL_DIR/.env"
 
-# 8. The dedicated Claude config directory, and a real check that it holds a
-#    login. ANYA_CLAUDE_CONFIG_DIR is documented as optional in .env.example,
+# 8. Local state directories, then a real check that the Claude config one
+#    holds a login.
+#
+#    deploy/anya.service runs under ProtectSystem=strict with three
+#    ReadWritePaths, and systemd refuses to start a unit whose ReadWritePaths
+#    name a path that does not exist — it fails setting up the mount namespace,
+#    which surfaces as a unit that never starts and an error mentioning
+#    namespacing rather than anything about Anya. Nothing else creates these:
+#    .wa-session and .anya-workspaces are gitignored (they are runtime state,
+#    correctly absent from the checkout), and the app cannot create them itself
+#    because the parent directory is read-only by the time it runs. So
+#    provisioning has to, before the unit is ever started.
+#
+#    These three paths are hardcoded here to match the unit's own
+#    ReadWritePaths literally, not read from .env. WHATSAPP_SESSION_DIR is
+#    nominally configurable, but the unit whitelists the default `.wa-session`
+#    by name — changing one without the other yields a read-only session dir at
+#    runtime, so the coupling is real and belongs stated rather than papered
+#    over with a lookup that would hide it.
+echo "==> Ensuring local state directories"
+for state_dir in .wa-session .anya-workspaces .anya-claude-config; do
+  mkdir -p "$INSTALL_DIR/$state_dir"
+  chown -R "$DEPLOY_USER":"$DEPLOY_USER" "$INSTALL_DIR/$state_dir"
+  chmod 700 "$INSTALL_DIR/$state_dir"
+done
+
+#    The Claude config directory specifically also needs a *login* in it.
+#    ANYA_CLAUDE_CONFIG_DIR is documented as optional in .env.example,
 #    but on THIS deployment shape it is effectively mandatory: deploy/anya.service
 #    runs under ProtectSystem=strict, which leaves the whole filesystem
 #    read-only except its three ReadWritePaths — so $DEPLOY_USER's own $HOME is

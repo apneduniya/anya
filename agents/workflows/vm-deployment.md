@@ -55,6 +55,16 @@ nothing below should need to change based on which of those it actually is.
    (`anya.service` for the process itself, `anya-health-check.timer` for CD6's periodic resource
    check — every 5 minutes, see `scripts/health-check.ts`).
 
+## Local state directories
+
+`deploy/anya.service` runs under `ProtectSystem=strict` and names three `ReadWritePaths`
+(`.wa-session`, `.anya-workspaces`, `.anya-claude-config`). **systemd refuses to start a unit whose
+`ReadWritePaths` point at a path that doesn't exist** — it fails while setting up the mount
+namespace, and what you see is a unit that never starts plus an error about namespacing, nothing
+that mentions Anya. All three are gitignored (they're runtime state, correctly absent from a fresh
+clone), and the app can't create them itself because `/opt/anya` is read-only by the time it runs.
+`provision-vm.sh` creates them; found on the first real run of this runbook, 2026-08-19.
+
 ## The Claude CLI
 
 Anya's main conversation runs through the `claude` binary whenever a real subscription is usable
