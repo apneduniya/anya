@@ -253,7 +253,36 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum). `isClaudeCliUsable`'s `auth.status()` check (found in code review,
+  ADR 0010 addendum). **Added 2026-08-19, closes a codebase-wide gap, not a `use_shell`-specific
+  one**: `checkClaudePermissionMode` (`UnsafeClaudePermissionModeError`) additionally refuses
+  `claude-cli` outright — never a silent fallback to the API-key provider, since that would
+  silently swap billing as a side effect of a safety check — when the Claude Code identity Anya
+  would authenticate as has `permissions.defaultMode` set to `"auto"`/`"acceptEdits"`/
+  `"bypassPermissions"`, **or** a populated `autoMode.environment` block (a second, separate
+  auto-mode mechanism, found only because the first check alone still let a real bypass through on
+  a different real account). Found chasing why `Bash`'s write-confirmation gate was investigated
+  as maybe-unfired (see `exec-sandbox.ts`'s own notes above): verified directly against the raw
+  stream-json protocol, with a registered `canUseTool` handler that unconditionally denies
+  everything, that BOTH a real `Bash` call and a real MCP tool call (a bespoke in-process test
+  server, unrelated to any real Anya server) ran to completion with **zero** `control_request`
+  frames ever sent by the CLI under either mechanism — not merely answered wrong, never asked at
+  all. This means the finding is not "Bash specifically lacks confirmation" but "this codebase's
+  entire `pending_confirmations` write-confirmation architecture (ADR 0011 §5) can be silently
+  bypassed for *any* write-classified tool, MCP or native, whenever the ambient Claude Code account
+  has either form of auto-mode configured" — exactly the risk `ANYA_CLAUDE_CONFIG_DIR` already
+  existed to isolate against, except nothing previously verified the identity it resolves to (set
+  or not) actually has a safe mode. Confirmed live end to end: with this repo's own `.env` exactly
+  as checked in (`ANYA_CLAUDE_CONFIG_DIR` blank), a real `pnpm exec tsx src/index.ts` boot on the
+  machine this was built on failed loudly with this exact error — before the fix, that same boot
+  would have started fine and run every turn with the confirmation gate silently inert. A
+  lower-precedence override (`--settings`/`providerOptions.settings` setting
+  `permissions.defaultMode` back to `"default"`) was tried and does not work when the ambient
+  account's own settings already say otherwise — the only reliable lever is which identity
+  (`CLAUDE_CONFIG_DIR`) is used at all, which is exactly what this check gates. Disclosed, not
+  chased further: this checks the two mechanisms found and live-verified; a future CLI version
+  adding a third would need a matching update, the same disclosed-gap posture already taken
+  elsewhere rather than a completeness claim this investigation can't back. `isClaudeCliUsable`'s
+  `auth.status()` check (found in code review,
   2026-08-15, alongside the incident below) additionally needs a *real* subscription, not just any
   key: the vendored controller reports `authenticated: true` from `ANTHROPIC_API_KEY`'s mere
   presence *before ever checking the binary's real login state*, so a device with a key but no
