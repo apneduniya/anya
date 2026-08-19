@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  MAX_BUBBLES_PER_TURN,
-  extractBubbleMarkers,
-} from "./bubble-marker.js";
+import { MAX_BUBBLES_PER_TURN, extractBubbleMarkers } from "./bubble-marker.js";
 
 describe("extractBubbleMarkers", () => {
   it("leaves an ordinary single-line reply untouched, as a single bubble", () => {
@@ -34,6 +31,25 @@ describe("extractBubbleMarkers", () => {
     expect(extractBubbleMarkers("  one  \n  two  ")).toEqual(["one", "two"]);
   });
 
+  it("uses only plain ASCII internally, never a control character, in any bubble", () => {
+    // Regression: the original placeholder delimiter was a literal NUL
+    // byte, which made the source file itself binary to git/GitHub and,
+    // had it ever reached a real reply, would have failed to even record
+    // in messages.body (a plain Postgres text column rejects embedded
+    // NULs). Checked by numeric code point, never a regex character
+    // class or range, since typing a control-character range directly
+    // is exactly the mistake that caused the original bug.
+    const bubbles = extractBubbleMarkers(
+      "before\n[[together]]kept whole[[/together]]\nafter",
+    );
+    const SPACE_CODE_POINT = 32;
+    for (const bubble of bubbles) {
+      for (let i = 0; i < bubble.length; i++) {
+        expect(bubble.charCodeAt(i)).toBeGreaterThanOrEqual(SPACE_CODE_POINT);
+      }
+    }
+  });
+
   describe("legacy [[break]] marker (kept for backward compatibility)", () => {
     it("still splits on a single marker, normalized to a newline boundary", () => {
       expect(
@@ -42,10 +58,7 @@ describe("extractBubbleMarkers", () => {
     });
 
     it("is case-insensitive, because the model's casing is not a contract", () => {
-      expect(extractBubbleMarkers("one [[BREAK]] two")).toEqual([
-        "one",
-        "two",
-      ]);
+      expect(extractBubbleMarkers("one [[BREAK]] two")).toEqual(["one", "two"]);
     });
 
     it("never leaves a marker visible in any bubble", () => {
@@ -73,13 +86,35 @@ describe("extractBubbleMarkers", () => {
       ]);
     });
 
-    it("never leaves the together tags visible in any bubble", () => {
+    it("restores a together span that shares a line with other prose, not just when it's alone", () => {
+      // Regression: the original restore step was anchored to the *entire*
+      // trimmed split-piece, so a together-span sharing a line with other
+      // text failed to restore and leaked the raw placeholder.
+      expect(
+        extractBubbleMarkers(
+          "The venue is [[together]]still pending confirmation\nas of today[[/together]] so don't book flights yet.",
+        ),
+      ).toEqual([
+        "The venue is still pending confirmation\nas of today so don't book flights yet.",
+      ]);
+    });
+
+    it("restores two together spans on the same line", () => {
+      expect(
+        extractBubbleMarkers(
+          "[[together]]a\nb[[/together]] and [[together]]c\nd[[/together]]",
+        ),
+      ).toEqual(["a\nb and c\nd"]);
+    });
+
+    it("never leaves the together tags, or the internal placeholder, visible in any bubble", () => {
       const bubbles = extractBubbleMarkers(
         "before\n[[together]]kept whole[[/together]]\nafter",
       );
       for (const bubble of bubbles) {
         expect(bubble).not.toContain("[[together]]");
         expect(bubble).not.toContain("[[/together]]");
+        expect(bubble).not.toContain("BUBBLE_TOGETHER");
       }
     });
 
@@ -87,6 +122,32 @@ describe("extractBubbleMarkers", () => {
       expect(
         extractBubbleMarkers("[[together]]only thing said[[/together]]"),
       ).toEqual(["only thing said"]);
+    });
+
+    it("strips a legacy [[break]] marker nested inside a together span instead of leaking it", () => {
+      // Regression: [[break]] normalization ran only on the *outer* text,
+      // after together-content had already been pulled out and stored
+      // untouched — a nested marker was never stripped, and reappeared
+      // verbatim once the placeholder was restored.
+      const bubbles = extractBubbleMarkers(
+        "[[together]]keep [[break]] together[[/together]]\nafter",
+      );
+      for (const bubble of bubbles) expect(bubble).not.toContain("[[break]]");
+      expect(bubbles).toEqual(["keep   together", "after"]);
+    });
+
+    it("leaves an unclosed [[together]] as literal text rather than swallowing everything after it", () => {
+      const bubbles = extractBubbleMarkers(
+        "before\n[[together]]never closed\nstill here",
+      );
+      expect(bubbles.join("\n")).toContain("[[together]]");
+      expect(bubbles.join("\n")).toContain("still here");
+    });
+
+    it("is case-insensitive, matching [[break]]'s own behaviour", () => {
+      expect(extractBubbleMarkers("[[TOGETHER]]a\nb[[/TOGETHER]]")).toEqual([
+        "a\nb",
+      ]);
     });
   });
 
@@ -117,5 +178,12 @@ describe("extractBubbleMarkers", () => {
       (_, i) => `part${i}`,
     );
     expect(extractBubbleMarkers(parts.join("\n"))).toEqual(parts);
+  });
+
+  it("stays fast against many consecutive unclosed [[together]] opens (regression: quadratic backtracking)", () => {
+    const pathological = "[[together]]".repeat(20_000);
+    const start = performance.now();
+    extractBubbleMarkers(pathological);
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });
