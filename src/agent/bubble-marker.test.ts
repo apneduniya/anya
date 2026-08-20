@@ -136,17 +136,99 @@ describe("extractBubbleMarkers", () => {
       expect(bubbles).toEqual(["keep   together", "after"]);
     });
 
-    it("leaves an unclosed [[together]] as literal text rather than swallowing everything after it", () => {
+    it("keeps every word after an unclosed [[together]] — without leaking the marker itself", () => {
       const bubbles = extractBubbleMarkers(
         "before\n[[together]]never closed\nstill here",
       );
-      expect(bubbles.join("\n")).toContain("[[together]]");
+      // The original intent of this test — don't swallow trailing content —
+      // was right and is unchanged.
+      expect(bubbles.join("\n")).toContain("before");
+      expect(bubbles.join("\n")).toContain("never closed");
       expect(bubbles.join("\n")).toContain("still here");
+      // But it used to *assert* `.toContain("[[together]]")`, pinning a real
+      // marker leak as intended behaviour (corrected 2026-08-20, code
+      // review). No `[[...]]` marker may ever reach a sent WhatsApp message;
+      // degrading a malformed marker means dropping the marker and keeping
+      // the words, not shipping the marker to the room.
+      expect(bubbles.join("\n")).not.toContain("[[together]]");
+      expect(bubbles.join("\n")).not.toContain("[[/together]]");
     });
 
     it("is case-insensitive, matching [[break]]'s own behaviour", () => {
       expect(extractBubbleMarkers("[[TOGETHER]]a\nb[[/TOGETHER]]")).toEqual([
         "a\nb",
+      ]);
+    });
+  });
+
+  /**
+   * Four CONFIRMED bugs found in code review, 2026-08-20, all reproduced
+   * against the real function before being fixed. Every one of them either
+   * corrupted message content or leaked a raw marker into a sent WhatsApp
+   * message, and none was caught by the suite as it stood.
+   */
+  describe("regressions from the 2026-08-20 review", () => {
+    // `toLowerCase()` is not length-preserving in JS: "İ".length === 1 but
+    // "İ".toLowerCase().length === 2. Offsets were found in a lowered copy
+    // and applied to the original, desynchronising every later slice.
+    it("does not desync offsets when a character lowercases to a different length", () => {
+      expect(
+        extractBubbleMarkers(
+          "İstanbul [[together]]221B Baker St\nLondon[[/together]] done",
+        ),
+      ).toEqual(["İstanbul 221B Baker St\nLondon done"]);
+    });
+
+    it("stays correct with several such characters, where content was previously destroyed", () => {
+      // Previously returned ["İİ [[B[[one"] — content gone, "[[" leaked.
+      const bubbles = extractBubbleMarkers(
+        "İİ [[together]]A\nB[[/together]] done",
+      );
+      expect(bubbles).toEqual(["İİ A\nB done"]);
+      expect(bubbles.join("\n")).not.toContain("[[");
+    });
+
+    it("never leaks a marker from a nested [[together]]", () => {
+      const bubbles = extractBubbleMarkers(
+        "[[together]]a[[together]]b[[/together]]c[[/together]]",
+      );
+      expect(bubbles.join("\n")).not.toContain("together");
+      expect(bubbles.join("\n")).toContain("a");
+      expect(bubbles.join("\n")).toContain("c");
+    });
+
+    // The placeholder is an internal token injected mid-text and restored
+    // with a *global* replace, so arriving text containing one collided with
+    // it — silently deleting content, or duplicating unrelated content into
+    // a position it was never written in. Reachable by Anya quoting a group
+    // member or an archive-search result verbatim.
+    it("does not duplicate content when the input already contains the internal placeholder", () => {
+      const bubbles = extractBubbleMarkers(
+        "@@BUBBLE_TOGETHER_0@@ and [[together]]SECRET[[/together]]",
+      );
+      // Previously ["SECRET and SECRET"] — real content copied into a second
+      // position. Exactly one occurrence is the whole point of this test.
+      expect(bubbles.join("\n").match(/SECRET/g)).toHaveLength(1);
+      expect(bubbles.join("\n")).not.toContain("BUBBLE_TOGETHER");
+    });
+
+    it("keeps surrounding words when a stray placeholder-shaped token is dropped", () => {
+      const bubbles = extractBubbleMarkers("weird @@BUBBLE_TOGETHER_0@@ text");
+      expect(bubbles.join("\n")).toContain("weird");
+      expect(bubbles.join("\n")).toContain("text");
+      expect(bubbles.join("\n")).not.toContain("BUBBLE_TOGETHER");
+    });
+
+    // Now that every newline is a bubble boundary, overflow merging is the
+    // common path rather than a rare one — and a space-join reflowed
+    // structured, verbatim content (a task list, a metrics table) into one
+    // run-together line. Core rule 2 requires that data survive verbatim.
+    it("merges overflow with newlines, preserving line structure in the last bubble", () => {
+      expect(extractBubbleMarkers("1\n2\n3\n4\n5\n6\n7")).toEqual([
+        "1",
+        "2",
+        "3",
+        "4\n5\n6\n7",
       ]);
     });
   });

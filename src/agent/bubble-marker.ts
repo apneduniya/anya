@@ -85,6 +85,59 @@ const TOGETHER_CLOSE = "[[/together]]";
 const LEGACY_BREAK_PATTERN = /\[\[break\]\]/gi;
 const PLACEHOLDER = (i: number) => `@@BUBBLE_TOGETHER_${i}@@`;
 const PLACEHOLDER_PATTERN = /@@BUBBLE_TOGETHER_(\d+)@@/g;
+/**
+ * Any `[[together]]`/`[[/together]]` token still present after protection —
+ * i.e. one that was malformed (unclosed) or nested, so `protectTogetherSpans`
+ * deliberately left it literal rather than guess at its intent.
+ *
+ * Stripped before a bubble is ever returned (fixed 2026-08-20, code review).
+ * Leaving them literal was a real marker leak into a sent WhatsApp message,
+ * which this codebase treats as never acceptable for *any* `[[...]]` marker —
+ * `"hi [[together]]a\nb"` used to send a bubble containing the literal text
+ * `hi [[together]]a`. The previous `[[break]]`-only design could not leak
+ * this way (one global regex removed every occurrence, well-formed or not);
+ * the switch to a paired open/close marker introduced the possibility and
+ * nothing removed the residue. A test even pinned the leak as intended
+ * behaviour — corrected in the same pass.
+ */
+const RESIDUAL_TOGETHER_PATTERN = /\[\[\/?together\]\]/gi;
+
+/**
+ * Case-insensitive `indexOf` that returns an offset into the **original**
+ * string.
+ *
+ * Deliberately not `text.toLowerCase().indexOf(needle)`: JS `toLowerCase()`
+ * is *not* length-preserving (`"İ".length === 1`, but
+ * `"İ".toLowerCase().length === 2`), so an offset found in a lowered copy
+ * does not map back onto the original. Applying one to `text.slice()`
+ * desynchronises every subsequent slice.
+ *
+ * That was a real, reproduced content-corruption bug, not a theoretical one
+ * (found in code review, fixed 2026-08-20). With one `İ` before a marker,
+ * `"İstanbul [[together]]221B Baker St\nLondon[[/together]] done"` came back
+ * as `"İstanbul [21B Baker St\nLondon[done"` — a digit silently deleted from
+ * a street address, a literal `[` leaked into the message, and the trailing
+ * space eaten. With two, the content was destroyed outright and a literal
+ * `[[` was sent. Any non-Latin script Anya might legitimately quote can
+ * contain such a character.
+ *
+ * Both markers are pure ASCII, so comparing equal-length slices is correct:
+ * a character whose lowercase is longer simply never matches, which is the
+ * right answer.
+ */
+function indexOfCaseInsensitive(
+  text: string,
+  needle: string,
+  from: number,
+): number {
+  const lowerNeedle = needle.toLowerCase();
+  for (let i = from; i + needle.length <= text.length; i += 1) {
+    if (text.slice(i, i + needle.length).toLowerCase() === lowerNeedle) {
+      return i;
+    }
+  }
+  return -1;
+}
 
 /**
  * Matches OpenClaw's own documented conversational-design guidance ("avoid
@@ -117,17 +170,17 @@ function protectTogetherSpans(text: string): {
   readonly pieces: readonly string[];
 } {
   const pieces: string[] = [];
-  const lower = text.toLowerCase();
   let working = "";
   let cursor = 0;
 
   while (cursor < text.length) {
-    const openIndex = lower.indexOf(TOGETHER_OPEN, cursor);
+    const openIndex = indexOfCaseInsensitive(text, TOGETHER_OPEN, cursor);
     if (openIndex === -1) {
       working += text.slice(cursor);
       break;
     }
-    const closeIndex = lower.indexOf(
+    const closeIndex = indexOfCaseInsensitive(
+      text,
       TOGETHER_CLOSE,
       openIndex + TOGETHER_OPEN.length,
     );
@@ -177,14 +230,38 @@ function protectTogetherSpans(text: string): {
  * rather than an empty array.
  */
 export function extractBubbleMarkers(rawText: string): readonly string[] {
+  // Strip anything already shaped like this function's own internal
+  // placeholder BEFORE protecting spans (fixed 2026-08-20, code review).
+  // The placeholder is an implementation detail injected into the middle of
+  // the model's text, and `restore` replaces every occurrence globally — so
+  // text that *arrives* containing one collides with it. Both outcomes were
+  // reproduced and both are content corruption, not cosmetic:
+  // `"weird @@BUBBLE_TOGETHER_0@@ text"` silently lost the token (there was
+  // no piece 0, so `?? ""` deleted it), and
+  // `"@@BUBBLE_TOGETHER_0@@ and [[together]]SECRET[[/together]]"` came back
+  // as `"SECRET and SECRET"` — real content duplicated into a position it
+  // was never written in. Reachable without any model misbehaviour: Anya
+  // quoting a group member verbatim, or an archive-search result.
+  //
+  // Dropping the colliding token is the deliberate choice over escaping it:
+  // it is vanishingly rare, it is meaningless to a human either way, and
+  // silently deleting a stray token nobody meant is strictly better than
+  // relocating real content somewhere it does not belong.
+  const sanitized = rawText.replace(PLACEHOLDER_PATTERN, "");
   const { working: withPlaceholders, pieces: protectedPieces } =
-    protectTogetherSpans(rawText);
+    protectTogetherSpans(sanitized);
   const normalized = withPlaceholders.replace(LEGACY_BREAK_PATTERN, "\n");
 
   function restore(piece: string): string {
-    return piece.replace(PLACEHOLDER_PATTERN, (_match, indexStr: string) => {
-      return protectedPieces[Number(indexStr)] ?? "";
-    });
+    return piece
+      .replace(PLACEHOLDER_PATTERN, (_match, indexStr: string) => {
+        return protectedPieces[Number(indexStr)] ?? "";
+      })
+      // Anything malformed or nested that protection left literal — see
+      // `RESIDUAL_TOGETHER_PATTERN`. Applied after restore, so a marker
+      // that was legitimately *inside* a protected span (already stored as
+      // content) is not touched by the pass that removes leaked ones.
+      .replace(RESIDUAL_TOGETHER_PATTERN, "");
   }
 
   const pieces = normalized
@@ -200,8 +277,18 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
   }
   if (pieces.length <= MAX_BUBBLES_PER_TURN) return pieces;
 
+  // Excess merges with a NEWLINE, not a space (changed 2026-08-20, code
+  // review). Merging is no longer the rare case it was under the opt-in
+  // `[[break]]` design — now that every newline is a bubble boundary, any
+  // reply with more than `MAX_BUBBLES_PER_TURN` lines hits this path, and a
+  // space-join silently reflows structured content into one run-together
+  // line: a six-line task list became `"4 5 6 7"` in its final bubble.
+  // Core rule 2 requires dates, owners, IDs and numbers survive verbatim,
+  // and line structure is part of that for anything list-shaped. `\n`
+  // preserves it while still respecting the cap, since the cap is about how
+  // many *messages* are sent, not how many lines they contain.
   const kept = pieces.slice(0, MAX_BUBBLES_PER_TURN - 1);
-  const overflow = pieces.slice(MAX_BUBBLES_PER_TURN - 1).join(" ");
+  const overflow = pieces.slice(MAX_BUBBLES_PER_TURN - 1).join("\n");
   return [...kept, overflow];
 }
 
