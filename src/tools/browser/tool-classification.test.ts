@@ -50,9 +50,24 @@ describe("classifyBrowserTool", () => {
     expect(classifyBrowserTool("navigate", { kind: "organisers" })).toBe(
       "write",
     );
-    expect(classifyBrowserTool("navigate", { kind: "internal" })).toBe(
-      "write",
-    );
+    expect(classifyBrowserTool("navigate", { kind: "internal" })).toBe("write");
+  });
+
+  it("save_page_text is a write even in a private scope — it writes a real file", () => {
+    // It is not in READ_TOOLS, so this is the fail-safe default doing its
+    // job rather than an explicit entry. Pinned anyway: the whole point of
+    // this tool is that it puts page content on disk, so a future edit that
+    // "helpfully" moved it into the read list — it is, after all, reading a
+    // page — would silently drop it into preApprovedTools and let a turn
+    // write files with no confirmation.
+    const privateScope = { kind: "private" as const, ownerJid: owner };
+    expect(classifyBrowserTool("save_page_text", privateScope)).toBe("write");
+    expect(
+      classifyBrowserTool("save_page_text", {
+        kind: "group" as const,
+        groupJid: group,
+      }),
+    ).toBe("write");
   });
 
   it("an unclassified tool name fails closed to write, even in a private scope", () => {
@@ -61,8 +76,6 @@ describe("classifyBrowserTool", () => {
     // in preApprovedTools by accident. An explicit READ_TOOLS allowlist with
     // "write" as the fallback is what actually fails closed.
     const privateScope = { kind: "private" as const, ownerJid: owner };
-    expect(classifyBrowserTool("some_future_tool", privateScope)).toBe(
-      "write",
-    );
+    expect(classifyBrowserTool("some_future_tool", privateScope)).toBe("write");
   });
 });

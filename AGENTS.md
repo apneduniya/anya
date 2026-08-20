@@ -195,8 +195,28 @@ Application layout — **built** vs *planned*:
   defaulting to a turn's ambient workspace with an optional scope selector
   (private/group-by-label/organisers) to reach a shared one, and refusing to expose
   `tools/browser/`'s reserved `.browser-profile` subdirectory through any of its four tools.
-- **`src/tools/browser/`** (plan 0005 Phase 5) - `navigate`/`read_page` (read) and
-  `click`/`type_text`/`clear_browser_session` (write, confirmation-gated), on a real, persistent,
+- **`src/tools/browser/`** (plan 0005 Phase 5) - twenty tools on one profile. Read tier:
+  `navigate`/`read_page`/`screenshot`/`scroll`/`wait_for`/`go_back`/`go_forward`/`list_tabs`/
+  `switch_tab`/`hover` (`tool-classification.ts`'s `READ_TOOLS` is the authority for this split —
+  check it, not this list, if the two ever disagree).
+  Write tier (confirmation-gated): `click`/`type_text`/`press_key`/`select_option`/
+  `new_tab`/`close_tab`/`upload_file`/`save_page_text`/`clear_browser_session`, plus
+  `evaluate_js` — the one tool classified `"write"` *unconditionally*, even in a private scope
+  where every other read-tier tool is ungated, since arbitrary JS can bypass every other tool's
+  own boundary. **Added 2026-08-20**: `read_page` takes a `fromChar` offset and `save_page_text`
+  writes a whole page to the scope's workspace file, closing a real dead end — text past
+  `MAX_PAGE_CHARS` (6,000) was previously unreachable by any ordinary reading tool, so "read that
+  page and tell me what it says" silently became "read the first 6,000 characters" with the model
+  given no signal it held a fragment (found on a real page rendering 9,212 characters, so the cap
+  bit immediately). The same pass had to fix `tools/workspace/server.ts`'s `read_file`, which had
+  the identical dead end one layer down (`MAX_FILE_CHARS`, 8,000, no offset) and would otherwise
+  have handed the fragment straight back after a full-page save; both now share
+  `lib/text-slice.ts`'s `sliceWithContinuation`, since two copies of that arithmetic is exactly
+  how the two layers diverged. `.claude/skills/research-and-save/SKILL.md` was amended in the same
+  pass — its "save a summary, not the raw page" default stands, with `save_page_text` named as a
+  narrow exception (full wording is the point, not the facts in it), because otherwise the skill
+  and the new tool description contradicted each other inside the same turn. Runs on a real,
+  persistent,
   ambient Chromium profile per scope via Playwright's `chromium.launchPersistentContext` — never
   broker-injected credentials; a human logs in themselves, the same way they would in their own
   browser, and the login state simply carries over between turns. The profile lives at a reserved

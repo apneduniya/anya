@@ -59,7 +59,10 @@ function asker(jid: Jid, overrides: Partial<Omit<Asker, "jid">> = {}): Asker {
 /** A page that sets a cookie on first visit and reports "returning" on every
  * later visit from the same profile — the one real, controllable signal
  * that a persistent Chromium context actually persisted something. */
-function startCookiePage(): Promise<{ readonly url: string; close(): Promise<void> }> {
+function startCookiePage(): Promise<{
+  readonly url: string;
+  close(): Promise<void>;
+}> {
   const server: HttpServer = createServer((req, res) => {
     const cookieHeader = req.headers.cookie ?? "";
     const seen = cookieHeader.includes("visited=1");
@@ -74,7 +77,9 @@ function startCookiePage(): Promise<{ readonly url: string; close(): Promise<voi
     );
     res.setHeader("Content-Type", "text/html");
     res.end(
-      `<!doctype html><html><body>${seen ? "returning visitor" : "first visit"}</body></html>`,
+      `<!doctype html><html><body>${
+        seen ? "returning visitor" : "first visit"
+      }</body></html>`,
     );
   });
   return new Promise((resolve, reject) => {
@@ -93,11 +98,44 @@ function startCookiePage(): Promise<{ readonly url: string; close(): Promise<voi
   });
 }
 
+/** A deliberately long page — comfortably past `MAX_PAGE_CHARS` (6,000) — so
+ * the pagination and full-save paths are exercised against a real render
+ * rather than a mock. Numbered lines make it trivial to assert that the tail
+ * of the document actually survived. */
+function startLongPage(): Promise<{
+  readonly url: string;
+  close(): Promise<void>;
+}> {
+  const lines = Array.from(
+    { length: 400 },
+    (_, i) => `<p>line ${i + 1} of four hundred, padding padding padding</p>`,
+  ).join("");
+  const server: HttpServer = createServer((_req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end(
+      `<!doctype html><html><head><title>Long Doc</title></head><body>${lines}<p>THE-VERY-END</p></body></html>`,
+    );
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      resolve({
+        url: `http://127.0.0.1:${port}/`,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
 /** A page with a scrollable tall section, a `<select>`, a search input, and
  * a link — exercises `scroll`/`select_option`/`press_key`/`wait_for`/
  * `go_back`/`screenshot` against real, controllable DOM, not a third-party
  * site whose markup could change out from under this test. */
-function startFormPage(): Promise<{ readonly url: string; close(): Promise<void> }> {
+function startFormPage(): Promise<{
+  readonly url: string;
+  close(): Promise<void>;
+}> {
   const server: HttpServer = createServer((req, res) => {
     res.setHeader("Content-Type", "text/html");
     if (req.url === "/page2") {
@@ -227,7 +265,20 @@ describe("startBrowserToolServer (live)", () => {
         name: "scroll",
         arguments: { direction: "bottom" },
       });
-      expect(textOf(scrolled)).toContain("bottom marker reached");
+      // NOT asserted on the returned text: `readVisibleText` is
+      // `body.innerText`, which is not viewport-scoped, so "bottom marker
+      // reached" is present whether or not the scroll did anything at all —
+      // the assertion that used to live here passed vacuously. (That same
+      // fact is why `scroll`'s description now points at `read_page`'s
+      // fromChar for reading past the cap.) Assert the real effect instead.
+      expect(textOf(scrolled)).toContain("Scrolled bottom");
+      const scrollY = textOf(
+        await client.callTool({
+          name: "evaluate_js",
+          arguments: { code: "window.scrollY" },
+        }),
+      );
+      expect(Number(scrollY.trim())).toBeGreaterThan(0);
 
       const selected = await client.callTool({
         name: "select_option",
@@ -256,7 +307,9 @@ describe("startBrowserToolServer (live)", () => {
         arguments: {},
       });
       const imageContent = (
-        screenshot as { content: Array<{ type: string; data?: string; mimeType?: string }> }
+        screenshot as {
+          content: Array<{ type: string; data?: string; mimeType?: string }>;
+        }
       ).content;
       expect(imageContent[0]?.type).toBe("image");
       expect(imageContent[0]?.mimeType).toBe("image/png");
@@ -266,7 +319,10 @@ describe("startBrowserToolServer (live)", () => {
         name: "navigate",
         arguments: { url: `${formPage.url}page2` },
       });
-      const wentBack = await client.callTool({ name: "go_back", arguments: {} });
+      const wentBack = await client.callTool({
+        name: "go_back",
+        arguments: {},
+      });
       expect(textOf(wentBack)).toContain("bottom marker reached");
     } finally {
       await client.close();
@@ -365,7 +421,10 @@ describe("startBrowserToolServer (live)", () => {
         arguments: { url: `${formPage.url}page2` },
       });
       await client.callTool({ name: "go_back", arguments: {} });
-      const forward = await client.callTool({ name: "go_forward", arguments: {} });
+      const forward = await client.callTool({
+        name: "go_forward",
+        arguments: {},
+      });
       expect(textOf(forward)).toContain("second page");
     } finally {
       await client.close();
@@ -416,7 +475,9 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: ".browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(uploaded)).toContain("isn't part of this workspace's files");
+      expect(textOf(uploaded)).toContain(
+        "isn't part of this workspace's files",
+      );
 
       // The page's own file input must never have received anything —
       // confirms the refusal happened *before* `page.setInputFiles`, not
@@ -437,7 +498,9 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: "./.browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(bypassAttempt1)).toContain("isn't part of this workspace's files");
+      expect(textOf(bypassAttempt1)).toContain(
+        "isn't part of this workspace's files",
+      );
 
       const bypassAttempt2 = await client.callTool({
         name: "upload_file",
@@ -446,7 +509,9 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: "x/../.browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(bypassAttempt2)).toContain("isn't part of this workspace's files");
+      expect(textOf(bypassAttempt2)).toContain(
+        "isn't part of this workspace's files",
+      );
     } finally {
       await client.close();
       await server.close();
@@ -649,4 +714,298 @@ describe("startBrowserToolServer (live)", () => {
     expect(server).not.toBeNull();
     await server?.close();
   });
+
+  /**
+   * Added 2026-08-20. Page text past `MAX_PAGE_CHARS` used to be
+   * unreachable by any tool: the overflow was replaced with a "[truncated]"
+   * note and there was no way to ask for the rest, so a long page silently
+   * became its first 6,000 characters with the model given no signal it held
+   * a fragment. Found on a real request (meeting notes on a hosted app) —
+   * the first page tried rendered 9,212 characters, so this bit immediately.
+   */
+  it("pages through a long document with fromChar, reporting the true total each time", async () => {
+    const page = await startLongPage();
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      const first = textOf(
+        await client.callTool({
+          name: "navigate",
+          arguments: { url: page.url },
+        }),
+      );
+      // Genuinely longer than one slice, and it says so with a real total.
+      expect(first).toMatch(/showing characters 0-6000 of \d{4,}/);
+      expect(first).toContain("fromChar: 6000");
+      // The tail is NOT in the first slice — that is the whole problem.
+      expect(first).not.toContain("THE-VERY-END");
+
+      // Page all the way through, following the offsets the tool itself
+      // reports — the real contract is "you can always reach the end", not
+      // "the second slice happens to be the last one" (this page takes
+      // several). A bounded loop, so a broken offset fails the test instead
+      // of hanging it.
+      // Only the slice footer has to come off now. The title header used to
+      // need stripping too — it was emitted on *every* slice while the
+      // offsets indexed the page text alone, so joining slices spliced it
+      // mid-document. That was fixed in the product (`pageRead` emits the
+      // header only at offset 0) after review pointed out that working
+      // around it here was hiding a real defect, so this helper deliberately
+      // no longer strips it: if the header ever comes back on a continuation
+      // slice, the reassembly check below fails, which is what should happen.
+      const bodyOf = (slice: string): string => {
+        const at = slice.lastIndexOf("\n\n[showing characters ");
+        return at === -1 ? slice : slice.slice(0, at);
+      };
+      const firstBody = bodyOf(first);
+      const titleHeader = "Long Doc\n\n";
+      expect(firstBody.startsWith(titleHeader)).toBe(true);
+      let collected = firstBody.slice(titleHeader.length);
+      let offset = 6000;
+      let sawEnd = false;
+      for (let i = 0; i < 20; i += 1) {
+        const next = textOf(
+          await client.callTool({
+            name: "read_page",
+            arguments: { fromChar: offset },
+          }),
+        );
+        collected += bodyOf(next);
+        if (next.includes("this is the end of the page")) {
+          sawEnd = true;
+          break;
+        }
+        // Parsed from the advertised `fromChar:`, not from the range end —
+        // those are the same number today, and a caller-side variant
+        // emitting `next + 1` would be invisible to a range-end check.
+        const m = /call read_page again with fromChar: (\d+)/.exec(next);
+        if (!m?.[1])
+          throw new Error(`no continuation offset in: ${next.slice(-160)}`);
+        const parsed = Number(m[1]);
+        expect(parsed).toBeGreaterThan(offset); // must always advance
+        offset = parsed;
+      }
+      // Paging terminated by reaching the documented end, not by exhausting
+      // the loop bound.
+      expect(sawEnd).toBe(true);
+      // Content only the later slices could hold.
+      expect(collected).toContain("line 400 of four hundred");
+      expect(collected).toContain("THE-VERY-END");
+      // And nothing was lost *between* slices, which is the real contract:
+      // reaching the last line only proves paging terminates. Checked
+      // byte-for-byte against the same page captured whole, rather than by
+      // probing for numbered lines — a one-character drop at a boundary
+      // lands inside a line's padding most of the time, so the per-line
+      // check review flagged would have missed it roughly half the time.
+      await client.callTool({
+        name: "save_page_text",
+        arguments: { workspacePath: "captured/paged.txt" },
+      });
+      const store = openWorkspaceStore(baseDir, 50 * 1024 * 1024, {
+        kind: "private",
+        ownerJid: owner,
+      });
+      const whole =
+        (await store.get("captured/paged.txt"))?.toString("utf8") ?? "";
+      expect(whole.startsWith(titleHeader)).toBe(true);
+      expect(collected).toBe(whole.slice(titleHeader.length));
+    } finally {
+      await client.close();
+      await server.close();
+      await page.close();
+    }
+  }, 40_000);
+
+  it("save_page_text writes the whole page to the workspace, untruncated", async () => {
+    const page = await startLongPage();
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({ name: "navigate", arguments: { url: page.url } });
+      const saved = textOf(
+        await client.callTool({
+          name: "save_page_text",
+          arguments: { workspacePath: "captured/long.txt" },
+        }),
+      );
+      expect(saved).toContain("captured/long.txt");
+
+      // Read it back through the workspace store — the real proof the tail
+      // survived, rather than trusting the confirmation message.
+      const store = openWorkspaceStore(baseDir, 50 * 1024 * 1024, {
+        kind: "private",
+        ownerJid: owner,
+      });
+      const body =
+        (await store.get("captured/long.txt"))?.toString("utf8") ?? "";
+      expect(body.length).toBeGreaterThan(6_000);
+      expect(body).toContain("line 1 of four hundred");
+      expect(body).toContain("line 400 of four hundred");
+      expect(body).toContain("THE-VERY-END");
+      expect(body).not.toContain("[truncated");
+    } finally {
+      await client.close();
+      await server.close();
+      await page.close();
+    }
+  }, 40_000);
+
+  it("save_page_text refuses a path reaching into the reserved browser-profile directory", async () => {
+    const page = await startLongPage();
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({ name: "navigate", arguments: { url: page.url } });
+      // The write-side mirror of the hole review already caught on
+      // upload_file's read side: without this guard, save_page_text could
+      // overwrite the live session's own cookie store.
+      // All three forms, matching `upload_file`'s own guard test rather than
+      // covering only the literal one — same shared predicate, so the point
+      // is to keep the two tests from drifting apart later.
+      for (const workspacePath of [
+        ".browser-profile/Default/Cookies",
+        "./.browser-profile/Default/Cookies",
+        "notes/../.browser-profile/Default/Cookies",
+      ]) {
+        const refused = textOf(
+          await client.callTool({
+            name: "save_page_text",
+            arguments: { workspacePath },
+          }),
+        );
+        expect(refused, workspacePath).toContain(
+          "isn't part of this workspace's files",
+        );
+      }
+    } finally {
+      await client.close();
+      await server.close();
+      await page.close();
+    }
+  }, 40_000);
+
+  it("save_page_text writes nothing, and says so, for a page with no readable text", async () => {
+    // The one branch a plausible edit (a `.trim()`, or dropping the check)
+    // changes silently: without it an empty page would create an empty file
+    // and report a successful save of nothing.
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: "about:blank" },
+      });
+      const result = textOf(
+        await client.callTool({
+          name: "save_page_text",
+          arguments: { workspacePath: "captured/empty.txt" },
+        }),
+      );
+      expect(result).toContain("no readable text");
+      const store = openWorkspaceStore(baseDir, 50 * 1024 * 1024, {
+        kind: "private",
+        ownerJid: owner,
+      });
+      expect(await store.get("captured/empty.txt")).toBeNull();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 40_000);
+
+  it("never returns a completely empty read, at offset 0 or partway through", async () => {
+    // A page with no readable text is normal (blank tab, PDF viewer, a page
+    // mid-navigation). Dropping the title header for continuation slices —
+    // itself a real fix — meant `read_page(fromChar: N)` on such a page came
+    // back as literally nothing: no title, no note, no error. That happens
+    // for real when a page redirects between two slices of one paging loop.
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: "about:blank" },
+      });
+      const atStart = textOf(
+        await client.callTool({ name: "read_page", arguments: {} }),
+      );
+      expect(atStart.trim().length).toBeGreaterThan(0);
+      expect(atStart).toContain("no readable text");
+
+      // A titled page with an empty body must still say where we are. The
+      // first version of the empty-slice guard returned a bare sentence,
+      // which silently dropped the title from navigate/go_back/go_forward —
+      // all three promise it, and go_back/go_forward have no URL of their
+      // own for the model to fall back on. An unhydrated SPA shell or a PDF
+      // viewer is exactly this shape.
+      const titled = textOf(
+        await client.callTool({
+          name: "navigate",
+          arguments: {
+            url: "data:text/html,<html><head><title>Q3 Board Report</title></head><body></body></html>",
+          },
+        }),
+      );
+      expect(titled).toContain("Q3 Board Report");
+      expect(titled).toContain("no readable text");
+
+      const partway = textOf(
+        await client.callTool({
+          name: "read_page",
+          arguments: { fromChar: 6000 },
+        }),
+      );
+      // The assertion that matters: something explanatory, never "".
+      expect(partway.trim().length).toBeGreaterThan(0);
+      expect(partway).toContain("no page text at that offset");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 40_000);
 });
