@@ -123,6 +123,26 @@ else
   echo "==> Claude Code CLI $CLAUDE_CLI_VERSION already present"
 fi
 
+#    The CLI's own sandbox dependencies, and they are not optional on this
+#    deployment. agent/exec-sandbox.ts builds every `use_shell` turn's settings
+#    with `failIfUnavailable: true` — a deliberate refusal to run a command
+#    unsandboxed rather than silently weaken the promise `use_shell` makes — and
+#    `network: { tlsTerminate: {} }`, which needs a proxy. So a host missing
+#    these does not degrade, it refuses the session outright, and the CLI's
+#    error arrives inside the model backend where Anya can only report
+#    "result ended with subtype=error".
+#
+#    That is not hypothetical: it is how the first real deployment failed
+#    (2026-08-21). Group turns worked and every DM failed, because the organiser
+#    DM bypass grants the full capability set including use_shell, and this box
+#    had bubblewrap but not socat. Installed unconditionally rather than gated
+#    behind a switch the way Chromium is: use_shell is a per-turn *capability*,
+#    not an env flag, so there is nothing to read here to predict whether a
+#    given turn will need it — and unlike Chromium's ~650 MB these are a few
+#    hundred kilobytes.
+echo "==> Installing Claude CLI sandbox dependencies (bubblewrap, socat)"
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap socat
+
 # 5. Clone or update the repo.
 #
 #    `-c safe.directory` on the update path is load-bearing, not defensive

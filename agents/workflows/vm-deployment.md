@@ -91,6 +91,33 @@ that mentions Anya. All three are gitignored (they're runtime state, correctly a
 clone), and the app can't create them itself because `/opt/anya` is read-only by the time it runs.
 `provision-vm.sh` creates them; found on the first real run of this runbook, 2026-08-19.
 
+## The shell sandbox — bubblewrap and socat
+
+`agent/exec-sandbox.ts` builds every `use_shell` turn's settings with **`failIfUnavailable: true`**
+and `network: { tlsTerminate: {} }`. That refusal is the point — "sandboxed" is the promise
+`use_shell` makes, so a host that cannot deliver one must not run the command anyway. The
+consequence for deployment is that missing host tools do not degrade the feature, they **refuse the
+whole session**.
+
+The CLI's error surfaces inside the model backend, so all Anya can report is
+`agent: turn ended with a backend-surfaced error event` / `result ended with subtype=error`. Nothing
+in that message mentions sandboxing, a missing package, or `use_shell`.
+
+This is exactly how the first real deployment failed on 2026-08-21: **group turns worked and every
+DM failed.** The organiser-DM bypass grants the full capability set including `use_shell`, so only
+DMs attached the sandbox — and the box had `bubblewrap` but not `socat`. The diagnosis was a
+side-by-side of the two `agent: resolved this turn's tool surface` lines, where the DM's read
+`hasShellCapability: true, execSandboxAttached: true` and the group's read `false, false`.
+
+`provision-vm.sh` installs both unconditionally. Not gated the way Chromium is: `use_shell` is a
+per-turn capability rather than an env flag, so there is nothing to read at provisioning time that
+predicts whether a turn will need it — and these are a few hundred kilobytes against Chromium's
+~650 MB. To check a host by hand:
+
+```
+command -v bwrap socat
+```
+
 ## The browser primitive
 
 `ANYA_BROWSER_ENABLED=true` is the one switch in `.env` that changes what the *host* needs, not
