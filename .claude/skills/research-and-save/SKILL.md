@@ -16,11 +16,20 @@ own — this skill is the workflow that ties them together.
 1. **Navigate and read**, not just navigate. A bare `navigate` call returns
    the page's visible text already, so for a short page that's often enough
    — don't reflexively follow it with `read_page` if nothing changed.
-2. **Save a summary, not the raw page.** `write_file` a short markdown note
-   (a few lines: what the page was, the key facts, the URL, the date) rather
-   than dumping the full page text into the workspace. The person asking
-   almost never wants the raw HTML-derived text sitting around — they want
-   the two or three facts they'll actually reuse.
+2. **Save a summary, not the raw page — that is still the default.**
+   `write_file` a short markdown note (a few lines: what the page was, the
+   key facts, the URL, the date) rather than dumping the full page text into
+   the workspace. The person asking almost never wants the raw HTML-derived
+   text sitting around — they want the two or three facts they'll actually
+   reuse.
+
+   **The one exception is `save_page_text`**, and it is narrow: use it when
+   the full wording is the point rather than the facts in it — a transcript
+   or set of meeting notes you'll be asked to quote, or a page long enough
+   that reading it in slices would cost more than saving it once. Research
+   about a speaker or a sponsor is *not* that case; summarise it. If you
+   reach for `save_page_text`, still write the short recognisable note too —
+   the raw capture is working material, not the answer.
 3. **Name the file so a human would recognise it later without opening it**
    — `speaker-jane-doe.md`, not `notes.md` or `research1.md`. `list_files`
    only shows names, not previews, so a vague name is functionally lost.

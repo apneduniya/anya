@@ -42,17 +42,25 @@
  * **Third pass, 2026-08-20 — `save_page_text`, and it closes a real
  * functional hole rather than adding a nicety.** Every text-returning tool
  * here caps its result at `MAX_PAGE_CHARS`, which was previously a dead end:
- * anything past the cap was unreachable by any tool, so "read that page and
- * tell me what it says" silently degraded to "read the first 6,000
- * characters" with the model given no signal it held a fragment. Found while
- * evaluating a real request (pulling meeting notes off a hosted notes app) —
- * the first page actually tried rendered 9,212 characters, so the cap bit on
- * an ordinary page, immediately. `read_page` now takes `fromChar` and every
- * slice reports the page's true total, and `save_page_text` writes the whole
- * text into the scope's own workspace file where `tools/workspace/` can work
- * through it without any of it crossing a tool result. Classified `"write"`
- * (it writes a file) by the classifier's own fail-safe default, which is the
- * correct answer here rather than an accident of omission.
+ * anything past the cap was out of reach of every ordinary reading tool
+ * (only `evaluate_js`, behind the strictest gate here, could get at it via
+ * `document.body.innerText.slice(...)`), so "read that page and tell me what
+ * it says" silently degraded to "read the first 6,000 characters" with the
+ * model given no signal it held a fragment. Found while evaluating a real
+ * request (pulling meeting notes off a hosted notes app) — the first page
+ * actually tried rendered 9,212 characters, so the cap bit on an ordinary
+ * page, immediately. `read_page` now takes `fromChar` and any slice that
+ * isn't the whole page reports the page's true total, and `save_page_text`
+ * writes the whole text into the scope's own workspace file. Classified
+ * `"write"` (it writes a file) by the classifier's own fail-safe default,
+ * which is the correct answer here rather than an accident of omission.
+ *
+ * The same pass had to fix `tools/workspace/server.ts`'s `read_file`, which
+ * had the identical dead end one layer down (`MAX_FILE_CHARS`, 8,000, and no
+ * offset) — so a page saved whole was still only readable back in its first
+ * 8,000 characters, relocating the silent fragment rather than removing it.
+ * Both now share `lib/text-slice.ts`, because two copies of this arithmetic
+ * is precisely how that divergence arose in the first place.
  *
  * **No cross-scope selector, unlike `tools/workspace/server.ts`.** A turn
  * only ever reaches its own *ambient* profile (`workspace/scope.ts`'s
@@ -101,6 +109,7 @@ import { canAccessWorkspace } from "../../workspace/access.js";
 import { ambientWorkspaceScope } from "../../workspace/scope.js";
 import { openWorkspaceStore } from "../../workspace/store.js";
 import type { Jid } from "../../transport/types.js";
+import { sliceWithContinuation } from "../../lib/text-slice.js";
 import { browserProfileDir, touchesReservedProfilePath } from "./profile.js";
 
 export const BROWSER_MCP_SERVER_NAME = "browser";
@@ -162,9 +171,11 @@ function hostnameOnly(url: string): string | null {
  * blow the turn's budget and crowd out everything else.
  *
  * What changed on 2026-08-20 is what happens to the *rest*. This used to be
- * a dead end: text past the cap was replaced with a "[truncated]" note and
- * there was no way to reach it from any tool, so "read that page and tell me
- * what it says" silently became "read the first 6,000 characters" — and the
+ * a dead end: text past the cap was replaced with a "[truncated]" note, and
+ * no ordinary reading tool could reach it — only `evaluate_js`, behind the
+ * strictest gate in this file, via something like
+ * `document.body.innerText.slice(6000)`. So "read that page and tell me what
+ * it says" silently became "read the first 6,000 characters" — and the
  * model, having no signal it was working from a fragment, reported the
  * fragment as the whole. Measured while evaluating a real request (pulling
  * meeting notes off a hosted notes app): the very first page tried rendered
@@ -172,11 +183,12 @@ function hostnameOnly(url: string): string | null {
  *
  * Two ways out now, both additive:
  * - `read_page` takes `fromChar`, so the model can page through a long
- *   document deliberately, and every result states the total length and
- *   exactly which slice it is.
+ *   document deliberately, and any slice that isn't the whole page states
+ *   the total length and exactly which slice it is.
  * - `save_page_text` writes the *whole* text to this scope's own workspace
- *   file, where `read_file` and the rest of `tools/workspace/` can work on
- *   it without any of it passing through a tool result at all.
+ *   file, where `read_file` (which takes the same `fromChar`, for the same
+ *   reason) and the rest of `tools/workspace/` can work on it without any of
+ *   it passing through a tool result at all.
  */
 const MAX_PAGE_CHARS = 6_000;
 
@@ -194,22 +206,33 @@ function truncated(text: string): string {
 }
 
 /**
- * One slice of page text, always self-describing. The model is told the
- * total size and its own offset rather than left to infer either — the old
- * "[truncated — N more characters]" note said how much was missing but gave
- * no way to ask for it, which is the part that made it a trap.
+ * One slice of page text, self-describing whenever it isn't the whole page.
+ * The model is told the total size and its own offset rather than left to
+ * infer either — the old "[truncated — N more characters]" note said how
+ * much was missing but gave no way to ask for it, which is the part that
+ * made it a trap. A page that fits in one slice comes back bare, since
+ * there is nothing to say about it.
+ *
+ * The continuation advice carries a staleness warning, and that warning is
+ * load-bearing rather than boilerplate: `readVisibleText` reads the *live*
+ * page every call, so these offsets index into the page as it renders right
+ * now. A lazy-loading page — the hosted notes app that motivated this is
+ * exactly that shape — can insert content between two `read_page` calls,
+ * after which the same offset points somewhere else and a naive resume
+ * silently skips or repeats a span. Detecting that properly needs a
+ * content token compared across calls; telling the reader is what's
+ * affordable today, and is honest about the limit rather than hiding it.
  */
 function pageSlice(text: string, fromChar: number): string {
-  const total = text.length;
-  const start = Math.min(Math.max(fromChar, 0), total);
-  const slice = text.slice(start, start + MAX_PAGE_CHARS);
-  const end = start + slice.length;
-  if (total <= MAX_PAGE_CHARS && start === 0) return text;
-  const more =
-    end < total
-      ? `\n\n[showing characters ${start}-${end} of ${total}. ${total - end} left — call read_page again with fromChar: ${end}, or use save_page_text to write the whole page to a workspace file instead.]`
-      : `\n\n[showing characters ${start}-${end} of ${total} — this is the end of the page.]`;
-  return `${slice}${more}`;
+  return sliceWithContinuation(text, fromChar, {
+    maxChars: MAX_PAGE_CHARS,
+    noun: "page",
+    continueAdvice: (next) =>
+      `call read_page again with fromChar: ${next} to continue, or use save_page_text to ` +
+      `write the whole page to a workspace file instead. These offsets are into the page as ` +
+      `it reads right now — if it changed in between (anything that loads as you scroll), ` +
+      `start again from the beginning rather than trusting the offset.`,
+  });
 }
 
 /** Never throws on a page with no readable body (a blank tab, a PDF viewer,
@@ -369,11 +392,13 @@ export async function startBrowserToolServer(
       description:
         "Reads the title and visible text of the page currently open in this conversation's " +
         "browser, without navigating anywhere. Use navigate first if nothing has been opened yet. " +
-        "Long pages come back one slice at a time: every result says how many characters the page " +
-        "has in total and which slice you got, so call this again with fromChar set to where the " +
-        "last slice ended to keep reading. If you need the whole thing rather than a look at part " +
-        "of it, save_page_text writes it to a file instead — better for anything you intend to " +
-        "quote or work through in full.",
+        "A page short enough to fit comes back whole. A longer one comes back one slice at a " +
+        "time, and those slices say how many characters the page has in total and which slice " +
+        "you got, so call this again with fromChar set to where the last slice ended to keep " +
+        "reading. Offsets are into the page as it reads right now — if it changed in between, " +
+        "start from the beginning. If you need the whole thing rather than a look at part of it, " +
+        "save_page_text writes it to a file instead — better for anything you intend to quote or " +
+        "work through in full.",
       inputSchema: {
         fromChar: z
           .number()
@@ -1005,9 +1030,9 @@ export async function startBrowserToolServer(
         "conversation's own workspace, and returns only a short confirmation plus the first few " +
         "lines. Use this instead of read_page whenever you need the whole page rather than a look " +
         "at part of it — a long article, a full transcript, a set of notes you intend to quote. " +
-        "Afterwards the workspace tools (read_file, list_files) can work through it in pieces, and " +
-        "nothing is lost to a size limit. Copy values out of the saved file exactly; never retype " +
-        "them from memory.",
+        "Afterwards read_file can work through it in pieces the same way — it takes the same " +
+        "fromChar offset — so nothing is stranded by a size limit. Copy values out of the saved " +
+        "file exactly; never retype them from memory.",
       inputSchema: {
         workspacePath: z
           .string()
@@ -1020,7 +1045,7 @@ export async function startBrowserToolServer(
     },
     async ({ workspacePath }) => {
       // Same guard, same ordering, and for the same reason as `upload_file`
-      // above: `store.put` knows nothing about the reserved browser-profile
+      // (registered further down this file): `store.put` knows nothing about the reserved browser-profile
       // subdirectory, so without this a path like
       // `.browser-profile/Default/Cookies` would let this tool *overwrite*
       // the live session's own cookie store — the write-side mirror of the
