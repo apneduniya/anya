@@ -307,21 +307,24 @@ async function main(): Promise<void> {
 
   const messageQueue = createChatMessageQueue();
   // Same forward-reference pattern src/index.ts uses — see its own comment.
-  // Cannot be `const`: the value is only assembled below, after the batcher
-  // that closes over it exists (see the comment above). oxlint's prefer-const
-  // sees a single assignment and stops there.
-  // eslint-disable-next-line prefer-const
   let messageHandlerDeps: MessageHandlerDeps;
   const messageBatcher = createMessageBatcher(
     config.messageBatching.debounceMs,
     config.messageBatching.maxWaitMs,
     (group) => {
       const last = group.at(-1);
-      // `createMessageBatcher` never flushes an empty group, so this is a
-      // type guard rather than a reachable branch — but it is a real guard,
-      // not a `!`, so a future change to that invariant surfaces as a dropped
-      // flush here instead of a TypeError inside the queue.
-      if (!last) return;
+      // `createMessageBatcher` never flushes an empty group, so this is a type
+      // guard rather than a reachable branch. It logs before returning because
+      // the messages in a flushed group have already been recorded by then: a
+      // bare `return` would drop a turn with no trace, which is worse than the
+      // TypeError the previous `!` would have thrown.
+      if (!last) {
+        log.error(
+          { batchSize: group.length },
+          "batcher flushed an empty group — dropping the turn",
+        );
+        return;
+      }
       const chatId = last.message.chatId;
       void messageQueue
         .enqueue(chatId, () => processTurnForBatch(messageHandlerDeps, group))

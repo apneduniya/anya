@@ -66,15 +66,23 @@ jobs:
       # would fail immediately without it, which is the intended signal if it
       # ever stops being committed.
       - name: Install
+        id: install
         run: pnpm install --frozen-lockfile
 
-      # Every gate below is `if: ${{ !cancelled() }}` so one failure does not
-      # mask the others: a red run should tell you everything that is wrong in
-      # one read, not one thing per push. `!cancelled()` rather than `always()`
-      # so a cancelled run (see concurrency above) stops promptly instead of
-      # grinding through the remaining steps.
+      # Every gate below runs even after an earlier gate failed, so one red run
+      # tells you everything that is wrong in one read rather than one thing per
+      # push. Two subtleties, both load-bearing:
+      #
+      #   - `!cancelled()` rather than `always()`, so a run superseded by the
+      #     concurrency group above stops promptly instead of grinding on.
+      #   - `steps.install.outcome == 'success'` is NOT redundant. Adding any
+      #     `if:` removes the implicit `success()` that GitHub would otherwise
+      #     apply, so without it a failed install — lockfile drift, or a missing
+      #     vendor/rocky-proxy, i.e. exactly the signal the install step exists
+      #     to give — would run all five gates against an absent node_modules
+      #     and bury the one real message under five command-not-found ones.
       - name: Format
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm format:check
 
       # `pnpm exec oxlint` rather than `pnpm lint`, only to add --format=github,
@@ -84,15 +92,15 @@ jobs:
       # forever; the repo is currently clean at this level, so the cost of
       # holding the line is zero.
       - name: Lint
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm exec oxlint . --format=github --deny-warnings
 
       - name: Typecheck
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm typecheck
 
       - name: Test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm test
 
       # Last, because it is the slowest and the least likely to fail on its own
@@ -100,5 +108,5 @@ jobs:
       # and bundles, and has its own ways to break that `tsc --noEmit` cannot
       # see.
       - name: Build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm build

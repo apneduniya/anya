@@ -25,7 +25,12 @@
         "varsIgnorePattern": "^_"
       }
     ],
-    "prefer-const": "error",
+    "prefer-const": [
+      "error",
+      {
+        "ignoreReadBeforeAssign": true
+      }
+    ],
     "no-console": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
