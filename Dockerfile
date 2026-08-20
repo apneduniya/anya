@@ -78,6 +78,11 @@ ENV ANYA_BUILD_SHA=$ANYA_BUILD_SHA
 # codebase's vendored `vendor/rocky-proxy/claude-cli/` wrapper this session
 # (matches the host's own installed CLI exactly) — bump deliberately, as a
 # reviewable diff, not implicitly on every rebuild.
+# Pinned above, so the CLI must not move underneath that pin. deploy/anya.service
+# sets the same variable for the VM path; without it here the two paths disagree
+# about whether the installed version is the one the image was built with, which
+# is exactly what pinning exists to prevent.
+ENV DISABLE_AUTOUPDATER=1
 RUN npm install -g @anthropic-ai/claude-code@2.1.233
 
 # Full node_modules (including devDependencies) is copied deliberately, not

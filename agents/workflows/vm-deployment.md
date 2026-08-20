@@ -55,6 +55,32 @@ nothing below should need to change based on which of those it actually is.
    (`anya.service` for the process itself, `anya-health-check.timer` for CD6's periodic resource
    check — every 5 minutes, see `scripts/health-check.ts`).
 
+## When the unit gives up, and what puts it back
+
+`deploy/anya.service` carries `StartLimitIntervalSec=300` / `StartLimitBurst=5` in `[Unit]`, where
+systemd actually reads them. They sat in `[Service]` until 2026-08-20 and were silently ignored —
+`systemd-analyze verify` was the only thing that said so — which meant the crash-loop detection this
+runbook tells you to look for could never have fired.
+
+Making them real has a consequence worth stating plainly: five failures fit inside ~50 seconds of
+that 300s window, so the unit reaches `failed` and, unaided, **stays there**. The failures that
+deserve a retry are all transient — a Neon scale-to-zero cold start, a `network-online.target` race
+at boot, or the deliberate leadership-lock exit when another instance holds the advisory lock. Under
+the previously-ignored config every one of those self-healed.
+
+`anya-watchdog.timer` is the other half. Every five minutes it checks `systemctl is-failed --quiet
+anya.service` and, only for the `failed` state, clears the limit and restarts. A unit you stopped
+deliberately is left alone. The point is not that it retries — deleting the start limit would do
+that — it is that **every attempt writes a journal line**, so a real misconfiguration reads as a
+repeating timestamped record of the box trying and failing rather than a silent restart loop:
+
+```
+journalctl -u anya-watchdog.service --since '1 hour ago'
+```
+
+A transient costs at most five minutes of silence in the group. A genuine fault is loud. If you see
+that line repeating, read `journalctl -u anya.service` — the watchdog is a symptom, not a fix.
+
 ## Local state directories
 
 `deploy/anya.service` runs under `ProtectSystem=strict` and names three `ReadWritePaths`

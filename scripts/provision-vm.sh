@@ -41,6 +41,27 @@ NODE_MAJOR="24"
 # verified against.
 CLAUDE_CLI_VERSION="2.1.233"
 
+# Reads one value out of .env *through Node*, i.e. through the exact parser the
+# app itself uses (`node --env-file` and `process.loadEnvFile` share it). Every
+# previous version of this script picked values apart with
+# grep|tail|cut|tr|xargs, which is not a .env parser and disagreed with the app
+# in at least five verified ways: an inline `# comment` survived into the value,
+# a CRLF file kept its trailing CR, `tr -d "\"'"` deleted quotes appearing
+# anywhere rather than only as delimiters, xargs collapsed internal whitespace
+# and ate backslashes, and a value ending in a backslash made xargs abort — which
+# `|| true` then swallowed into "the key is blank". Each of those makes
+# provisioning act on a *different* value than the running service reads, which
+# is the whole class of bug this gate exists to prevent.
+#
+# Only reachable after step 2 has installed Node, which is why this is a
+# function and not evaluated here.
+env_value() {
+  node -e '
+    try { process.loadEnvFile(process.argv[1]); } catch { /* no .env yet */ }
+    process.stdout.write(process.env[process.argv[2]] ?? "");
+  ' "$INSTALL_DIR/.env" "$1"
+}
+
 echo "==> Provisioning for user '$DEPLOY_USER', repo at $INSTALL_DIR"
 
 # 1. Dedicated, unprivileged service account. Anya's process should never run
@@ -71,7 +92,7 @@ fi
 #    commit happened to have on a rerun against an already-provisioned box —
 #    a real bug (`packageManager` bumped upstream, box re-provisioned,
 #    ends up on the stale pre-reset version) this script's own idempotency
-#    claim didn't actually hold for. Nothing between here and step 4 needs
+#    claim didn't actually hold for. Nothing between here and step 5 needs
 #    `PNPM_VERSION`, so there was nothing to lose by moving the one real
 #    resolution point later instead of keeping two (an early one and a
 #    "fallback" that only ever fired on a fresh clone).
@@ -206,9 +227,23 @@ done
 #    back at runtime is fine even though ProtectSystem=strict leaves that path
 #    read-only — execution only needs read, and a headless launch under the
 #    real unit's sandbox was verified end to end.
-if grep -qE '^ANYA_BROWSER_ENABLED=true' "$INSTALL_DIR/.env" 2>/dev/null; then
-  echo "==> ANYA_BROWSER_ENABLED=true — installing Playwright's Chromium OS deps (root)"
-  ( cd "$INSTALL_DIR" && npx --yes playwright install-deps chromium )
+if [ "$(env_value ANYA_BROWSER_ENABLED)" = "true" ]; then
+  echo "==> ANYA_BROWSER_ENABLED=true — installing Playwright's Chromium"
+  # OS deps as root (apt), browser as the service user. See the comment above.
+  #
+  # The stamp file makes the apt half idempotent. `playwright install-deps`
+  # re-runs 33 apt packages on every provisioning run otherwise, which is
+  # minutes of network for a no-op; keyed on the CLI-independent thing that
+  # would actually change it, the installed playwright version.
+  pw_version="$(node -p "require('$INSTALL_DIR/node_modules/playwright/package.json').version" 2>/dev/null || echo unknown)"
+  stamp="$INSTALL_DIR/.anya-workspaces/.playwright-deps-$pw_version"
+  if [ -f "$stamp" ]; then
+    echo "==> Playwright OS deps already installed for playwright $pw_version"
+  else
+    ( cd "$INSTALL_DIR" && npx --yes playwright install-deps chromium )
+    : > "$stamp"
+    chown "$DEPLOY_USER":"$DEPLOY_USER" "$stamp"
+  fi
   echo "==> Downloading Chromium as '$DEPLOY_USER' (Playwright caches per-\$HOME)"
   sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && npx --yes playwright install chromium"
 else
@@ -225,60 +260,107 @@ sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && pnpm db:migrate"
 #    source of truth; copying them on every provisioning run keeps the
 #    installed units from silently drifting from what's checked in.
 echo "==> Installing systemd units"
-for unit in anya.service anya-health-check.service anya-health-check.timer; do
+for unit in anya.service anya-health-check.service anya-health-check.timer \
+            anya-watchdog.service anya-watchdog.timer; do
   cp "$INSTALL_DIR/deploy/$unit" "/etc/systemd/system/$unit"
   sed -i "s|__INSTALL_DIR__|$INSTALL_DIR|g; s|__DEPLOY_USER__|$DEPLOY_USER|g" "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
-systemctl enable anya.service anya-health-check.timer
+# Deliberately NOT enabled here — see step 12. An enabled unit starts at boot,
+# and a box the readiness gate is about to reject would then crash-loop into a
+# permanent failed state on the next reboot, with `systemctl status` reporting
+# the start limit rather than the missing login that actually caused it. The
+# earlier claim that "enabled-but-not-started units are harmless in the
+# meantime" was simply wrong.
 
-# 12. Readiness gate: the Claude config directory needs a *login* in it.
+# 12. Readiness gate, then enable the units. Nothing below is optional: this is
+#    the point at which the box either can run Anya or provably cannot.
 #
-#    Deliberately last, after every mechanical step above has completed. This
-#    is the one thing provisioning cannot do for the operator, so blocking the
-#    apt/npm/migration/systemd work behind it would mean an interactive detour
-#    in the middle of an otherwise unattended run, and a second full pass
-#    afterwards. Enabled-but-not-started units are harmless in the meantime.
+#    Last on purpose. This is the one thing provisioning cannot do for the
+#    operator, so blocking the apt/npm/migration work behind it would mean an
+#    interactive detour mid-run and a second full pass afterwards.
 #
-#    ANYA_CLAUDE_CONFIG_DIR is documented as optional in .env.example,
-#    but on THIS deployment shape it is effectively mandatory: deploy/anya.service
-#    runs under ProtectSystem=strict, which leaves the whole filesystem
-#    read-only except its three ReadWritePaths — so $DEPLOY_USER's own $HOME is
-#    read-only at runtime and a CLI writing to the default ~/.claude cannot
-#    work. The unit already whitelists $INSTALL_DIR/.anya-claude-config for
-#    exactly this; pointing ANYA_CLAUDE_CONFIG_DIR at it is what makes the
-#    whitelist meaningful.
+#    Every branch here fails CLOSED. The previous version failed *open* in the
+#    two states an operator most plausibly arrives in — `ANTHROPIC_API_KEY=""`
+#    matched a `.+` grep and produced a reassuring warning for a value the app
+#    reads as empty, and the whole gate was wrapped in a check that
+#    .env.example ships blank, so following the runbook skipped it entirely.
+#    Both exited 0 and handed over a box that crash-loops at boot.
+CLAUDE_CONFIG_DIR_VALUE="$(env_value ANYA_CLAUDE_CONFIG_DIR)"
+ANTHROPIC_API_KEY_VALUE="$(env_value ANTHROPIC_API_KEY)"
+EXPECTED_CLAUDE_CONFIG="$INSTALL_DIR/.anya-claude-config"
+
+#    The path is validated against one literal, not merely resolved. Two
+#    reasons, and the second is the sharper one:
 #
-#    The auth check runs `claude auth status` against that exact directory,
-#    because that is precisely what isClaudeCliUsable does at boot (and the
-#    2026-08-15 fix in its doc comment exists because an earlier version
-#    checked a *different* directory than a real turn used, passed, and then
-#    failed every turn). Checking the same thing here turns that into a
-#    provisioning-time stop with instructions, rather than a crash-loop the
-#    operator has to read journalctl to understand.
-#
-#    Parsed from `--json`'s `loggedIn`, deliberately, rather than trusted to
-#    the exit status: verified against CLI 2.1.234, bare `claude auth status`
-#    exits 1 when logged out (usable) but `claude auth status --json` exits **0**
-#    either way, printing `"loggedIn": false` in the body. A check written the
-#    obvious way against `--json` would therefore pass on a logged-out box and
-#    hand the operator the exact crash-loop this gate exists to prevent.
-CLAUDE_CONFIG_DIR_VALUE="$(grep -E '^ANYA_CLAUDE_CONFIG_DIR=' "$INSTALL_DIR/.env" | tail -1 | cut -d= -f2- | tr -d "\"'" | xargs || true)"
-if [ -n "$CLAUDE_CONFIG_DIR_VALUE" ]; then
-  case "$CLAUDE_CONFIG_DIR_VALUE" in
-    /*) CLAUDE_CONFIG_ABS="$CLAUDE_CONFIG_DIR_VALUE" ;;
-    *)  CLAUDE_CONFIG_ABS="$INSTALL_DIR/$CLAUDE_CONFIG_DIR_VALUE" ;;
-  esac
+#      - deploy/anya.service's ReadWritePaths are three hardcoded literals and
+#        ProtectSystem=strict makes everything else read-only, so any other
+#        directory is a config the unit cannot support — and the gate would
+#        cheerfully green-light it after the operator logged in exactly where
+#        the STOP message told them to.
+#      - the mkdir/chown/chmod below run as root on whatever this resolves to.
+#        `ANYA_CLAUDE_CONFIG_DIR=/` resolved to `/`, and `chown -R` on that is
+#        not a configuration mistake, it is an outage.
+case "$CLAUDE_CONFIG_DIR_VALUE" in
+  "")                        CLAUDE_CONFIG_ABS="" ;;
+  /*)                        CLAUDE_CONFIG_ABS="$CLAUDE_CONFIG_DIR_VALUE" ;;
+  *)                         CLAUDE_CONFIG_ABS="$INSTALL_DIR/$CLAUDE_CONFIG_DIR_VALUE" ;;
+esac
+
+if [ -n "$CLAUDE_CONFIG_ABS" ] && [ "$CLAUDE_CONFIG_ABS" != "$EXPECTED_CLAUDE_CONFIG" ]; then
+  cat >&2 <<EOF
+
+==> STOP: ANYA_CLAUDE_CONFIG_DIR resolves to
+      $CLAUDE_CONFIG_ABS
+    but deploy/anya.service can only ever write to
+      $EXPECTED_CLAUDE_CONFIG
+    because ProtectSystem=strict makes every other path read-only and that
+    unit's ReadWritePaths are three literals. A login placed anywhere else
+    would satisfy this gate and then fail on the first real turn.
+
+    Set ANYA_CLAUDE_CONFIG_DIR=$EXPECTED_CLAUDE_CONFIG (or the relative
+    .anya-claude-config) and re-run.
+EOF
+  exit 4
+fi
+
+if [ -z "$CLAUDE_CONFIG_ABS" ]; then
+  if [ -n "$ANTHROPIC_API_KEY_VALUE" ]; then
+    echo "==> WARNING: ANYA_CLAUDE_CONFIG_DIR is blank, so the claude CLI would use"
+    echo "    \$HOME/.claude — read-only under the unit's ProtectSystem=strict. This"
+    echo "    deployment will fall back to ANTHROPIC_API_KEY and bill API credits."
+  else
+    cat >&2 <<EOF
+
+==> STOP: ANYA_CLAUDE_CONFIG_DIR is blank and ANTHROPIC_API_KEY is blank.
+.env.example describes the first as optional, which is true in general and false
+on this deployment shape: the unit runs under ProtectSystem=strict, so the CLI's
+default \$HOME/.claude is read-only at runtime and there is nowhere for a session
+to live. With no API key either, resolveDefaultProvider throws
+NoUsableClaudeProviderError at boot.
+
+  1. Set ANYA_CLAUDE_CONFIG_DIR=$EXPECTED_CLAUDE_CONFIG in $INSTALL_DIR/.env
+  2. sudo -u $DEPLOY_USER env CLAUDE_CONFIG_DIR=$EXPECTED_CLAUDE_CONFIG claude auth login
+  3. re-run this script (every step above is idempotent)
+EOF
+    exit 3
+  fi
+else
   echo "==> Ensuring Claude config dir $CLAUDE_CONFIG_ABS"
   mkdir -p "$CLAUDE_CONFIG_ABS"
   chown -R "$DEPLOY_USER":"$DEPLOY_USER" "$CLAUDE_CONFIG_ABS"
   chmod 700 "$CLAUDE_CONFIG_ABS"
 
+  #    Parsed from `--json`'s `loggedIn` rather than trusted to the exit status:
+  #    verified against CLI 2.1.234, bare `claude auth status` exits 1 when
+  #    logged out (usable) but `--json` exits 0 either way and prints
+  #    `"loggedIn": false` in the body. The obvious check against `--json`
+  #    would pass on a logged-out box.
   CLAUDE_AUTH_JSON="$(sudo -u "$DEPLOY_USER" env "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_ABS" \
     claude auth status --json 2>/dev/null || true)"
   if printf '%s' "$CLAUDE_AUTH_JSON" | grep -qE '"loggedIn"[[:space:]]*:[[:space:]]*true'; then
     echo "==> Claude CLI is authenticated against $CLAUDE_CONFIG_ABS"
-  elif grep -qE '^ANTHROPIC_API_KEY=.+' "$INSTALL_DIR/.env" 2>/dev/null; then
+  elif [ -n "$ANTHROPIC_API_KEY_VALUE" ]; then
     echo "==> WARNING: no claude-cli login in $CLAUDE_CONFIG_ABS — this deployment"
     echo "    will fall back to the ANTHROPIC_API_KEY provider and bill API credits."
   else
@@ -295,18 +377,20 @@ then re-run this script (safe to re-run — every step above is idempotent).
 EOF
     exit 3
   fi
-else
-  echo "==> WARNING: ANYA_CLAUDE_CONFIG_DIR is blank in .env."
-  echo "    The claude CLI will use \$HOME/.claude, which anya.service's"
-  echo "    ProtectSystem=strict makes read-only at runtime. Set it to"
-  echo "    $INSTALL_DIR/.anya-claude-config (already in the unit's ReadWritePaths)."
 fi
+
+#    Only now. Enabling earlier meant a box this gate had just rejected would
+#    still auto-start on the next reboot, crash-loop, and hit the (now
+#    effective) start limit — leaving `systemctl status` blaming the rate
+#    limiter for a missing login.
+echo "==> Enabling units"
+systemctl enable anya.service anya-health-check.timer anya-watchdog.timer
 
 cat <<EOF
 
 ==> Provisioning complete.
-Next: pnpm --dir "$INSTALL_DIR" run health-check  (sanity check before first start)
-Then: systemctl start anya.service anya-health-check.timer
+Next: sudo -u $DEPLOY_USER pnpm --dir "$INSTALL_DIR" run health-check
+Then: systemctl start anya.service anya-health-check.timer anya-watchdog.timer
 Then: journalctl -u anya.service -f              (watch for the WhatsApp pairing code)
 
 See agents/workflows/vm-deployment.md for first-boot pairing and verification.
