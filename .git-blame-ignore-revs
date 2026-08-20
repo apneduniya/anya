@@ -1,0 +1,10 @@
+# Revisions to skip when reading `git blame` — bulk mechanical changes that
+# would otherwise claim authorship of every line they touched.
+#
+# Enable locally (once, per clone):
+#     git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# GitHub honours this file automatically in its blame view.
+
+# Reformat with oxfmt: 62 files that never matched .oxfmtrc.json.
+7c218ca63bea45b1d6f3b49c06eb6cf1ac1f7690
