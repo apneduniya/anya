@@ -9,7 +9,7 @@
  * with a fixed clock and a disposable test database, no vendor and no live
  * process involved.
  */
-import { and, desc, eq, gt, inArray, ne, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, notInArray, sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
