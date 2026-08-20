@@ -389,7 +389,7 @@ systemctl enable anya.service anya-health-check.timer anya-watchdog.timer
 cat <<EOF
 
 ==> Provisioning complete.
-Next: sudo -u $DEPLOY_USER pnpm --dir "$INSTALL_DIR" run health-check
+Next: cd "$INSTALL_DIR" && sudo -u $DEPLOY_USER pnpm run health-check
 Then: systemctl start anya.service anya-health-check.timer anya-watchdog.timer
 Then: journalctl -u anya.service -f              (watch for the WhatsApp pairing code)
 

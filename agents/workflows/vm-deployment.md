@@ -159,8 +159,13 @@ login didn't land where the probe looks.
 
 1. Sanity-check before starting the real service:
    ```
-   sudo -u anya pnpm --dir /opt/anya run health-check
+   cd /opt/anya && sudo -u anya pnpm run health-check
    ```
+   `--dir` is not enough and `cd` is not cosmetic: corepack resolves
+   `packageManager` from the *current working directory*, not from `--dir`, so run
+   from root's shell it dies on `EACCES ... open '/root/package.json'` before pnpm
+   ever starts. Verified on the first real run, 2026-08-21.
+
    Confirms the box itself (memory/load/disk) is in a reasonable state before Anya's own process
    ever touches it — a fresh VM failing this immediately points at something wrong with the
    instance itself, not with Anya.
