@@ -453,6 +453,11 @@ export function handleIncomingMessage(
           },
           "agent: triggered",
         );
+      } else {
+        deps.log.debug(
+          { chatId: message.chatId, rule: verdict.rule, recentMessageCount },
+          "agent: not triggered — no rule in the pipeline matched this message",
+        );
       }
       triggered = verdict.triggered;
     } else {
@@ -498,12 +503,16 @@ export function handleIncomingMessage(
     // of them (identity/capabilities.ts's resolveCapabilities). Spread, not
     // `domainId: group?.domainId ?? undefined` — exactOptionalPropertyTypes
     // treats an explicit `undefined` differently from an absent key.
-    const capabilities = await resolveAccess(deps.db, {
-      isFromOrganiserDm,
-      organization: deps.organization,
-      contactJid: message.senderJid,
-      ...(group?.domainId ? { domainId: group.domainId } : {}),
-    });
+    const capabilities = await resolveAccess(
+      deps.db,
+      {
+        isFromOrganiserDm,
+        organization: deps.organization,
+        contactJid: message.senderJid,
+        ...(group?.domainId ? { domainId: group.domainId } : {}),
+      },
+      deps.log,
+    );
 
     const result = await runTurn(
       {

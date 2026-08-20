@@ -20,9 +20,12 @@ import {
   groupParticipants,
   organizations,
 } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startAutomationsToolServer } from "./server.js";
+
+const testLog = createLogger({ level: "silent", pretty: false });
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -43,6 +46,7 @@ async function startServerAs(
     callerJid,
     organizationId,
     groupJids,
+    log: testLog,
   });
   const client = new Client({ name: "automations-gate-test", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));

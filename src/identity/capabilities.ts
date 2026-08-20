@@ -15,6 +15,7 @@
 import { and, eq, isNull, or } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { roleGrants, roleTiers } from "../db/schema.js";
+import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
 
 export const CAPABILITY_KEYS = [
@@ -122,6 +123,7 @@ export async function resolveCapabilities(
   organizationId: string,
   contactJid: Jid,
   domainId?: string,
+  log?: Logger,
 ): Promise<ReadonlySet<CapabilityKey>> {
   const domainCondition = domainId
     ? or(isNull(roleGrants.domainId), eq(roleGrants.domainId, domainId))
@@ -146,6 +148,16 @@ export async function resolveCapabilities(
       if (value && isCapabilityKey(key)) granted.add(key);
     }
   }
+  log?.debug(
+    {
+      organizationId,
+      contactJid,
+      domainId,
+      grantRowCount: rows.length,
+      capabilityCount: granted.size,
+    },
+    "capabilities: resolved capability set from active role grants",
+  );
   return granted;
 }
 
@@ -172,6 +184,7 @@ export async function loadHeldRoleTierIds(
   db: Db,
   organizationId: string,
   contactJid: Jid,
+  log?: Logger,
 ): Promise<ReadonlySet<string>> {
   const rows = await db
     .select({ roleTierId: roleGrants.roleTierId })
@@ -184,5 +197,10 @@ export async function loadHeldRoleTierIds(
       ),
     );
 
-  return new Set(rows.map((r) => r.roleTierId));
+  const tierIds = new Set(rows.map((r) => r.roleTierId));
+  log?.debug(
+    { organizationId, contactJid, tierCount: tierIds.size },
+    "capabilities: loaded held role-tier ids",
+  );
+  return tierIds;
 }

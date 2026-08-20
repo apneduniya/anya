@@ -333,5 +333,9 @@ export async function checkPendingConfirmation(
   );
   if (classification === "unclear") return classification;
   await resolveConfirmation(db, clock, open.id, classification);
+  deps.log.info(
+    { contactJid, chatId, toolName: open.toolName, classification },
+    "agent: write-confirmation resolved by the human's reply",
+  );
   return classification;
 }

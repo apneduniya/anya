@@ -26,12 +26,15 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
+import { createLogger } from "../../lib/logger.js";
 import type { Asker } from "../../scope/types.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { browserProfileDir } from "./profile.js";
 import { startBrowserToolServer } from "./server.js";
 import { openWorkspaceStore } from "../../workspace/store.js";
+
+const testLog = createLogger({ level: "silent", pretty: false });
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -180,6 +183,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: owner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     expect(server).not.toBeNull();
     if (!server) throw new Error("expected a server");
@@ -209,6 +213,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeOwner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!server) throw new Error("expected a server");
     const client = await connectClient(server.url);
@@ -278,6 +283,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeOwner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!server) throw new Error("expected a server");
 
@@ -376,6 +382,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeOwner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!server) throw new Error("expected a server");
 
@@ -458,6 +465,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeOwner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!first) throw new Error("expected a server");
     const firstClient = await connectClient(first.url);
@@ -479,6 +487,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeOwner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!second) throw new Error("expected a server");
     const secondClient = await connectClient(second.url);
@@ -505,6 +514,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeA },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!serverA) throw new Error("expected a server");
     try {
@@ -529,6 +539,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeB },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!serverB) throw new Error("expected a server");
     try {
@@ -558,6 +569,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeOwner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!first) throw new Error("expected a server");
     const firstClient = await connectClient(first.url);
@@ -595,6 +607,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "dm", peerJid: scopeOwner },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     if (!second) throw new Error("expected a server");
     const secondClient = await connectClient(second.url);
@@ -618,6 +631,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "group", groupJid: group, configured: true },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     expect(server).toBeNull();
   });
@@ -630,6 +644,7 @@ describe("startBrowserToolServer (live)", () => {
       turn: { kind: "group", groupJid: group, configured: true },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
     });
     expect(server).not.toBeNull();
     await server?.close();

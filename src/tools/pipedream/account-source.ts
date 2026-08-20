@@ -176,6 +176,10 @@ export function createPipedreamAccountSource(
           db,
           organizationId,
         );
+        log.debug(
+          { organizationId, activeConnectionCount: activeConnections.length },
+          "pipedream account source: loaded this organization's active connections for the turn",
+        );
         if (activeConnections.length > 0) {
           token = await mintToken(config);
           connections = await Promise.all(
@@ -212,9 +216,23 @@ export function createPipedreamAccountSource(
       // claim that a Pipedream outage/misconfiguration degrades gracefully
       // rather than failing the whole turn.
       try {
-        return resolvePipedreamSessionTools(connections, asker, turn, (target) =>
-          buildPipedreamMcpServerConfig(config, mintedToken, target, nodeEnv),
+        const resolved = resolvePipedreamSessionTools(
+          connections,
+          asker,
+          turn,
+          (target) =>
+            buildPipedreamMcpServerConfig(config, mintedToken, target, nodeEnv),
         );
+        log.debug(
+          {
+            organizationId,
+            mountedServerCount: Object.keys(resolved.mcpServers).length,
+            permittedToolCount: resolved.permittedTools.length,
+            preApprovedToolCount: resolved.preApprovedTools.length,
+          },
+          "pipedream account source: resolved this turn's session tool surface",
+        );
+        return resolved;
       } catch (err: unknown) {
         log.error(
           { err },

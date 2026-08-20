@@ -342,7 +342,13 @@ export async function extractMemoriesFromTurn(
         input.organizationId,
         candidate.subjectName,
       );
-      if (!resolved.ok) continue; // not_found or ambiguous — discard, never guess
+      if (!resolved.ok) {
+        deps.log.debug(
+          { senderJid: input.senderJid, reason: resolved.reason },
+          "memory: third-party candidate discarded — named subject did not resolve to exactly one contact",
+        );
+        continue; // not_found or ambiguous — discard, never guess
+      }
       if (resolved.contactJid !== input.senderJid) {
         subjectJid = resolved.contactJid;
         isThirdParty = true;
@@ -448,12 +454,33 @@ export async function extractMemoriesFromTurn(
           newContent: candidate.content,
         });
       }
+      deps.log.debug(
+        {
+          senderJid: input.senderJid,
+          kind: candidate.kind,
+          isThirdParty,
+          superseded: supersede !== undefined,
+        },
+        "memory: extracted candidate inserted",
+      );
     } catch (cause) {
       deps.log.error(
         { err: cause, senderJid: input.senderJid, kind: candidate.kind },
         "memory: failed to insert an extracted candidate — skipping it",
       );
     }
+  }
+
+  if (outcome.parsed.candidates.length > 0) {
+    deps.log.info(
+      {
+        senderJid: input.senderJid,
+        candidateCount: outcome.parsed.candidates.length,
+        replacedCount: replaced.length,
+        keptCount: kept.length,
+      },
+      "memory: extraction pass finished for this turn",
+    );
   }
 
   return { replaced, kept };

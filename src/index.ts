@@ -361,6 +361,10 @@ async function start({
   });
 
   await transport.start(); // after the listener is attached — no message dropped between construction and first `connected`
+  log.info(
+    { transportVendor: TRANSPORT_VENDOR },
+    "anya: transport started — message handling is live",
+  );
 
   if (configuredGroups.size > 0) {
     // Every configured group, not just one — each group's own admin flags
@@ -374,6 +378,7 @@ async function start({
             db,
             systemClock,
             toJid(jid),
+            log,
           ).catch((err: unknown) => {
             log.error({ err, groupJid: jid }, "group participant sync failed");
           });
@@ -385,6 +390,10 @@ async function start({
         }
       }
     };
+    log.info(
+      { groupCount: configuredGroups.size, intervalMs: GROUP_SYNC_INTERVAL_MS },
+      "anya: group participant sync enabled",
+    );
     runGroupSync();
     const syncTimer = setInterval(runGroupSync, GROUP_SYNC_INTERVAL_MS);
     syncTimer.unref();
@@ -395,6 +404,10 @@ async function start({
   // have stored anything yet, so there is nothing to poll for.
   if (organization) {
     const orgId = organization.id;
+    log.info(
+      { intervalMs: AUTOMATION_SCHEDULER_INTERVAL_MS },
+      "anya: automation scheduler enabled",
+    );
     const runTick = (): void => {
       void runSchedulerTick({
         db,

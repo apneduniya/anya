@@ -27,9 +27,12 @@ import {
   pipedreamConnectionScopes,
   pipedreamConnections,
 } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startConnectionsToolServer } from "./server.js";
+
+const testLog = createLogger({ level: "silent", pretty: false });
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -90,6 +93,7 @@ async function startServerAs(
     mintPipedreamToken: async () => "fake-token",
     createConnectToken: overrides.createConnectToken ?? fakeCreateConnectToken(),
     whatsapp: overrides.noTransport ? null : whatsapp,
+    log: testLog,
   });
   const client = new Client({ name: "connections-gate-test", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));

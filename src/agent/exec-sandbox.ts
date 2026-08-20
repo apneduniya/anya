@@ -71,6 +71,7 @@ import {
   retrieveCredential,
 } from "../broker/repository.js";
 import type { ResourceScope } from "../scope/types.js";
+import type { Logger } from "../lib/logger.js";
 
 /** Deterministic, collision-resistant enough for this codebase's own scale
  * (one org's own named credentials, a handful at most) — not cryptographic,
@@ -147,6 +148,7 @@ export interface ExecSandboxConfig {
  * config for this turn at all (i.e., `use_shell` isn't held).
  */
 export async function resolveExecSandbox(
+  log: Logger,
   db: Db,
   encryptionKey: string,
   scope: ResourceScope,
@@ -175,7 +177,13 @@ export async function resolveExecSandbox(
     // read and this decrypt (two separate statements) — skip it rather
     // than mask an env var that never gets set, which would otherwise
     // leave a dangling mask rule for a variable that doesn't exist.
-    if (secret === null) continue;
+    if (secret === null) {
+      log.debug(
+        { accountName: credential.accountName },
+        "exec-sandbox: credential listed as shell-eligible but revoked before it could be masked in — skipping",
+      );
+      continue;
+    }
     const envVarName = envVarNameFor(credential.accountName);
     env[envVarName] = secret;
     envVars.push({
@@ -202,5 +210,9 @@ export async function resolveExecSandbox(
     },
   };
 
+  log.debug(
+    { maskedCredentialCount: envVars.length },
+    "exec-sandbox: built the use_shell sandbox config for this turn",
+  );
   return { settings, env };
 }

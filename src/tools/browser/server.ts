@@ -79,6 +79,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
+import type { Logger } from "../../lib/logger.js";
 import type { Asker, TurnScope } from "../../scope/types.js";
 import { canAccessWorkspace } from "../../workspace/access.js";
 import { ambientWorkspaceScope } from "../../workspace/scope.js";
@@ -124,6 +125,18 @@ export interface BrowserToolServerInput {
   readonly turn: TurnScope;
   readonly workspaceBaseDir: string;
   readonly workspaceQuotaBytes: number;
+  readonly log: Logger;
+}
+
+/** Best-effort hostname-only extraction for logging — never the full URL
+ * (which may carry a query string), per this codebase's PII posture. `null`
+ * for a URL too malformed to parse at all. */
+function hostnameOnly(url: string): string | null {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
 }
 
 const MAX_PAGE_CHARS = 6_000;
@@ -154,6 +167,7 @@ async function readVisibleText(page: Page): Promise<string> {
 export async function startBrowserToolServer(
   input: BrowserToolServerInput,
 ): Promise<BrowserToolServerHandle | null> {
+  const { log, callerJid } = input;
   const scope = ambientWorkspaceScope(input.turn);
   const allowed = await canAccessWorkspace(
     input.db,
@@ -188,7 +202,11 @@ export async function startBrowserToolServer(
         headless: true,
       });
       return { ok: true, context };
-    } catch {
+    } catch (err: unknown) {
+      log.error(
+        { err, senderJid: callerJid, scopeKind: scope.kind },
+        "browser: failed to launch the persistent Chromium profile — likely a concurrent lock",
+      );
       return {
         ok: false,
         message:
@@ -244,7 +262,11 @@ export async function startBrowserToolServer(
       const page = await currentPage(opened.context);
       try {
         await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid, hostname: hostnameOnly(url) },
+          "browser: navigate failed to load the requested URL",
+        );
         return {
           content: [
             {
@@ -254,6 +276,10 @@ export async function startBrowserToolServer(
           ],
         };
       }
+      log.info(
+        { senderJid: callerJid, hostname: hostnameOnly(url) },
+        "browser: navigate loaded a page",
+      );
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
@@ -317,7 +343,11 @@ export async function startBrowserToolServer(
       const page = await currentPage(context);
       try {
         await page.click(selector, { timeout: 10_000 });
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid },
+          "browser: click couldn't find or click the requested selector",
+        );
         return {
           content: [
             {
@@ -355,7 +385,11 @@ export async function startBrowserToolServer(
       const page = await currentPage(context);
       try {
         await page.fill(selector, text, { timeout: 10_000 });
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid },
+          "browser: type_text couldn't find the requested input field",
+        );
         return {
           content: [
             {
@@ -390,7 +424,11 @@ export async function startBrowserToolServer(
       let png: Buffer;
       try {
         png = await page.screenshot({ type: "png" });
-      } catch {
+      } catch (err: unknown) {
+        log.warn(
+          { err, senderJid: callerJid },
+          "browser: screenshot failed to capture the current page",
+        );
         return {
           content: [
             { type: "text", text: "Couldn't capture a screenshot of the current page." },
@@ -467,7 +505,11 @@ export async function startBrowserToolServer(
       const page = await currentPage(context);
       try {
         await page.keyboard.press(key);
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid, key },
+          "browser: press_key rejected an unrecognised key name",
+        );
         return {
           content: [{ type: "text", text: `"${key}" isn't a recognised key name.` }],
         };
@@ -501,7 +543,11 @@ export async function startBrowserToolServer(
           .getByText(text)
           .first()
           .waitFor({ state: "visible", timeout: 10_000 });
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid },
+          "browser: wait_for timed out before the requested text appeared",
+        );
         return {
           content: [
             {
@@ -568,7 +614,11 @@ export async function startBrowserToolServer(
         await page.selectOption(selector, { label: value }).catch(() =>
           page.selectOption(selector, value),
         );
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid },
+          "browser: select_option couldn't find the requested dropdown or option",
+        );
         return {
           content: [
             {
@@ -629,7 +679,11 @@ export async function startBrowserToolServer(
       const page = await currentPage(context);
       try {
         await page.hover(selector, { timeout: 10_000 });
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid },
+          "browser: hover couldn't find the requested selector",
+        );
         return {
           content: [
             {
@@ -691,7 +745,11 @@ export async function startBrowserToolServer(
       if (url) {
         try {
           await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
-        } catch {
+        } catch (err: unknown) {
+          log.debug(
+            { err, senderJid: callerJid, hostname: hostnameOnly(url) },
+            "browser: new_tab opened a tab but failed to load its initial URL",
+          );
           return {
             content: [
               {
@@ -702,6 +760,10 @@ export async function startBrowserToolServer(
           };
         }
       }
+      log.info(
+        { senderJid: callerJid, tabIndex: activeTabIndex },
+        "browser: new_tab opened a tab",
+      );
       return {
         content: [
           {
@@ -820,7 +882,11 @@ export async function startBrowserToolServer(
       let data: Buffer | null;
       try {
         data = await store.get(workspacePath);
-      } catch {
+      } catch (err: unknown) {
+        log.warn(
+          { err, senderJid: callerJid },
+          "browser: upload_file rejected a path outside this workspace's root",
+        );
         return {
           content: [
             { type: "text", text: "That path isn't valid for this workspace, so nothing was uploaded." },
@@ -842,7 +908,11 @@ export async function startBrowserToolServer(
           mimeType: "application/octet-stream",
           buffer: data,
         });
-      } catch {
+      } catch (err: unknown) {
+        log.debug(
+          { err, senderJid: callerJid },
+          "browser: upload_file couldn't find the requested file-input selector",
+        );
         return {
           content: [
             {
@@ -852,6 +922,10 @@ export async function startBrowserToolServer(
           ],
         };
       }
+      log.info(
+        { senderJid: callerJid, bytes: data.length },
+        "browser: upload_file uploaded a file into a page input",
+      );
       return { content: [{ type: "text", text: `Done — uploaded ${fileName}.` }] };
     },
   );
@@ -882,10 +956,18 @@ export async function startBrowserToolServer(
         result = await page.evaluate(code);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        log.warn(
+          { err, senderJid: callerJid },
+          "browser: evaluate_js threw while running the caller's script",
+        );
         return {
           content: [{ type: "text", text: `That failed to run: ${truncated(message)}` }],
         };
       }
+      log.info(
+        { senderJid: callerJid },
+        "browser: evaluate_js ran — the one unconditionally-gated primitive here",
+      );
       const rendered =
         typeof result === "string" ? result : JSON.stringify(result) ?? String(result);
       return { content: [{ type: "text", text: truncated(rendered) }] };
@@ -912,6 +994,10 @@ export async function startBrowserToolServer(
         activeTabIndex = 0;
       }
       await fs.rm(profileDir, { recursive: true, force: true });
+      log.info(
+        { senderJid: callerJid, scopeKind: scope.kind },
+        "browser: clear_browser_session wiped this scope's browser profile",
+      );
       return {
         content: [
           {
@@ -931,7 +1017,11 @@ export async function startBrowserToolServer(
   await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
 
   const httpServer: HttpServer = createServer((req, res) => {
-    void transport.handleRequest(req, res).catch(() => {
+    void transport.handleRequest(req, res).catch((err: unknown) => {
+      log.error(
+        { err, senderJid: callerJid },
+        "browser: MCP request handling failed",
+      );
       if (!res.headersSent) res.writeHead(500).end();
     });
   });

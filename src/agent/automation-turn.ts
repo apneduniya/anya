@@ -122,6 +122,14 @@ export async function runAutomationTurn(
   automation: Automation,
   firing: AutomationFiringContext,
 ): Promise<AutomationTurnResult> {
+  deps.log.info(
+    {
+      automationId: automation.id,
+      organizationId: automation.organizationId,
+      hasPostTarget: automation.postTarget !== null,
+    },
+    "automation: firing started",
+  );
   // Plan 0005 Phase 3 — checked first, before even recording the trigger:
   // an already-over-cap organization should not spend anything more on an
   // unattended firing nobody is present to confirm. Skipped, not retried —
@@ -189,6 +197,7 @@ export async function runAutomationTurn(
     createdMemoryIds,
     postTarget: automation.postTarget,
     whatsapp: deps.whatsapp,
+    log: deps.log,
   });
 
   const state: {
@@ -336,6 +345,17 @@ export async function runAutomationTurn(
       if (result.created) sharedWith++;
     }
   }
+
+  deps.log.info(
+    {
+      automationId: automation.id,
+      createdMemoryCount: createdMemoryIds.length,
+      sharedWith,
+      isError: state.isError,
+      costUsd: state.costUsd,
+    },
+    "automation: firing completed",
+  );
 
   if (deps.whatsapp && (createdMemoryIds.length > 0 || state.isError)) {
     const summary = state.isError

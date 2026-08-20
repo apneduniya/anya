@@ -29,6 +29,7 @@ import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { ANYA_CONTACT_JID, recordOutboundMessage } from "../../transport/repository.js";
 import { insertMemory } from "../../memory/repository.js";
+import type { Logger } from "../../lib/logger.js";
 import type { Jid, WhatsAppTransport } from "../../transport/types.js";
 
 export const AUTOMATION_OUTPUT_MCP_SERVER_NAME = "automation_output";
@@ -60,6 +61,7 @@ export interface AutomationOutputServerInput {
    * even when `postTarget` is set — same posture
    * `tools/connections/server.ts`'s `whatsapp` field already takes. */
   readonly whatsapp: Pick<WhatsAppTransport, "send"> | null;
+  readonly log: Logger;
 }
 
 export async function startAutomationOutputServer(
@@ -96,6 +98,10 @@ export async function startAutomationOutputServer(
         observedAt: now,
       });
       input.createdMemoryIds.push(row.id);
+      input.log.info(
+        { ownerJid: input.ownerJid, memoryId: row.id, sourceMessageId: input.sourceMessageId },
+        "automation_output: create_document recorded a new document",
+      );
       return {
         content: [{ type: "text", text: "Recorded." }],
       };
@@ -129,6 +135,10 @@ export async function startAutomationOutputServer(
           providerMessageId: result.providerMessageId,
           sourceVendor: "automation",
         });
+        input.log.info(
+          { ownerJid: input.ownerJid, groupJid },
+          "automation_output: post_to_group posted this firing's output",
+        );
         return { content: [{ type: "text", text: "Posted." }] };
       },
     );
@@ -140,7 +150,11 @@ export async function startAutomationOutputServer(
   await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
 
   const httpServer: HttpServer = createServer((req, res) => {
-    void transport.handleRequest(req, res).catch(() => {
+    void transport.handleRequest(req, res).catch((err: unknown) => {
+      input.log.error(
+        { err, ownerJid: input.ownerJid },
+        "automation_output: MCP request handling failed",
+      );
       if (!res.headersSent) res.writeHead(500).end();
     });
   });

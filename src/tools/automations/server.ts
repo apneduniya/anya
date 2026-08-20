@@ -27,6 +27,7 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import type { Db } from "../../db/index.js";
 import { chapterGroups, roleTiers } from "../../db/schema.js";
+import type { Logger } from "../../lib/logger.js";
 import {
   loadDisplayNames,
   resolveGroupTargetByLabel,
@@ -61,6 +62,7 @@ export interface AutomationsToolServerInput {
    * once, at creation — a firing months later never re-checks it, so this
    * is the one point that has to catch it. */
   readonly groupJids: ReadonlySet<Jid>;
+  readonly log: Logger;
 }
 
 const shareTargetSchema = z.discriminatedUnion("kind", [
@@ -171,7 +173,7 @@ function describeTrigger(config: AutomationTriggerConfig): string {
 export async function startAutomationsToolServer(
   input: AutomationsToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId, groupJids } = input;
+  const { db, callerJid, organizationId, groupJids, log } = input;
   const mcp = new McpServer({
     name: AUTOMATIONS_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -215,7 +217,11 @@ export async function startAutomationsToolServer(
       if (trigger.kind === "schedule") {
         try {
           new Cron(trigger.cron);
-        } catch {
+        } catch (err: unknown) {
+          log.debug(
+            { err, senderJid: callerJid },
+            "automations: create_automation rejected an invalid cron expression",
+          );
           return {
             content: [
               {
@@ -275,7 +281,7 @@ export async function startAutomationsToolServer(
           ? { cron: trigger.cron }
           : { source: trigger.source };
 
-      await createAutomation(db, {
+      const created = await createAutomation(db, {
         organizationId,
         ownerJid: callerJid,
         label,
@@ -286,6 +292,17 @@ export async function startAutomationsToolServer(
         createdBy: callerJid,
         postTarget,
       });
+
+      log.info(
+        {
+          senderJid: callerJid,
+          automationId: created.id,
+          triggerKind: trigger.kind,
+          shareTargetCount: resolved.subjects.length,
+          hasPostTarget: postTarget !== null,
+        },
+        "automations: create_automation created a new standing automation",
+      );
 
       return {
         content: [
@@ -372,6 +389,10 @@ export async function startAutomationsToolServer(
         automationId,
         callerJid,
       );
+      log.info(
+        { senderJid: callerJid, automationId, revoked },
+        "automations: revoke_automation processed",
+      );
       return {
         content: [
           {
@@ -391,7 +412,11 @@ export async function startAutomationsToolServer(
   await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
 
   const httpServer: HttpServer = createServer((req, res) => {
-    void transport.handleRequest(req, res).catch(() => {
+    void transport.handleRequest(req, res).catch((err: unknown) => {
+      log.error(
+        { err, senderJid: callerJid },
+        "automations: MCP request handling failed",
+      );
       if (!res.headersSent) res.writeHead(500).end();
     });
   });

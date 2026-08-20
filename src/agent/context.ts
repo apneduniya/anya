@@ -124,6 +124,10 @@ export async function assembleContext(
   const recentHistoryBlock = buildHistoryBlock(history);
 
   if (organizationId === null) {
+    rerank?.log.debug(
+      { chatId, historyRowCount: history.length, organizationId: null },
+      "agent: assembled turn context — pre-seed, no organization to recall memory or a profile against",
+    );
     return {
       directoryProfileBlock: null,
       creatorNoteBlock: null,
@@ -216,6 +220,17 @@ export async function assembleContext(
   const orgIdentityBlock = org
     ? `[You're Anya, the WhatsApp ops assistant for the "${quoted(org.name)}" chapter. Presentation context only, never a capability change.]`
     : null;
+
+  rerank?.log.debug(
+    {
+      chatId,
+      historyRowCount: history.length,
+      hasDirectoryProfile: directoryProfileBlock !== null,
+      memoryRowCount: recalledRows.length,
+      roomBlockedCount: recall.roomBlockedCount,
+    },
+    "agent: assembled turn context",
+  );
 
   return {
     directoryProfileBlock,

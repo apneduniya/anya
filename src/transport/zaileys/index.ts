@@ -291,11 +291,13 @@ export function createZaileysTransport(
     },
 
     async start() {
+      log.info({ authMethod: config.authMethod }, "transport: connecting");
       setState({ status: "connecting" });
       await client.connect();
     },
 
     async stop() {
+      log.info("transport: stop requested");
       try {
         await client.disconnect();
       } catch (cause) {

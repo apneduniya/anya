@@ -351,6 +351,10 @@ async function decide(
     }
 
     if (deps.dryRun) {
+      deps.log.info(
+        { toolName: bareToolName, senderJid: deps.senderJid },
+        "agent: dry run — denying a write-classified tool call that would otherwise have been attempted",
+      );
       return {
         behavior: "deny",
         message: `Dry run: would have attempted "${bareToolName}", but writes are disabled while ANYA_DRY_RUN is on.`,
@@ -401,7 +405,13 @@ async function decide(
           approved.id,
           "consumed",
         );
-        if (consumed) return { behavior: "allow" };
+        if (consumed) {
+          deps.log.info(
+            { toolName: bareToolName, senderJid: deps.senderJid },
+            "agent: consumed an approved write-confirmation, allowing the call",
+          );
+          return { behavior: "allow" };
+        }
       }
     }
 
@@ -417,6 +427,10 @@ async function decide(
       description,
       inputSnapshot: request.input,
     });
+    deps.log.info(
+      { toolName: bareToolName, senderJid: deps.senderJid, chatId: deps.chatId },
+      "agent: opened a new write-confirmation, awaiting the human's reply",
+    );
 
     return {
       behavior: "deny",

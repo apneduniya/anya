@@ -381,20 +381,35 @@ type VoiceNoteOutcome =
  * who cannot act on that difference either way.
  */
 async function resolveVoiceNote(
+  log: Logger,
   transcriber: Transcriber | null,
   voiceNote: AgentTurnInput["voiceNote"],
 ): Promise<VoiceNoteOutcome> {
   if (!voiceNote) return { kind: "none" };
-  if (!transcriber) return { kind: "failed" };
+  if (!transcriber) {
+    log.debug("voice: no transcriber configured — declining to transcribe");
+    return { kind: "failed" };
+  }
   if (
     voiceNote.sizeBytes !== null &&
     voiceNote.sizeBytes > MAX_VOICE_NOTE_BYTES
   ) {
+    log.info(
+      { sizeBytes: voiceNote.sizeBytes, maxBytes: MAX_VOICE_NOTE_BYTES },
+      "voice: declined to transcribe — voice note exceeded the length cap",
+    );
     return { kind: "too_long" };
   }
   const bytes = await voiceNote.download();
   const result = await transcriber.transcribe(bytes, voiceNote.mimeType);
-  if (!result) return { kind: "failed" };
+  if (!result) {
+    log.warn("voice: transcription call returned no result");
+    return { kind: "failed" };
+  }
+  log.debug(
+    { durationSeconds: result.durationSeconds },
+    "voice: transcription succeeded",
+  );
   return {
     kind: "transcribed",
     text: result.text,
@@ -427,7 +442,7 @@ export async function runTurn(
   // against a message this codebase can't durably tie a side effect to.
   const voiceNoteOutcome =
     input.sourceMessageId !== null
-      ? await resolveVoiceNote(deps.transcriber, input.voiceNote)
+      ? await resolveVoiceNote(deps.log, deps.transcriber, input.voiceNote)
       : ({ kind: "none" } as const);
   if (voiceNoteOutcome.kind === "too_long") {
     return {
@@ -521,6 +536,7 @@ export async function runTurn(
           deps.db,
           deps.organizationId,
           input.senderJid,
+          deps.log,
         );
 
   // Plan 0005 Phase 3 — checked before any of the expensive work below
@@ -553,6 +569,14 @@ export async function runTurn(
       return null;
     });
     if (usageCap?.blocked) {
+      deps.log.warn(
+        {
+          senderJid: input.senderJid,
+          spentUsd: usageCap.spentUsd,
+          capUsd: usageCap.capUsd,
+        },
+        "agent: turn blocked — organization is over its monthly usage cap",
+      );
       const warningLine = usageWarningLine(usageCap);
       return {
         replyText: warningLine,
@@ -638,6 +662,7 @@ export async function runTurn(
       },
       organizationId: deps.organizationId,
       turn: turnScope,
+      log: deps.log,
       // `memory_promote` is the catalog key for "may widen a memory's
       // audience" — plan 0001 §4.1b calls the same thing `share_scope`, and
       // Phase 3's own exit criteria say `memory_promote` *is* the grant
@@ -669,6 +694,7 @@ export async function runTurn(
         currentChatId: input.chatId,
         whatsapp: deps.whatsapp,
         attachmentStore: deps.attachmentStore,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -691,6 +717,7 @@ export async function runTurn(
         callerJid: input.senderJid,
         organizationId: deps.organizationId,
         defaultCountry: deps.defaultCountry,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -723,6 +750,7 @@ export async function runTurn(
         mintPipedreamToken: deps.mintPipedreamToken,
         createConnectToken,
         whatsapp: deps.whatsapp,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -748,6 +776,7 @@ export async function runTurn(
         callerJid: input.senderJid,
         organizationId: deps.organizationId,
         groupJids,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -781,6 +810,7 @@ export async function runTurn(
       turn: turnScope,
       workspaceBaseDir: deps.workspaceBaseDir,
       workspaceQuotaBytes: deps.workspaceQuotaBytes,
+      log: deps.log,
     });
   } catch (err: unknown) {
     deps.log.error(
@@ -813,6 +843,7 @@ export async function runTurn(
         turn: turnScope,
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -895,11 +926,32 @@ export async function runTurn(
   const hasShellCapability = input.capabilities.has("use_shell");
   const execSandbox = hasShellCapability
     ? await resolveExecSandbox(
+        deps.log,
         deps.db,
         deps.brokerEncryptionKey,
         ambientWorkspaceScope(turnScope),
       )
     : null;
+  // One consolidated line for "why doesn't Anya have tool X this turn" —
+  // the real, per-turn tool surface, not the persona's own generic prose
+  // about what she can do (see `buildCapabilitySummaryBlock`'s own history
+  // in AGENTS.md for the gap this closes on the logging side).
+  deps.log.debug(
+    {
+      senderJid: input.senderJid,
+      memoryServer: memoryServer !== null,
+      archiveServer: archiveServer !== null,
+      rolesServer: rolesServer !== null,
+      connectionsServer: connectionsServer !== null,
+      automationsServer: automationsServer !== null,
+      workspaceServer: workspaceServer !== null,
+      browserServer: browserServer !== null,
+      pipedreamServerCount: Object.keys(mcpServers).length,
+      hasShellCapability,
+      execSandboxAttached: execSandbox !== null,
+    },
+    "agent: resolved this turn's tool surface",
+  );
   // Two lists, and the difference between them is load-bearing (see
   // `SessionToolConfig.preApprovedTools`). `permitted` is what layer 2 permits
   // at all and what `permissions.ts` re-checks; `preApproved` is what the SDK is
@@ -1148,6 +1200,11 @@ export async function runTurn(
       deps.log.error(
         { senderJid: input.senderJid, errorDetail: state.errorDetail, usedProvider },
         "agent: turn ended with a backend-surfaced error event",
+      );
+    } else {
+      deps.log.info(
+        { senderJid: input.senderJid, usedProvider, costUsd: state.costUsd },
+        "agent: turn completed",
       );
     }
   } catch (cause) {

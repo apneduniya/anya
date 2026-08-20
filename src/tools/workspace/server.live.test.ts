@@ -22,11 +22,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { chapterGroups, contacts, organizations } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import type { Asker } from "../../scope/types.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startWorkspaceToolServer, type WorkspaceToolServerHandle } from "./server.js";
 import { browserProfileDir } from "../browser/profile.js";
+
+const testLog = createLogger({ level: "silent", pretty: false });
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -112,6 +115,7 @@ describe("startWorkspaceToolServer (live)", () => {
       turn: { kind: "dm", peerJid: priya },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 1024 * 1024,
+      log: testLog,
     });
     client = await connectClient(server.url);
   });
@@ -270,6 +274,7 @@ describe("startWorkspaceToolServer (live)", () => {
       turn: { kind: "dm", peerJid: rahul },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 1024 * 1024,
+      log: testLog,
     });
     const rahulClient = await connectClient(rahulServer.url);
     try {
