@@ -103,6 +103,16 @@ const PLACEHOLDER_PATTERN = /@@BUBBLE_TOGETHER_(\d+)@@/g;
 const RESIDUAL_TOGETHER_PATTERN = /\[\[\/?together\]\]/gi;
 
 /**
+ * Tidies the gap a removed token leaves mid-sentence — `"typed  in chat"`
+ * (double space) back to `"typed in chat"`. Spaces and tabs only, never
+ * newlines: a newline is a bubble boundary here, so collapsing one would
+ * silently merge two bubbles the model asked for.
+ */
+function collapseResidualGaps(text: string): string {
+  return text.replace(/[ \t]{2,}/g, " ");
+}
+
+/**
  * Case-insensitive `indexOf` that returns an offset into the **original**
  * string.
  *
@@ -247,21 +257,59 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
   // it is vanishingly rare, it is meaningless to a human either way, and
   // silently deleting a stray token nobody meant is strictly better than
   // relocating real content somewhere it does not belong.
-  const sanitized = rawText.replace(PLACEHOLDER_PATTERN, "");
+  // Looped to a fixpoint, not a single `.replace()` — `String.replace` never
+  // rescans its own output, so one pass could *re-form* a valid placeholder
+  // out of the debris either side of the one it just removed, and the
+  // original duplication bug survived untouched. Found in review of the very
+  // commit that added this sanitization (2026-08-20), and confirmed against
+  // the real function: with a single pass,
+  // `"@@BUBB@@BUBBLE_TOGETHER_9@@LE_TOGETHER_0@@ [[together]]SECRET[[/together]]"`
+  // still returned `["SECRET SECRET"]` — exactly the "real content copied
+  // into a position it was never written in" outcome the fix claimed to
+  // close. The first regression test for it passed only because it used a
+  // non-adjacent shape that a single pass happens to handle.
+  //
+  // Terminates: every iteration strictly shortens the string (each removal
+  // deletes at least the placeholder's own characters), so the loop is
+  // bounded by input length.
+  let sanitized = rawText;
+  for (;;) {
+    const next = sanitized.replace(PLACEHOLDER_PATTERN, "");
+    if (next === sanitized) break;
+    sanitized = next;
+  }
   const { working: withPlaceholders, pieces: protectedPieces } =
     protectTogetherSpans(sanitized);
   const normalized = withPlaceholders.replace(LEGACY_BREAK_PATTERN, "\n");
 
   function restore(piece: string): string {
-    return piece
+    const stripped = piece
       .replace(PLACEHOLDER_PATTERN, (_match, indexStr: string) => {
         return protectedPieces[Number(indexStr)] ?? "";
       })
       // Anything malformed or nested that protection left literal — see
-      // `RESIDUAL_TOGETHER_PATTERN`. Applied after restore, so a marker
-      // that was legitimately *inside* a protected span (already stored as
-      // content) is not touched by the pass that removes leaked ones.
+      // `RESIDUAL_TOGETHER_PATTERN`.
+      //
+      // **This strips the token everywhere, including out of content that
+      // was already restored from inside a protected span.** An earlier
+      // version of this comment claimed the opposite ("applied after
+      // restore, so a marker legitimately inside a protected span is not
+      // touched") — that was simply false, since the call is chained onto
+      // the restored string, and it was corrected in review the same day
+      // (2026-08-20) before it could mislead anyone. Verified: the literal
+      // text `"someone typed [[together]] in chat"` comes back as
+      // `"someone typed in chat"`.
+      //
+      // Deleting that is the deliberate trade, not an oversight. The
+      // codebase's "no `[[...]]` marker ever reaches a sent message"
+      // invariant is absolute, and the alternative — leaking the token so a
+      // human can see it — is the strictly worse failure. What is genuinely
+      // lost is narrow: someone (or Anya, quoting them) writing a marker's
+      // literal text as ordinary prose, which is rare and which no reader
+      // would miss. `collapseResidualGaps` below tidies the double space
+      // this leaves behind so the sentence still reads normally.
       .replace(RESIDUAL_TOGETHER_PATTERN, "");
+    return collapseResidualGaps(stripped);
   }
 
   const pieces = normalized

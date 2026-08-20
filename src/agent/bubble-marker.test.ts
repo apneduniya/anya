@@ -133,7 +133,11 @@ describe("extractBubbleMarkers", () => {
         "[[together]]keep [[break]] together[[/together]]\nafter",
       );
       for (const bubble of bubbles) expect(bubble).not.toContain("[[break]]");
-      expect(bubbles).toEqual(["keep   together", "after"]);
+      // Was `"keep   together"` (three spaces) until 2026-08-20 — the gap a
+      // stripped marker leaves is now collapsed (`collapseResidualGaps`), so
+      // a reader sees a normal sentence instead of the seam where a marker
+      // used to be. The old expectation pinned that artifact as correct.
+      expect(bubbles).toEqual(["keep together", "after"]);
     });
 
     it("keeps every word after an unclosed [[together]] — without leaking the marker itself", () => {
@@ -188,13 +192,16 @@ describe("extractBubbleMarkers", () => {
       expect(bubbles.join("\n")).not.toContain("[[");
     });
 
-    it("never leaks a marker from a nested [[together]]", () => {
-      const bubbles = extractBubbleMarkers(
-        "[[together]]a[[together]]b[[/together]]c[[/together]]",
-      );
-      expect(bubbles.join("\n")).not.toContain("together");
-      expect(bubbles.join("\n")).toContain("a");
-      expect(bubbles.join("\n")).toContain("c");
+    it("never leaks a marker from a nested [[together]], and keeps all three fragments", () => {
+      // Strengthened 2026-08-20 (review of this very test block): it used to
+      // assert only that `a` and `c` survived, never `b` — so it would still
+      // have passed if the inner fragment were dropped entirely. `toEqual`
+      // now pins the whole result, which is what actually rules that out.
+      expect(
+        extractBubbleMarkers(
+          "[[together]]a[[together]]b[[/together]]c[[/together]]",
+        ),
+      ).toEqual(["abc"]);
     });
 
     // The placeholder is an internal token injected mid-text and restored
@@ -210,6 +217,39 @@ describe("extractBubbleMarkers", () => {
       // position. Exactly one occurrence is the whole point of this test.
       expect(bubbles.join("\n").match(/SECRET/g)).toHaveLength(1);
       expect(bubbles.join("\n")).not.toContain("BUBBLE_TOGETHER");
+    });
+
+    /**
+     * Added 2026-08-20, second review round — of the sanitization fix itself.
+     * The single-pass `.replace()` that fix originally used could *re-form* a
+     * valid placeholder out of the debris either side of the one it removed
+     * (`String.replace` never rescans its own output), so the duplication bug
+     * it claimed to close was still live behind an adjacent-token shape. The
+     * test above passed anyway, because it only used a non-adjacent one —
+     * which is precisely why these exist.
+     */
+    it("cannot be bypassed by placeholder debris that re-forms a valid placeholder", () => {
+      const bubbles = extractBubbleMarkers(
+        "@@BUBB@@BUBBLE_TOGETHER_9@@LE_TOGETHER_0@@ [[together]]SECRET[[/together]]",
+      );
+      // Single-pass sanitization returned ["SECRET SECRET"] here.
+      expect(bubbles.join("\n").match(/SECRET/g)).toHaveLength(1);
+      expect(bubbles.join("\n")).not.toContain("BUBBLE_TOGETHER");
+    });
+
+    it("does not relocate content across spans when debris re-forms a placeholder", () => {
+      const bubbles = extractBubbleMarkers(
+        "@@BUBB@@BUBBLE_TOGETHER_0@@LE_TOGETHER_1@@ x [[together]]P0[[/together]] [[together]]P1-SECRET[[/together]]",
+      );
+      // Single-pass returned ["P1-SECRET x P0 P1-SECRET"] — the second span's
+      // content pasted in ahead of text it was never written near.
+      expect(bubbles).toEqual(["x P0 P1-SECRET"]);
+    });
+
+    it("tidies the gap a stripped marker leaves, rather than shipping a double space", () => {
+      expect(extractBubbleMarkers("someone typed [[together]] in chat")).toEqual(
+        ["someone typed in chat"],
+      );
     });
 
     it("keeps surrounding words when a stray placeholder-shaped token is dropped", () => {
