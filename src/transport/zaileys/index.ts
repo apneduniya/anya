@@ -484,12 +484,14 @@ export function createZaileysTransport(
       // only symptom was an absent blue tick and there was nothing in the
       // logs to look at. A cosmetic feature still has to be diagnosable.
       if (message.readReceiptKey === null) {
-        // Should now be unreachable for a real inbound message: zaileys only
-        // builds a `MessageContext` when the underlying `WAMessage.key` is
-        // non-null (verified in its compiled output — the context factory
-        // returns null otherwise), and `extractReadReceiptKey` reads that
-        // same key. So this firing means the normalisation regressed, which
-        // is worth a real warning rather than a silent return.
+        // Not proven unreachable, so `warn` rather than the `error` a
+        // confirmed regression would deserve: `extractReadReceiptKey`'s own
+        // doc comment lists real, non-bug reasons this returns `null` (the
+        // schema failing to parse, or a genuinely absent `id`/`remoteJid`),
+        // not only the 2026-08-15 normalisation bug this file's header
+        // describes. A real WhatsApp message should carry both, so this
+        // firing at all is still worth a look — just not an automatic
+        // "the fix regressed" diagnosis.
         log.warn(
           { chatId: message.chatId, messageId: message.id },
           "transport: no read-receipt key on an inbound message — read receipts are silently off, check extractReadReceiptKey",
