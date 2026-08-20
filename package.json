@@ -36,7 +36,9 @@
     "backup:workspaces": "tsx --env-file=.env scripts/backup-workspaces.ts",
     "restore:workspace": "tsx --env-file=.env scripts/restore-workspace.ts",
     "health-check": "tsx --env-file=.env scripts/health-check.ts",
-    "rotate:broker-key": "tsx --env-file=.env scripts/rotate-broker-key.ts"
+    "rotate:broker-key": "tsx --env-file=.env scripts/rotate-broker-key.ts",
+    "import:whatsapp-history": "tsx --env-file=.env scripts/import-whatsapp-history.ts",
+    "enrich:directory-profiles": "tsx --env-file=.env scripts/enrich-directory-profiles.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.116.0",
