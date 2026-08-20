@@ -76,37 +76,6 @@ jobs:
       # IS committed (ADR 0010, vendor/rocky-proxy/README.md) — this install
       # would fail immediately without it, which is the intended signal if it
       # ever stops being committed.
-      # Runs before Install because it needs no dependencies, and because the
-      # thing it catches is cheap to catch early.
-      #
-      # `git blame --ignore-revs-file` is SILENT about an entry that is not a
-      # real object: verified on git 2.48.1, a well-formed 40-hex SHA that is
-      # not reachable exits 0 with no stderr, and blame simply stops skipping.
-      # (It is loud only for a short or non-hex value.) That silence is why the
-      # entry added in #39 was dead from the moment it merged and nobody
-      # noticed. Prose in the file asking humans to re-read SHAs by hand does
-      # not survive contact with a rebase; this does.
-      #
-      # Checked against origin/main rather than HEAD on purpose. It catches both
-      # failure modes that way: an entry that has gone stale, and an entry
-      # pinning a commit that only exists on the branch — the latter being a
-      # trap you can only build by recording a SHA before it has merged.
-      - name: Blame-ignore SHAs are reachable from main
-        if: ${{ hashFiles('.git-blame-ignore-revs') != '' }}
-        run: |
-          git fetch --no-tags --quiet origin main
-          rc=0
-          while read -r sha; do
-            case "$sha" in ''|\#*) continue ;; esac
-            if git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
-              echo "ok: $sha"
-            else
-              echo "::error file=.git-blame-ignore-revs::$sha is not reachable from main; git ignores such an entry silently, so blame has stopped skipping that commit"
-              rc=1
-            fi
-          done < .git-blame-ignore-revs
-          exit "$rc"
-
       - name: Install
         id: install
         run: pnpm install --frozen-lockfile
@@ -152,3 +121,38 @@ jobs:
       - name: Build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm build
+
+      # Last, and deliberately not gated on the install step: this needs no
+      # dependencies, and it must not sit in front of the gates that people
+      # actually read. Placed before Install in its first version, a dead SHA in
+      # a text file skipped Install and therefore every real check with it —
+      # reproducing, one step earlier, exactly the masking problem the
+      # steps.install.outcome guard was added to fix.
+      #
+      # `git blame --ignore-revs-file` is SILENT about an entry that is not a
+      # real object: verified on git 2.48.1, a well-formed 40-hex SHA that is
+      # not reachable exits 0 with no stderr, and blame simply stops skipping.
+      # (It is loud only for a short or non-hex value.) That silence is why the
+      # entry added in #39 was dead from the moment it merged and nobody
+      # noticed. Prose in the file asking humans to re-read SHAs by hand does
+      # not survive contact with a rebase; this does.
+      #
+      # Checked against origin/main rather than HEAD on purpose. It catches both
+      # failure modes that way: an entry that has gone stale, and an entry
+      # pinning a commit that only exists on the branch — the latter being a
+      # trap you can only build by recording a SHA before it has merged.
+      - name: Blame-ignore SHAs are reachable from main
+        if: ${{ !cancelled() && hashFiles('.git-blame-ignore-revs') != '' }}
+        run: |
+          git fetch --no-tags --quiet origin main
+          rc=0
+          while read -r sha; do
+            case "$sha" in ''|\#*) continue ;; esac
+            if git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
+              echo "ok: $sha"
+            else
+              echo "::error file=.git-blame-ignore-revs::$sha is not reachable from main; git ignores such an entry silently, so blame has stopped skipping that commit"
+              rc=1
+            fi
+          done < .git-blame-ignore-revs
+          exit "$rc"
