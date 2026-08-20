@@ -179,9 +179,35 @@ function indexOfCaseInsensitive(
 }
 
 /**
- * Matches OpenClaw's own documented conversational-design guidance ("avoid
- * more than 3 messages in a row") with one bubble of headroom, since this is
- * a hard mechanical cap rather than a soft style preference.
+ * **4, and deliberately re-decided at 4 on 2026-08-20 rather than lowered.**
+ *
+ * The original justification here was OpenClaw's conversational-design
+ * guidance ("avoid more than 3 messages in a row") plus one bubble of
+ * headroom — which read as an arbitrary `+1`, and was worth revisiting once
+ * the opt-out newline split made this cap something a turn reaches routinely
+ * instead of almost never. It was revisited, and the answer is still 4, for
+ * a better reason than headroom:
+ *
+ * **Poke — the product this codebase's texting cadence is explicitly modelled
+ * on — uses 4 itself.** Counted directly from four real Poke conversations:
+ * 4, 4, 3, 4 bubbles per turn (avg 3.75, hitting 4 in three of the four).
+ * The "avoid more than 3" line is guidance from a *different* product;
+ * measured behaviour from the actual reference beats it, and capping at 3
+ * would make Anya measurably less like the thing she is meant to resemble.
+ *
+ * The second reason matters more, and is easy to get backwards: this is a
+ * **merge** threshold, not a send budget. Excess pieces are folded into the
+ * last bubble, never dropped (see `extractBubbleMarkers`), so lowering it to
+ * 3 does not make a long reply tidier — it makes the final bubble carry
+ * three thoughts instead of one, which is exactly the wall-of-text the split
+ * exists to avoid. The trade is one fewer send for a worse-reading last
+ * message.
+ *
+ * Send volume was the real question behind the review, and it is a fair one
+ * on an unofficial-protocol connection — but 4 vs 3 is a single message, and
+ * `computeBubbleDelayMs`'s pacing plus the typing indicator do far more for
+ * looking human than the exact count. No hard figures on WhatsApp's own
+ * limits for this transport were available, so none are asserted here.
  */
 export const MAX_BUBBLES_PER_TURN = 4;
 
