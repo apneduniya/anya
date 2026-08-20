@@ -149,12 +149,7 @@ export async function loadGroupMemberships(
   const rows = await db
     .select({ groupJid: groupParticipants.groupJid })
     .from(groupParticipants)
-    .where(
-      and(
-        eq(groupParticipants.contactJid, contactJid),
-        isNull(groupParticipants.leftAt),
-      ),
-    );
+    .where(and(eq(groupParticipants.contactJid, contactJid), isNull(groupParticipants.leftAt)));
   const memberships = new Set(rows.map((r) => r.groupJid as Jid));
   log?.debug(
     { contactJid, groupCount: memberships.size },

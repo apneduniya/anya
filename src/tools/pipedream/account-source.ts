@@ -33,20 +33,13 @@ import {
   pipedreamServerName,
   type PipedreamConfig,
 } from "./index.js";
-import {
-  loadActiveConnections,
-  loadCachedTools,
-  loadConnectionScopes,
-} from "./repository.js";
+import { loadActiveConnections, loadCachedTools, loadConnectionScopes } from "./repository.js";
 import {
   isShareableConnectionScope,
   resolveConnectionScope,
   type ConnectionScopeRow,
 } from "./scope.js";
-import {
-  classifyPipedreamTool,
-  type PipedreamToolAnnotations,
-} from "./tool-classification.js";
+import { classifyPipedreamTool, type PipedreamToolAnnotations } from "./tool-classification.js";
 
 /** One connection's data, already loaded from the database by the caller
  * (`resolveSessionTools` below, alongside `groupJids`/`roleTierIds` — the
@@ -172,10 +165,7 @@ export function createPipedreamAccountSource(
       let connections: readonly PipedreamConnectionData[] = [];
       let token: string | null = null;
       try {
-        const activeConnections = await loadActiveConnections(
-          db,
-          organizationId,
-        );
+        const activeConnections = await loadActiveConnections(db, organizationId);
         log.debug(
           { organizationId, activeConnectionCount: activeConnections.length },
           "pipedream account source: loaded this organization's active connections for the turn",
@@ -188,9 +178,10 @@ export function createPipedreamAccountSource(
               appSlug: connection.appSlug,
               connectorJid: connection.connectorJid,
               scopes: await loadConnectionScopes(db, connection.id),
-              tools: (await loadCachedTools(db, connection.appSlug)).map(
-                (t) => ({ toolName: t.toolName, annotations: t.annotations }),
-              ),
+              tools: (await loadCachedTools(db, connection.appSlug)).map((t) => ({
+                toolName: t.toolName,
+                annotations: t.annotations,
+              })),
             })),
           );
         }
@@ -216,12 +207,8 @@ export function createPipedreamAccountSource(
       // claim that a Pipedream outage/misconfiguration degrades gracefully
       // rather than failing the whole turn.
       try {
-        const resolved = resolvePipedreamSessionTools(
-          connections,
-          asker,
-          turn,
-          (target) =>
-            buildPipedreamMcpServerConfig(config, mintedToken, target, nodeEnv),
+        const resolved = resolvePipedreamSessionTools(connections, asker, turn, (target) =>
+          buildPipedreamMcpServerConfig(config, mintedToken, target, nodeEnv),
         );
         log.debug(
           {

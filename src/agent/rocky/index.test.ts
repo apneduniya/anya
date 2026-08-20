@@ -52,26 +52,14 @@ const checkPermissionModeUnsafe = (): ClaudePermissionModeCheck => ({
 
 describe("resolveDefaultProvider", () => {
   it("prefers the CLI when the device has a usable one with a safe permission mode", async () => {
-    expect(
-      await resolveDefaultProvider(
-        "",
-        log,
-        null,
-        cliUsable,
-        checkPermissionModeSafe,
-      ),
-    ).toBe("claude-cli");
+    expect(await resolveDefaultProvider("", log, null, cliUsable, checkPermissionModeSafe)).toBe(
+      "claude-cli",
+    );
   });
 
   it("still prefers the CLI when an API key is also configured", async () => {
     expect(
-      await resolveDefaultProvider(
-        "sk-key",
-        log,
-        null,
-        cliUsable,
-        checkPermissionModeSafe,
-      ),
+      await resolveDefaultProvider("sk-key", log, null, cliUsable, checkPermissionModeSafe),
     ).toBe("claude-cli");
   });
 
@@ -80,25 +68,13 @@ describe("resolveDefaultProvider", () => {
   // not try to spawn a binary that isn't there.
   it("falls back to the direct API provider when the CLI is unusable but a key is set", async () => {
     expect(
-      await resolveDefaultProvider(
-        "sk-key",
-        log,
-        null,
-        cliUnusable,
-        checkPermissionModeSafe,
-      ),
+      await resolveDefaultProvider("sk-key", log, null, cliUnusable, checkPermissionModeSafe),
     ).toBe("claude");
   });
 
   it("fails loudly at boot when neither path is available", async () => {
     await expect(
-      resolveDefaultProvider(
-        "",
-        log,
-        null,
-        cliUnusable,
-        checkPermissionModeSafe,
-      ),
+      resolveDefaultProvider("", log, null, cliUnusable, checkPermissionModeSafe),
     ).rejects.toBeInstanceOf(NoUsableClaudeProviderError);
   });
 
@@ -115,13 +91,7 @@ describe("resolveDefaultProvider", () => {
    */
   it("refuses the CLI outright when the account's permission mode is unsafe, rather than silently using it", async () => {
     await expect(
-      resolveDefaultProvider(
-        "",
-        log,
-        null,
-        cliUsable,
-        checkPermissionModeUnsafe,
-      ),
+      resolveDefaultProvider("", log, null, cliUsable, checkPermissionModeUnsafe),
     ).rejects.toBeInstanceOf(UnsafeClaudePermissionModeError);
   });
 
@@ -134,13 +104,7 @@ describe("resolveDefaultProvider", () => {
   // needs fixing, not routing around.
   it("does not fall back to the API-key provider when the CLI is unsafe, even if a key is configured", async () => {
     await expect(
-      resolveDefaultProvider(
-        "sk-key",
-        log,
-        null,
-        cliUsable,
-        checkPermissionModeUnsafe,
-      ),
+      resolveDefaultProvider("sk-key", log, null, cliUsable, checkPermissionModeUnsafe),
     ).rejects.toBeInstanceOf(UnsafeClaudePermissionModeError);
   });
 });
@@ -190,13 +154,10 @@ describe("checkClaudePermissionMode", () => {
     },
   );
 
-  it.each(["default", "plan"])(
-    "is safe when permissions.defaultMode is %s",
-    (mode) => {
-      const dir = tempConfigDir({ permissions: { defaultMode: mode } });
-      expect(checkClaudePermissionMode(dir)).toMatchObject({ unsafe: false });
-    },
-  );
+  it.each(["default", "plan"])("is safe when permissions.defaultMode is %s", (mode) => {
+    const dir = tempConfigDir({ permissions: { defaultMode: mode } });
+    expect(checkClaudePermissionMode(dir)).toMatchObject({ unsafe: false });
+  });
 
   it("is unsafe when autoMode.environment is a populated array — auto-mode-setup was run", () => {
     const dir = tempConfigDir({

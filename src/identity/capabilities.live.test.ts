@@ -8,13 +8,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import {
-  contacts,
-  domains,
-  organizations,
-  roleGrants,
-  roleTiers,
-} from "../db/schema.js";
+import { contacts, domains, organizations, roleGrants, roleTiers } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
 import { resolveCapabilities } from "./capabilities.js";
 
@@ -77,10 +71,7 @@ beforeAll(async () => {
     ])
     .returning();
   const topLeadTierId = assertDefined(topLeadTier, "inserted top_lead tier").id;
-  const domainLeadTierId = assertDefined(
-    domainLeadTier,
-    "inserted domain_lead tier",
-  ).id;
+  const domainLeadTierId = assertDefined(domainLeadTier, "inserted domain_lead tier").id;
 
   await handle.db
     .insert(contacts)
@@ -119,33 +110,18 @@ afterAll(async () => {
 
 describe("resolveCapabilities (live)", () => {
   it("grants org-wide capabilities regardless of domain context", async () => {
-    const caps = await resolveCapabilities(
-      handle.db,
-      orgId,
-      topLeadJid,
-      web3DomainId,
-    );
+    const caps = await resolveCapabilities(handle.db, orgId, topLeadJid, web3DomainId);
     expect(caps.has("manage_roles")).toBe(true);
     expect(caps.has("organiser_scope")).toBe(true);
   });
 
   it("does not leak a domain-scoped grant into a different domain's context", async () => {
-    const caps = await resolveCapabilities(
-      handle.db,
-      orgId,
-      web3LeadJid,
-      designDomainId,
-    );
+    const caps = await resolveCapabilities(handle.db, orgId, web3LeadJid, designDomainId);
     expect(caps.has("memory_promote")).toBe(false);
   });
 
   it("applies a domain-scoped grant when the matching domain is asked about", async () => {
-    const caps = await resolveCapabilities(
-      handle.db,
-      orgId,
-      web3LeadJid,
-      web3DomainId,
-    );
+    const caps = await resolveCapabilities(handle.db, orgId, web3LeadJid, web3DomainId);
     expect(caps.has("memory_promote")).toBe(true);
   });
 
@@ -155,12 +131,7 @@ describe("resolveCapabilities (live)", () => {
   });
 
   it("drops an unrecognised capability key rather than including it", async () => {
-    const caps = await resolveCapabilities(
-      handle.db,
-      orgId,
-      web3LeadJid,
-      web3DomainId,
-    );
+    const caps = await resolveCapabilities(handle.db, orgId, web3LeadJid, web3DomainId);
     expect(Array.from(caps)).not.toContain("unknown_future_key");
   });
 
@@ -170,11 +141,7 @@ describe("resolveCapabilities (live)", () => {
   });
 
   it("returns an empty set for a contact with no grants at all", async () => {
-    const caps = await resolveCapabilities(
-      handle.db,
-      orgId,
-      toJid("919999999999@s.whatsapp.net"),
-    );
+    const caps = await resolveCapabilities(handle.db, orgId, toJid("919999999999@s.whatsapp.net"));
     expect(caps.size).toBe(0);
   });
 });

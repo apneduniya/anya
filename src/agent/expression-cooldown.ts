@@ -135,12 +135,7 @@ export async function loadRecentAnyaMessages(
   return db
     .select({ kind: messages.kind, body: messages.body })
     .from(messages)
-    .where(
-      and(
-        eq(messages.chatId, chatId),
-        eq(messages.senderJid, ANYA_CONTACT_JID),
-      ),
-    )
+    .where(and(eq(messages.chatId, chatId), eq(messages.senderJid, ANYA_CONTACT_JID)))
     .orderBy(desc(messages.sentAt))
     .limit(LOOKBACK_LIMIT);
 }
@@ -160,10 +155,7 @@ function messagesSinceLastMatch(
 export function computeExpressionBudget(
   recentMostRecentFirst: readonly RecentAnyaMessage[],
 ): ExpressionBudget {
-  const sinceSticker = messagesSinceLastMatch(
-    recentMostRecentFirst,
-    (m) => m.kind === "sticker",
-  );
+  const sinceSticker = messagesSinceLastMatch(recentMostRecentFirst, (m) => m.kind === "sticker");
   const sinceCatchphrase = messagesSinceLastMatch(recentMostRecentFirst, (m) =>
     CATCHPHRASE_PATTERN.test(m.body),
   );
@@ -184,14 +176,11 @@ export function computeExpressionBudget(
   ];
 
   return {
-    stickerAllowed:
-      sinceSticker === null || sinceSticker >= STICKER_COOLDOWN_MESSAGES,
+    stickerAllowed: sinceSticker === null || sinceSticker >= STICKER_COOLDOWN_MESSAGES,
     catchphraseAllowed:
-      sinceCatchphrase === null ||
-      sinceCatchphrase >= CATCHPHRASE_COOLDOWN_MESSAGES,
+      sinceCatchphrase === null || sinceCatchphrase >= CATCHPHRASE_COOLDOWN_MESSAGES,
     telepathyGagAllowed:
-      sinceTelepathyGag === null ||
-      sinceTelepathyGag >= TELEPATHY_GAG_COOLDOWN_MESSAGES,
+      sinceTelepathyGag === null || sinceTelepathyGag >= TELEPATHY_GAG_COOLDOWN_MESSAGES,
     recentlyUsedEmoji,
   };
 }
@@ -203,9 +192,7 @@ export function computeExpressionBudget(
 export function buildExpressionDirective(budget: ExpressionBudget): string {
   const line = (label: string, allowed: boolean): string =>
     `- ${label}: ${
-      allowed
-        ? "available"
-        : "not available this turn — used too recently in this chat"
+      allowed ? "available" : "not available this turn — used too recently in this chat"
     }`;
   const lines = [
     "[Expression availability this turn — computed by the system, not a request:",
@@ -278,10 +265,8 @@ export function enforceExpressionBudget(
   budget: ExpressionBudget,
 ): { readonly text: string; readonly sticker: StickerMood | null } {
   let result = text;
-  if (!budget.catchphraseAllowed)
-    result = stripPhrase(result, CATCHPHRASE_PATTERN);
-  if (!budget.telepathyGagAllowed)
-    result = stripPhrase(result, TELEPATHY_GAG_PATTERN);
+  if (!budget.catchphraseAllowed) result = stripPhrase(result, CATCHPHRASE_PATTERN);
+  if (!budget.telepathyGagAllowed) result = stripPhrase(result, TELEPATHY_GAG_PATTERN);
   // A single emoji character, not a phrase — remove just that character
   // wherever it appears, never the surrounding words (unlike the two
   // phrase-strips above, an emoji tic is rarely the only content of the
@@ -303,10 +288,7 @@ export function enforceExpressionBudget(
 /** Flat per-reply emoji ceiling — independent of every cooldown above.
  * Keeps the first `max` emoji encountered and drops the rest, rather than
  * dropping from the front, so an opening flourish isn't the one penalised. */
-export function capEmojiDensity(
-  text: string,
-  max: number = MAX_EMOJI_PER_REPLY,
-): string {
+export function capEmojiDensity(text: string, max: number = MAX_EMOJI_PER_REPLY): string {
   let count = 0;
   return collapseExtraWhitespace(
     text.replace(EMOJI_PATTERN, (match) => {

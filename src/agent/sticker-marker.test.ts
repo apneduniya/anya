@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STICKER_MOODS } from "./persona/stickers/manifest.js";
-import {
-  buildStickerInstruction,
-  extractStickerMarker,
-} from "./sticker-marker.js";
+import { buildStickerInstruction, extractStickerMarker } from "./sticker-marker.js";
 
 describe("extractStickerMarker", () => {
   it("returns the text unchanged and sticker: null when there's no marker", () => {
@@ -12,9 +9,7 @@ describe("extractStickerMarker", () => {
   });
 
   it("strips a valid marker and returns its mood", () => {
-    const result = extractStickerMarker(
-      "Anya found three tasks. [[sticker:excited]]",
-    );
+    const result = extractStickerMarker("Anya found three tasks. [[sticker:excited]]");
     expect(result.text).toBe("Anya found three tasks.");
     expect(result.sticker).toBe("excited");
   });
@@ -32,9 +27,7 @@ describe("extractStickerMarker", () => {
   });
 
   it("keeps only the first valid marker when more than one appears, but strips both", () => {
-    const result = extractStickerMarker(
-      "[[sticker:excited]] some text [[sticker:calm]]",
-    );
+    const result = extractStickerMarker("[[sticker:excited]] some text [[sticker:calm]]");
     expect(result.sticker).toBe("excited");
     expect(result.text).toBe("some text");
   });

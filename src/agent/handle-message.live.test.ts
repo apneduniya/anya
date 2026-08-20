@@ -81,31 +81,24 @@ function baseDeps(
   // exactly that pre-existing behaviour. Actual batching/debounce behavior
   // is covered by `message-batch.test.ts`, not here.
   let deps: MessageHandlerDeps;
-  const messageBatcher = createMessageBatcher(
-    batching.debounceMs,
-    batching.maxWaitMs,
-    (group) => {
-      const last = group.at(-1);
-      // `createMessageBatcher` never flushes an empty group, so this is a type
-      // guard rather than a reachable branch. It logs before returning because
-      // the messages in a flushed group have already been recorded by then: a
-      // bare `return` would drop a turn with no trace, which is worse than the
-      // TypeError the previous `!` would have thrown.
-      if (!last) {
-        log.error(
-          { batchSize: group.length },
-          "batcher flushed an empty group — dropping the turn",
-        );
-        return;
-      }
-      const chatId = last.message.chatId;
-      void messageQueue
-        .enqueue(chatId, () => processTurnForBatch(deps, group))
-        .catch((err: unknown) => {
-          log.error({ err, chatId }, "agent turn failed (batched flush)");
-        });
-    },
-  );
+  const messageBatcher = createMessageBatcher(batching.debounceMs, batching.maxWaitMs, (group) => {
+    const last = group.at(-1);
+    // `createMessageBatcher` never flushes an empty group, so this is a type
+    // guard rather than a reachable branch. It logs before returning because
+    // the messages in a flushed group have already been recorded by then: a
+    // bare `return` would drop a turn with no trace, which is worse than the
+    // TypeError the previous `!` would have thrown.
+    if (!last) {
+      log.error({ batchSize: group.length }, "batcher flushed an empty group — dropping the turn");
+      return;
+    }
+    const chatId = last.message.chatId;
+    void messageQueue
+      .enqueue(chatId, () => processTurnForBatch(deps, group))
+      .catch((err: unknown) => {
+        log.error({ err, chatId }, "agent turn failed (batched flush)");
+      });
+  });
 
   deps = {
     db: handle.db,
@@ -126,9 +119,7 @@ function baseDeps(
     configuredCreatorJids: new Set(),
     pipedream: null,
     mintPipedreamToken: () =>
-      Promise.reject(
-        new Error("mintPipedreamToken should not be called: pipedream is null"),
-      ),
+      Promise.reject(new Error("mintPipedreamToken should not be called: pipedream is null")),
     mcpAccountSource: null,
     defaultCountry: "IN",
     mainModel: "claude-sonnet-5",
@@ -246,9 +237,7 @@ async function flushUntil(
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error(
-    `flushUntil timed out after ${timeoutMs}ms waiting for: ${what}`,
-  );
+  throw new Error(`flushUntil timed out after ${timeoutMs}ms waiting for: ${what}`);
 }
 
 /**
@@ -313,9 +302,7 @@ afterAll(async () => {
   // fixture numbering space these files use (see `vitest.live.config.ts`)
   // makes "clean up your own contacts" the wrong instinct: a contact row is
   // harmless to leave, a deleted one another file still references is not.
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.close();
 });
 
@@ -325,10 +312,7 @@ describe("handleIncomingMessage", () => {
     await transport.start();
     const { factory } = createFakeRockySession({ events: [] });
 
-    handleIncomingMessage(
-      baseDeps(transport, factory),
-      groupMessage({ chatId: outsideGroupJid }),
-    );
+    handleIncomingMessage(baseDeps(transport, factory), groupMessage({ chatId: outsideGroupJid }));
     await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
@@ -358,10 +342,7 @@ describe("handleIncomingMessage", () => {
     const { factory } = createFakeRockySession({ events });
 
     handleIncomingMessage(baseDeps(transport, factory), groupMessage());
-    await flushUntil(
-      () => transport.sentMessages.length >= 1,
-      "transport.sentMessages to reach 1",
-    );
+    await flushUntil(() => transport.sentMessages.length >= 1, "transport.sentMessages to reach 1");
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya says hi.");
@@ -455,18 +436,11 @@ describe("handleIncomingMessage", () => {
       const recorded = await handle.db
         .select({ body: messages.body })
         .from(messages)
-        .where(
-          and(
-            eq(messages.chatId, groupJid),
-            inArray(messages.body, ["yes", "go ahead"]),
-          ),
-        );
+        .where(and(eq(messages.chatId, groupJid), inArray(messages.body, ["yes", "go ahead"])));
       expect(recorded).toHaveLength(2);
     } finally {
       if (pending)
-        await handle.db
-          .delete(pendingConfirmations)
-          .where(eq(pendingConfirmations.id, pending.id));
+        await handle.db.delete(pendingConfirmations).where(eq(pendingConfirmations.id, pending.id));
     }
   }, 30_000);
 
@@ -486,14 +460,8 @@ describe("handleIncomingMessage", () => {
       ];
       const { factory } = createFakeRockySession({ events });
 
-      handleIncomingMessage(
-        baseDeps(transport, factory),
-        groupMessage({ readReceiptKey }),
-      );
-      await flushUntil(
-        () => transport.markedRead.length >= 1,
-        "transport.markedRead to reach 1",
-      );
+      handleIncomingMessage(baseDeps(transport, factory), groupMessage({ readReceiptKey }));
+      await flushUntil(() => transport.markedRead.length >= 1, "transport.markedRead to reach 1");
 
       expect(transport.markedRead).toEqual([readReceiptKey]);
     });
@@ -525,10 +493,7 @@ describe("handleIncomingMessage", () => {
       ];
       const { factory } = createFakeRockySession({ events });
 
-      handleIncomingMessage(
-        baseDeps(transport, factory),
-        groupMessage({ readReceiptKey: null }),
-      );
+      handleIncomingMessage(baseDeps(transport, factory), groupMessage({ readReceiptKey: null }));
       await flushUntil(
         () => transport.sentMessages.length >= 1,
         "transport.sentMessages to reach 1",
@@ -605,9 +570,7 @@ describe("handleIncomingMessage", () => {
     for (const [i, sent] of transport.sentMessages.entries()) {
       expect(sent.chatId).toBe(groupJid);
       expect(sent.text.length).toBeLessThanOrEqual(4020); // MAX_CHARS_PER_CHUNK + marker room
-      expect(sent.text).toMatch(
-        new RegExp(`^\\(${i + 1}/${transport.sentMessages.length}\\) `),
-      );
+      expect(sent.text).toMatch(new RegExp(`^\\(${i + 1}/${transport.sentMessages.length}\\) `));
     }
     // No content dropped or duplicated across the split, even at whatever
     // paragraph boundary each cut landed on — checked on the whitespace-
@@ -631,10 +594,7 @@ describe("handleIncomingMessage", () => {
     ];
     const { factory } = createFakeRockySession({ events });
 
-    handleIncomingMessage(
-      baseDeps(transport, factory, { dryRun: true }),
-      groupMessage(),
-    );
+    handleIncomingMessage(baseDeps(transport, factory, { dryRun: true }), groupMessage());
     await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
@@ -691,10 +651,7 @@ describe("handleIncomingMessage", () => {
         isCommand: true,
       }),
     );
-    await flushUntil(
-      () => transport.sentMessages.length >= 1,
-      "transport.sentMessages to reach 1",
-    );
+    await flushUntil(() => transport.sentMessages.length >= 1, "transport.sentMessages to reach 1");
 
     expect(transport.sentMessages).toHaveLength(1);
   });
@@ -732,10 +689,7 @@ describe("handleIncomingMessage", () => {
         isCommand: true,
       }),
     );
-    await flushUntil(
-      () => transport.sentMessages.length >= 1,
-      "transport.sentMessages to reach 1",
-    );
+    await flushUntil(() => transport.sentMessages.length >= 1, "transport.sentMessages to reach 1");
 
     expect(transport.sentMessages).toHaveLength(1);
   });
@@ -756,10 +710,7 @@ describe("handleIncomingMessage", () => {
     // The sticker is a *second* send, after the text — polling on the text alone
     // returns while the sticker is still in flight, which then reads as "no
     // sticker was sent" and is indistinguishable from a real regression.
-    await flushUntil(
-      () => transport.sentStickers.length >= 1,
-      "transport.sentStickers to reach 1",
-    );
+    await flushUntil(() => transport.sentStickers.length >= 1, "transport.sentStickers to reach 1");
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya found three tasks.");
@@ -793,10 +744,7 @@ describe("handleIncomingMessage", () => {
     ];
     const { factory } = createFakeRockySession({ events });
 
-    handleIncomingMessage(
-      baseDeps(transport, factory, { dryRun: true }),
-      groupMessage(),
-    );
+    handleIncomingMessage(baseDeps(transport, factory, { dryRun: true }), groupMessage());
     await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
@@ -822,10 +770,7 @@ describe("handleIncomingMessage", () => {
         },
       }),
     );
-    await flushUntil(
-      () => transport.sentMessages.length >= 1,
-      "transport.sentMessages to reach 1",
-    );
+    await flushUntil(() => transport.sentMessages.length >= 1, "transport.sentMessages to reach 1");
 
     expect(transport.sentMessages).toHaveLength(1);
     expect(transport.sentMessages[0]?.text).toBe("Anya sees a picture!");
@@ -834,9 +779,7 @@ describe("handleIncomingMessage", () => {
   describe("voice-note transcription (plan 0005 Phase 8)", () => {
     function voiceNoteMessage(
       overrides: Partial<InboundMessage> = {},
-      voiceNoteOverrides: Partial<
-        NonNullable<InboundMessage["voiceNote"]>
-      > = {},
+      voiceNoteOverrides: Partial<NonNullable<InboundMessage["voiceNote"]>> = {},
     ): InboundMessage {
       return groupMessage({
         text: null,
@@ -875,9 +818,7 @@ describe("handleIncomingMessage", () => {
       );
 
       expect(transport.sentMessages).toHaveLength(1);
-      expect(transport.sentMessages[0]?.text).toBe(
-        "Got it, I'll add that to the agenda.",
-      );
+      expect(transport.sentMessages[0]?.text).toBe("Got it, I'll add that to the agenda.");
 
       // Archived exactly like typed text — plan 0001 §4.2's already-settled
       // "a transcript gets no special treatment" reasoning, made concrete:
@@ -1156,10 +1097,7 @@ describe("handleIncomingMessage", () => {
         },
       ]);
 
-      const toolName = qualifyMcpTool(
-        pipedreamServerName(connection.id),
-        "list_items",
-      );
+      const toolName = qualifyMcpTool(pipedreamServerName(connection.id), "list_items");
       const permissionRequest = [
         { id: "req-1" as const, kind: "tool" as const, toolName, input: {} },
       ];
@@ -1201,9 +1139,7 @@ describe("handleIncomingMessage", () => {
           groupMessage({ chatId: web3Group.jid, senderJid: web3Jid }),
         );
         await flushQuiet();
-        expect(recorder.permissionExchanges[0]?.decision.behavior).toBe(
-          "allow",
-        );
+        expect(recorder.permissionExchanges[0]?.decision.behavior).toBe("allow");
       }
 
       // From the plain (org-wide) test group: the connection's scope does not
@@ -1246,10 +1182,7 @@ describe("[[retract]] — unsending a leak", () => {
     handleIncomingMessage(baseDeps(transport, leak.factory), groupMessage());
     // Poll for the leak's own send rather than sleeping past it: the retract turn
     // below can only find a run to delete once this message is recorded.
-    await flushUntil(
-      () => transport.sentMessages.length >= 1,
-      "the leak to be sent",
-    );
+    await flushUntil(() => transport.sentMessages.length >= 1, "the leak to be sent");
 
     const retract = createFakeRockySession({
       events: [
@@ -1273,10 +1206,7 @@ describe("[[retract]] — unsending a leak", () => {
     // note" were both just reads that arrived early. The sibling test that polls
     // `deletedMessages` passed throughout, which is what made this look like a
     // product bug rather than a racing assertion.
-    await flushUntil(
-      () => transport.sentMessages.length >= 2,
-      "the retract turn's reply",
-    );
+    await flushUntil(() => transport.sentMessages.length >= 2, "the retract turn's reply");
     return marker;
   }
 
@@ -1309,9 +1239,7 @@ describe("[[retract]] — unsending a leak", () => {
       .from(messages)
       .where(eq(messages.chatId, groupJid));
 
-    const retracted = rows.filter(
-      (r) => r.retractedAt !== null && (r.body ?? "").includes(marker),
-    );
+    const retracted = rows.filter((r) => r.retractedAt !== null && (r.body ?? "").includes(marker));
     expect(retracted).toHaveLength(1);
     // Deliberately still readable: retraction removes it from WhatsApp, not
     // from the record, or "delete that" becomes a way to erase what Anya
@@ -1346,10 +1274,7 @@ describe("[[retract]] — unsending a leak", () => {
     // Waits for the *older* turn's own reply, not for a deletion — nothing has
     // been retracted at this point, and polling for one here waited out the
     // whole timeout.
-    await flushUntil(
-      () => transport.sentMessages.length >= 1,
-      "the older turn's reply",
-    );
+    await flushUntil(() => transport.sentMessages.length >= 1, "the older turn's reply");
 
     await leakThenRetract(transport);
     await flushUntil(

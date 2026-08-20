@@ -21,8 +21,6 @@ export type WorkspaceToolClassification = "read" | "write";
 
 const READ_TOOLS = new Set(["list_files", "read_file"]);
 
-export function classifyWorkspaceTool(
-  toolName: string,
-): WorkspaceToolClassification {
+export function classifyWorkspaceTool(toolName: string): WorkspaceToolClassification {
   return READ_TOOLS.has(toolName) ? "read" : "write";
 }

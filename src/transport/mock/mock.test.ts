@@ -26,11 +26,8 @@ runWhatsAppTransportContract("mock", () => createMockTransport(testSeed()));
 describe("createMockTransport (mock-specific driver surface)", () => {
   it("delivers receiveMessage to every onMessage subscriber, with sender name resolved from the seed", async () => {
     const transport = createMockTransport(testSeed());
-    const received: Array<{ senderName: string | null; text: string | null }> =
-      [];
-    transport.onMessage((m) =>
-      received.push({ senderName: m.senderName, text: m.text }),
-    );
+    const received: Array<{ senderName: string | null; text: string | null }> = [];
+    transport.onMessage((m) => received.push({ senderName: m.senderName, text: m.text }));
 
     transport.receiveMessage({
       senderJid: priyaJid,
@@ -66,9 +63,7 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     await transport.start();
     await transport.send(groupJid, "hi there");
 
-    expect(transport.sentMessages).toEqual([
-      { chatId: groupJid, text: "hi there" },
-    ]);
+    expect(transport.sentMessages).toEqual([{ chatId: groupJid, text: "hi there" }]);
 
     const participants = await transport.getGroupParticipants(groupJid);
     expect(participants).toEqual([{ jid: priyaJid, isAdmin: true }]);
@@ -192,8 +187,7 @@ describe("createMockTransport (mock-specific driver surface)", () => {
       text: "Rahul, that's still wrong",
     });
 
-    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
-      [];
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> = [];
     transport.onMessage((m) => {
       m.repliedTo?.().then((r) => received.push(r));
     });
@@ -206,15 +200,12 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(received).toEqual([
-      { isFromMe: false, text: "Rahul, that's still wrong" },
-    ]);
+    expect(received).toEqual([{ isFromMe: false, text: "Rahul, that's still wrong" }]);
   });
 
   it("resolves repliedTo to null when no replyTo was given at all", async () => {
     const transport = createMockTransport(testSeed());
-    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
-      [];
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> = [];
     transport.onMessage((m) => {
       m.repliedTo?.().then((r) => received.push(r));
     });
@@ -231,8 +222,7 @@ describe("createMockTransport (mock-specific driver surface)", () => {
 
   it("resolves repliedTo to null for an out-of-range index — a REPL typo, not a crash", async () => {
     const transport = createMockTransport(testSeed());
-    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
-      [];
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> = [];
     transport.onMessage((m) => {
       m.repliedTo?.().then((r) => received.push(r));
     });
@@ -252,10 +242,7 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     const otherGroupJid = toJid("999900000002@g.us");
     const transport = createMockTransport({
       contacts: testSeed().contacts,
-      groups: [
-        ...testSeed().groups,
-        { jid: otherGroupJid, name: "Other Group", participants: [] },
-      ],
+      groups: [...testSeed().groups, { jid: otherGroupJid, name: "Other Group", participants: [] }],
     });
     transport.receiveMessage({
       senderJid: priyaJid,
@@ -268,8 +255,7 @@ describe("createMockTransport (mock-specific driver surface)", () => {
       text: "in the other group",
     });
 
-    const received: Array<{ isFromMe: boolean; text: string | null } | null> =
-      [];
+    const received: Array<{ isFromMe: boolean; text: string | null } | null> = [];
     transport.onMessage((m) => {
       m.repliedTo?.().then((r) => received.push(r));
     });

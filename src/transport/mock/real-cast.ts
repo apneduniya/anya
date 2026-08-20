@@ -20,12 +20,7 @@
  */
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Db } from "../../db/index.js";
-import {
-  chapterGroups,
-  contacts,
-  directoryProfiles,
-  groupParticipants,
-} from "../../db/schema.js";
+import { chapterGroups, contacts, directoryProfiles, groupParticipants } from "../../db/schema.js";
 import { toJid } from "../jid.js";
 import type { MockContact, MockGroup } from "./index.js";
 
@@ -85,12 +80,7 @@ export async function loadRealGroups(
         isAdmin: groupParticipants.isAdmin,
       })
       .from(groupParticipants)
-      .where(
-        and(
-          eq(groupParticipants.groupJid, group.jid),
-          isNull(groupParticipants.leftAt),
-        ),
-      );
+      .where(and(eq(groupParticipants.groupJid, group.jid), isNull(groupParticipants.leftAt)));
     result.push({
       jid: toJid(group.jid),
       name: group.label,

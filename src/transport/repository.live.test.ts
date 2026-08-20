@@ -117,17 +117,9 @@ describe("recordInboundMessage (live)", () => {
   });
 
   it("never resets waAdmin, which identity/sync.ts owns exclusively", async () => {
-    await handle.db
-      .update(contacts)
-      .set({ waAdmin: true })
-      .where(eq(contacts.jid, senderJid));
+    await handle.db.update(contacts).set({ waAdmin: true }).where(eq(contacts.jid, senderJid));
 
-    await recordInboundMessage(
-      handle.db,
-      () => new Date(),
-      makeMessage(),
-      "zaileys",
-    );
+    await recordInboundMessage(handle.db, () => new Date(), makeMessage(), "zaileys");
 
     const contact = await handle.db.query.contacts.findFirst({
       where: eq(contacts.jid, senderJid),
@@ -233,10 +225,7 @@ describe("recordOutboundMessage (live)", () => {
       sourceVendor: "zaileys",
     });
 
-    const rows = await handle.db
-      .select()
-      .from(messages)
-      .where(eq(messages.chatId, outboundChatId));
+    const rows = await handle.db.select().from(messages).where(eq(messages.chatId, outboundChatId));
     const fromAnya = rows.filter((r) => r.senderJid === ANYA_CONTACT_JID);
     expect(fromAnya).toHaveLength(1);
     expect(fromAnya[0]?.body).toBe("3 open: venue, speakers, swag.");
@@ -272,9 +261,7 @@ describe("isContinuationOfAnyaReply (live)", () => {
   const otherSenderJid = toJid("919876500001@s.whatsapp.net");
 
   afterAll(async () => {
-    await handle.db
-      .delete(messages)
-      .where(eq(messages.chatId, continuationChatId));
+    await handle.db.delete(messages).where(eq(messages.chatId, continuationChatId));
     await handle.db.delete(contacts).where(eq(contacts.jid, otherSenderJid));
   });
 
@@ -389,13 +376,7 @@ describe("isContinuationOfAnyaReply (live)", () => {
 
   it("is false unconditionally when excludeMessageIds is empty — a deduplicated redelivery has nothing to exclude", async () => {
     await expect(
-      isContinuationOfAnyaReply(
-        handle.db,
-        continuationChatId,
-        senderJid,
-        new Date(0),
-        [],
-      ),
+      isContinuationOfAnyaReply(handle.db, continuationChatId, senderJid, new Date(0), []),
     ).resolves.toBe(false);
   });
 

@@ -89,10 +89,7 @@ async function listFiles(root: string): Promise<readonly string[]> {
  * written to yet (`getOrCreateWorkspaceId` doesn't create the directory;
  * only a first `store.put` does) is a normal case, not a failure.
  */
-export async function buildWorkspaceSnapshot(
-  root: string,
-  log?: Logger,
-): Promise<Buffer> {
+export async function buildWorkspaceSnapshot(root: string, log?: Logger): Promise<Buffer> {
   const files = await listFiles(root);
   const entries: SnapshotEntry[] = [];
   for (const relativePath of files) {
@@ -102,9 +99,7 @@ export async function buildWorkspaceSnapshot(
       contentBase64: data.toString("base64"),
     });
   }
-  const snapshot = await gzipAsync(
-    Buffer.from(JSON.stringify(entries), "utf8"),
-  );
+  const snapshot = await gzipAsync(Buffer.from(JSON.stringify(entries), "utf8"));
   log?.info(
     { fileCount: files.length, gzippedBytes: snapshot.length },
     "workspace: snapshot built",
@@ -174,10 +169,7 @@ export async function restoreWorkspaceSnapshot(
 
   for (const { absolutePath, entry } of resolved) {
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(
-      absolutePath,
-      Buffer.from(entry.contentBase64, "base64"),
-    );
+    await fs.writeFile(absolutePath, Buffer.from(entry.contentBase64, "base64"));
   }
   log?.info({ fileCount: resolved.length }, "workspace: snapshot restored");
 }

@@ -327,9 +327,10 @@ export async function extractMemoriesFromTurn(
   // Most recent first, capped — see SUPERSEDE_CANDIDATE_LIMIT. `getOwnRecord`
   // already returns newest-first, so slicing keeps the rows most likely to be
   // contradicted by something said today.
-  const existing = (
-    await getOwnRecord(db, input.senderJid, input.turn)
-  ).rows.slice(0, SUPERSEDE_CANDIDATE_LIMIT);
+  const existing = (await getOwnRecord(db, input.senderJid, input.turn)).rows.slice(
+    0,
+    SUPERSEDE_CANDIDATE_LIMIT,
+  );
   const existingIds = idsOf(existing);
 
   let outcome;
@@ -415,9 +416,7 @@ export async function extractMemoriesFromTurn(
     // alone, not `authoredByJid` — verified, not assumed) — that is the
     // "denial supersedes it" behaviour, and it needs no special case here.
     const targetId =
-      !isThirdParty &&
-      candidate.supersedesId !== null &&
-      existingIds.has(candidate.supersedesId)
+      !isThirdParty && candidate.supersedesId !== null && existingIds.has(candidate.supersedesId)
         ? candidate.supersedesId
         : null;
 
@@ -441,13 +440,9 @@ export async function extractMemoriesFromTurn(
     // a low-confidence read of a contradiction is not evidence the old row is
     // still correct — it's just a less certain reading of the new one. The
     // shared-row exception above is the only thing gating supersession here.
-    let supersede:
-      | { id: string; allowedSupersedeIds: ReadonlySet<string> }
-      | undefined;
+    let supersede: { id: string; allowedSupersedeIds: ReadonlySet<string> } | undefined;
     if (targetId !== null) {
-      const grants = (await loadGrantsFor(db, "memory", [targetId])).get(
-        targetId,
-      );
+      const grants = (await loadGrantsFor(db, "memory", [targetId])).get(targetId);
       if (grants && grants.length > 0) {
         kept.push({
           keptId: targetId,
@@ -467,9 +462,7 @@ export async function extractMemoriesFromTurn(
     // describe the extracted statement ("Prefers async written updates"), not
     // the raw chat line it came from, or recall would be matching against
     // phrasing the row does not contain.
-    const embedding = deps.embedder
-      ? await deps.embedder.embed(candidate.content)
-      : null;
+    const embedding = deps.embedder ? await deps.embedder.embed(candidate.content) : null;
 
     // Plan 0006 D2: composite confidence is the MINIMUM of its inputs, never
     // an optimistic blend — a third-party attribution is never more certain

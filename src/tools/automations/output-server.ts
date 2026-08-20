@@ -27,20 +27,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
-import {
-  ANYA_CONTACT_JID,
-  recordOutboundMessage,
-} from "../../transport/repository.js";
+import { ANYA_CONTACT_JID, recordOutboundMessage } from "../../transport/repository.js";
 import { insertMemory } from "../../memory/repository.js";
 import type { Logger } from "../../lib/logger.js";
 import type { Jid, WhatsAppTransport } from "../../transport/types.js";
 
 export const AUTOMATION_OUTPUT_MCP_SERVER_NAME = "automation_output";
 
-export const AUTOMATION_OUTPUT_TOOL_NAMES = [
-  "create_document",
-  "post_to_group",
-] as const;
+export const AUTOMATION_OUTPUT_TOOL_NAMES = ["create_document", "post_to_group"] as const;
 
 export interface AutomationOutputServerInput {
   readonly db: Db;
@@ -173,9 +167,7 @@ export async function startAutomationOutputServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    throw new Error(
-      "startAutomationOutputServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startAutomationOutputServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

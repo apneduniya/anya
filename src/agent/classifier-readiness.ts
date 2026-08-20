@@ -60,11 +60,7 @@ export async function checkClassifierReadiness(
   if (config.apiKey.length === 0) {
     deps.log.warn(
       {
-        affected: [
-          "memory extraction",
-          "write-confirmation gate",
-          "relevance classifier",
-        ],
+        affected: ["memory extraction", "write-confirmation gate", "relevance classifier"],
       },
       "agent: OPENAI_API_KEY is not set — Anya will reply normally (her main " +
         "session uses the claude CLI) but will NOT remember anything, and no " +

@@ -62,23 +62,17 @@ export function runWhatsAppTransportContract(
     it("send() resolves with a providerMessageId once connected", async () => {
       const transport = makeAdapter();
       await transport.start();
-      const result = await transport.send(
-        targetChatJid,
-        "contract test message",
-      );
+      const result = await transport.send(targetChatJid, "contract test message");
       expect(result).toHaveProperty("providerMessageId");
       expect(
-        result.providerMessageId === null ||
-          typeof result.providerMessageId === "string",
+        result.providerMessageId === null || typeof result.providerMessageId === "string",
       ).toBe(true);
       await transport.stop();
     });
 
     it("send() rejects rather than hanging when the transport is not connected", async () => {
       const transport = makeAdapter();
-      await expect(
-        transport.send(targetChatJid, "should fail"),
-      ).rejects.toBeInstanceOf(Error);
+      await expect(transport.send(targetChatJid, "should fail")).rejects.toBeInstanceOf(Error);
     });
 
     it("sendSticker() resolves with a providerMessageId once connected", async () => {
@@ -90,17 +84,16 @@ export function runWhatsAppTransportContract(
       );
       expect(result).toHaveProperty("providerMessageId");
       expect(
-        result.providerMessageId === null ||
-          typeof result.providerMessageId === "string",
+        result.providerMessageId === null || typeof result.providerMessageId === "string",
       ).toBe(true);
       await transport.stop();
     });
 
     it("sendSticker() rejects rather than hanging when the transport is not connected", async () => {
       const transport = makeAdapter();
-      await expect(
-        transport.sendSticker(targetChatJid, Buffer.from("x")),
-      ).rejects.toBeInstanceOf(Error);
+      await expect(transport.sendSticker(targetChatJid, Buffer.from("x"))).rejects.toBeInstanceOf(
+        Error,
+      );
     });
 
     it("sendAttachment() resolves with a providerMessageId once connected", async () => {
@@ -115,8 +108,7 @@ export function runWhatsAppTransportContract(
       );
       expect(result).toHaveProperty("providerMessageId");
       expect(
-        result.providerMessageId === null ||
-          typeof result.providerMessageId === "string",
+        result.providerMessageId === null || typeof result.providerMessageId === "string",
       ).toBe(true);
       await transport.stop();
     });
@@ -124,12 +116,7 @@ export function runWhatsAppTransportContract(
     it("sendAttachment() rejects rather than hanging when the transport is not connected", async () => {
       const transport = makeAdapter();
       await expect(
-        transport.sendAttachment(
-          targetChatJid,
-          "document",
-          Buffer.from("x"),
-          "application/pdf",
-        ),
+        transport.sendAttachment(targetChatJid, "document", Buffer.from("x"), "application/pdf"),
       ).rejects.toBeInstanceOf(Error);
     });
 

@@ -32,10 +32,7 @@ if (config.model.openaiApiKey.length === 0) {
 }
 
 const handle = await connect(config.databaseUrl);
-const embedder = createOpenAiEmbedder(
-  { apiKey: config.model.openaiApiKey },
-  { log },
-);
+const embedder = createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log });
 
 try {
   const pending = await handle.db

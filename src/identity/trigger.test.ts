@@ -40,16 +40,10 @@ describe("isTriggered", () => {
   });
 
   it("is true when both signals are set", () => {
-    expect(isTriggered(fixture({ isMentioned: true, isCommand: true }))).toBe(
-      true,
-    );
+    expect(isTriggered(fixture({ isMentioned: true, isCommand: true }))).toBe(true);
   });
 
   it("does not do its own string matching — a message merely containing '/' with isCommand false is not triggered", () => {
-    expect(
-      isTriggered(
-        fixture({ text: "the date is 14/09/2026", isCommand: false }),
-      ),
-    ).toBe(false);
+    expect(isTriggered(fixture({ text: "the date is 14/09/2026", isCommand: false }))).toBe(false);
   });
 });

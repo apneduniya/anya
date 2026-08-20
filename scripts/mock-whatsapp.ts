@@ -50,10 +50,7 @@ import {
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
 import { handleDeletedMessage } from "../src/agent/handle-delete.js";
-import {
-  createRockyProxy,
-  resolveDefaultProvider,
-} from "../src/agent/rocky/index.js";
+import { createRockyProxy, resolveDefaultProvider } from "../src/agent/rocky/index.js";
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
@@ -62,33 +59,19 @@ import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { createChatMessageQueue } from "../src/agent/message-queue.js";
 import { createMessageBatcher } from "../src/agent/message-batch.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
-import {
-  createR2AttachmentStore,
-  isR2Configured,
-} from "../src/attachments/r2.js";
+import { createR2AttachmentStore, isR2Configured } from "../src/attachments/r2.js";
 import { createOpenAiEmbedder } from "../src/embeddings/index.js";
 import { createOpenAiTranscriber } from "../src/voice/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
-import {
-  getChapterGroups,
-  getOrganization,
-  syncGroupParticipants,
-} from "../src/identity/index.js";
+import { getChapterGroups, getOrganization, syncGroupParticipants } from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
 import { ANYA_CONTACT_JID } from "../src/transport/repository.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import type { MockContact, MockGroup } from "../src/transport/mock/index.js";
-import {
-  loadRealContacts,
-  loadRealGroups,
-} from "../src/transport/mock/real-cast.js";
+import { loadRealContacts, loadRealGroups } from "../src/transport/mock/real-cast.js";
 import type { Jid } from "../src/transport/jid.js";
-import {
-  mockContacts,
-  mockGroups,
-  seedMockEnvironment,
-} from "../src/transport/mock/fixtures.js";
+import { mockContacts, mockGroups, seedMockEnvironment } from "../src/transport/mock/fixtures.js";
 
 const SOURCE_VENDOR = "mock";
 
@@ -102,10 +85,7 @@ const SOURCE_VENDOR = "mock";
  * `createReplyToAnyaRule` uses to skip its classifier call outright when
  * someone else was explicitly tagged.
  */
-function deriveMentionedJids(
-  text: string,
-  people: ReturnType<typeof mockContacts>,
-): Jid[] {
+function deriveMentionedJids(text: string, people: ReturnType<typeof mockContacts>): Jid[] {
   const jids: Jid[] = [];
   for (const match of text.matchAll(/@(\w+)/g)) {
     const token = match[1];
@@ -114,9 +94,7 @@ function deriveMentionedJids(
       jids.push(ANYA_CONTACT_JID);
       continue;
     }
-    const person = people.find(
-      (p) => p.pushName.toLowerCase() === token.toLowerCase(),
-    );
+    const person = people.find((p) => p.pushName.toLowerCase() === token.toLowerCase());
     if (person) jids.push(person.jid);
   }
   return jids;
@@ -137,9 +115,7 @@ function printCast(
   });
   process.stdout.write("\nMock chats:\n");
   process.stdout.write(`  g. ${group.name} (group)\n`);
-  process.stdout.write(
-    `  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`,
-  );
+  process.stdout.write(`  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`);
   process.stdout.write(
     "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :delete <N>  :reply <N|aN> <text>  :help  :quit\n" +
       "  :tick runs one scheduler pass now (plan 0004 — due/pending automations fire immediately,\n" +
@@ -191,10 +167,7 @@ async function main(): Promise<void> {
   // why mixing the two once real data exists is worth avoiding entirely,
   // not just labelling clearly.
   process.stdout.write("Resolving mock environment...\n");
-  const existingOrganization = await getOrganization(
-    db,
-    config.organizationSlug,
-  );
+  const existingOrganization = await getOrganization(db, config.organizationSlug);
 
   let organization: NonNullable<typeof existingOrganization>;
   let people: readonly MockContact[];
@@ -243,8 +216,7 @@ async function main(): Promise<void> {
   // mode: whoever the real ANYA_ORGANISER_DM_JID names, falling back to the
   // first real person if that JID isn't in this organization's own roster.
   const organiserDm = existingOrganization
-    ? (people.find((p) => p.jid === config.whatsapp.organiserDmJid) ??
-      people[0])
+    ? (people.find((p) => p.jid === config.whatsapp.organiserDmJid) ?? people[0])
     : people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one person");
 
@@ -260,8 +232,11 @@ async function main(): Promise<void> {
   }
 
   const configuredGroups = await getChapterGroups(db, organization.id, log);
-  const { rules: groupTriggerRules, volumeTracker } =
-    await buildGroupTriggerSetup(config, { clock: systemClock, log, db });
+  const { rules: groupTriggerRules, volumeTracker } = await buildGroupTriggerSetup(config, {
+    clock: systemClock,
+    log,
+    db,
+  });
 
   // Real R2 if configured, same as production (ADR 0012: this environment
   // is "real Claude, real Notion, real DB, mocked WhatsApp only") — though
@@ -274,9 +249,7 @@ async function main(): Promise<void> {
     bucketName: config.attachments.r2BucketName,
     endpoint: config.attachments.r2Endpoint,
   };
-  const attachmentStore = isR2Configured(r2Config)
-    ? createR2AttachmentStore(r2Config)
-    : null;
+  const attachmentStore = isR2Configured(r2Config) ? createR2AttachmentStore(r2Config) : null;
 
   // ADR 0014: the only place an embedding vendor is chosen. `null` when
   // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram
@@ -304,12 +277,7 @@ async function main(): Promise<void> {
       }
     : null;
   const mcpAccountSource = pipedreamConfig
-    ? createPipedreamAccountSource(
-        pipedreamConfig,
-        mintAccessToken,
-        config.nodeEnv,
-        log,
-      )
+    ? createPipedreamAccountSource(pipedreamConfig, mintAccessToken, config.nodeEnv, log)
     : null;
 
   const messageQueue = createChatMessageQueue();
@@ -430,11 +398,7 @@ async function main(): Promise<void> {
   process.stdout.write(
     `NOTE: trigger rules in this session — ${groupTriggerRules.length} rule(s): ` +
       "mention/command (always), " +
-      `${
-        config.relevance.nameKeywordEnabled
-          ? "name-keyword (on), "
-          : "name-keyword (off), "
-      }` +
+      `${config.relevance.nameKeywordEnabled ? "name-keyword (on), " : "name-keyword (off), "}` +
       `relevance classifier (${
         config.relevance.enabled
           ? "on"
@@ -472,9 +436,7 @@ async function main(): Promise<void> {
     return `[${activePerson?.pushName} → ${activeChatLabel}] > `;
   }
 
-  process.stdout.write(
-    `Acting as ${activePerson.pushName}, sending into ${activeChatLabel}.\n\n`,
-  );
+  process.stdout.write(`Acting as ${activePerson.pushName}, sending into ${activeChatLabel}.\n\n`);
 
   let running = true;
   while (running) {
@@ -502,9 +464,7 @@ async function main(): Promise<void> {
           break;
         case "people":
           people.forEach((p, i) =>
-            process.stdout.write(
-              `  ${i + 1}. ${p.pushName.padEnd(10)} ${p.jid}\n`,
-            ),
+            process.stdout.write(`  ${i + 1}. ${p.pushName.padEnd(10)} ${p.jid}\n`),
           );
           break;
         case "chats":
@@ -541,9 +501,7 @@ async function main(): Promise<void> {
           }).catch((err: unknown) => {
             process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
           });
-          process.stdout.write(
-            "Tick done — check automation_runs / list_automations.\n",
-          );
+          process.stdout.write("Tick done — check automation_runs / list_automations.\n");
           break;
         }
         case "chat": {
@@ -593,14 +551,9 @@ async function main(): Promise<void> {
             break;
           }
           const isAnyaTarget = target.toLowerCase().startsWith("a");
-          const index = Number.parseInt(
-            isAnyaTarget ? target.slice(1) : target,
-            10,
-          );
+          const index = Number.parseInt(isAnyaTarget ? target.slice(1) : target, 10);
           if (Number.isNaN(index)) {
-            process.stdout.write(
-              `Invalid reply target: "${target}". Try :help.\n`,
-            );
+            process.stdout.write(`Invalid reply target: "${target}". Try :help.\n`);
             break;
           }
           transport.receiveMessage({

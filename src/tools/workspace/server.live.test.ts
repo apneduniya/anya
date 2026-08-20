@@ -26,10 +26,7 @@ import { createLogger } from "../../lib/logger.js";
 import type { Asker } from "../../scope/types.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
-import {
-  startWorkspaceToolServer,
-  type WorkspaceToolServerHandle,
-} from "./server.js";
+import { startWorkspaceToolServer, type WorkspaceToolServerHandle } from "./server.js";
 import { browserProfileDir } from "../browser/profile.js";
 
 const testLog = createLogger({ level: "silent", pretty: false });
@@ -57,24 +54,18 @@ function asker(jid: Jid, overrides: Partial<Omit<Asker, "jid">> = {}): Asker {
 async function connectClient(url: string): Promise<Client> {
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(url));
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
   return client;
 }
 
 function textOf(result: unknown): string {
   const content = (result as { content?: unknown }).content;
-  return (content as Array<{ type: string; text?: string }>)
-    .map((c) => c.text ?? "")
-    .join("\n");
+  return (content as Array<{ type: string; text?: string }>).map((c) => c.text ?? "").join("\n");
 }
 
 beforeAll(async () => {
   handle = connect(config.databaseUrl);
-  baseDir = await fs.mkdtemp(
-    path.join(os.tmpdir(), "anya-workspace-server-live-"),
-  );
+  baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "anya-workspace-server-live-"));
 
   await handle.db
     .insert(contacts)
@@ -94,9 +85,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, [priya, rahul]));
   await handle.close();
   await fs.rm(baseDir, { recursive: true, force: true });
@@ -183,10 +172,7 @@ describe("startWorkspaceToolServer (live)", () => {
     expect(textOf(deleted)).toContain("isn't part of this workspace's files");
 
     // Confirms the refusal actually held — the file tools never touched it.
-    const stillThere = await fs.readFile(
-      path.join(profileDir, "Cookies"),
-      "utf8",
-    );
+    const stillThere = await fs.readFile(path.join(profileDir, "Cookies"), "utf8");
     expect(stillThere).toBe("not your business");
   });
 
@@ -260,9 +246,7 @@ describe("startWorkspaceToolServer (live)", () => {
       });
       expect(textOf(result)).toContain("isn't something you can reach");
     } finally {
-      await handle.db
-        .delete(chapterGroups)
-        .where(eq(chapterGroups.jid, otherGroup));
+      await handle.db.delete(chapterGroups).where(eq(chapterGroups.jid, otherGroup));
     }
   });
 
@@ -299,8 +283,10 @@ describe("startWorkspaceToolServer (live)", () => {
 
       const tools = await rahulClient.listTools();
       const writeTool = tools.tools.find((t) => t.name === "write_file");
-      const writeToolProperties = (writeTool?.inputSchema.properties ??
-        {}) as Record<string, unknown>;
+      const writeToolProperties = (writeTool?.inputSchema.properties ?? {}) as Record<
+        string,
+        unknown
+      >;
       const properties = Object.keys(writeToolProperties);
       expect(properties.sort()).toEqual(["content", "path", "scope"]);
       const scopeSchema = writeToolProperties.scope as { anyOf?: unknown };
@@ -358,10 +344,8 @@ describe("startWorkspaceToolServer (live)", () => {
       }
       // The advertised offset itself, not the range end — see the browser
       // live test for why those are not the same assertion.
-      const m =
-        /call read_file again with the same path and fromChar: (\d+)/.exec(out);
-      if (!m?.[1])
-        throw new Error(`no continuation offset in: ${out.slice(-160)}`);
+      const m = /call read_file again with the same path and fromChar: (\d+)/.exec(out);
+      if (!m?.[1]) throw new Error(`no continuation offset in: ${out.slice(-160)}`);
       const next = Number(m[1]);
       expect(next).toBeGreaterThan(offset);
       offset = next;

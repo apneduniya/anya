@@ -70,9 +70,7 @@ export async function mintAccessToken(
     }),
   });
   if (!response.ok) {
-    throw new Error(
-      `pipedream: token exchange failed with status ${response.status}`,
-    );
+    throw new Error(`pipedream: token exchange failed with status ${response.status}`);
   }
   // Never trust a third-party response shape without parsing it
   // (AGENTS.md) — a malformed or changed response fails loudly here rather
@@ -111,27 +109,22 @@ export async function listAppTools(
   appSlug: string,
 ): Promise<readonly PipedreamListedTool[]> {
   const client = new Client({ name: "anya-pipedream-sync", version: "1.0.0" });
-  const transport = new StreamableHTTPClientTransport(
-    new URL(PIPEDREAM_MCP_ENDPOINT),
-    {
-      requestInit: {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "x-pd-project-id": config.projectId,
-          "x-pd-environment": config.environment,
-          "x-pd-external-user-id": TOOL_SYNC_EXTERNAL_USER_ID,
-          "x-pd-app-slug": appSlug,
-        },
+  const transport = new StreamableHTTPClientTransport(new URL(PIPEDREAM_MCP_ENDPOINT), {
+    requestInit: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "x-pd-project-id": config.projectId,
+        "x-pd-environment": config.environment,
+        "x-pd-external-user-id": TOOL_SYNC_EXTERNAL_USER_ID,
+        "x-pd-app-slug": appSlug,
       },
     },
-  );
+  });
 
   // Same cast, same reason, as `tools/memory/server.live.test.ts`: the SDK's
   // concrete transport class is wider than its own `Transport` interface
   // under `exactOptionalPropertyTypes`, unrelated to anything here.
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
   try {
     const result = await client.listTools();
     return result.tools.map((tool) => ({
@@ -176,22 +169,17 @@ export async function createConnectToken(
   accessToken: string,
   externalUserId: string,
 ): Promise<ConnectToken> {
-  const response = await fetch(
-    `https://api.pipedream.com/v1/connect/${config.projectId}/tokens`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-        "x-pd-environment": config.environment,
-      },
-      body: JSON.stringify({ external_user_id: externalUserId }),
+  const response = await fetch(`https://api.pipedream.com/v1/connect/${config.projectId}/tokens`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      "x-pd-environment": config.environment,
     },
-  );
+    body: JSON.stringify({ external_user_id: externalUserId }),
+  });
   if (!response.ok) {
-    throw new Error(
-      `pipedream: connect token creation failed with status ${response.status}`,
-    );
+    throw new Error(`pipedream: connect token creation failed with status ${response.status}`);
   }
   const body = createTokenResponseSchema.parse(await response.json());
   return {

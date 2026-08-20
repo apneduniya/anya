@@ -40,24 +40,17 @@ async function main(): Promise<void> {
     return;
   }
 
-  const imported: unknown = await import(
-    pathToFileURL(resolve(profilePath)).href
-  );
+  const imported: unknown = await import(pathToFileURL(resolve(profilePath)).href);
   const profile = (imported as { default?: OrganizationProfile }).default;
   if (!profile) {
-    throw new Error(
-      `${profilePath} has no default export — see organization-profile.ts`,
-    );
+    throw new Error(`${profilePath} has no default export — see organization-profile.ts`);
   }
 
   const config = loadConfig();
   const { db, close } = connect(config.databaseUrl);
 
   try {
-    const { removedGroups, duplicateRanks } = await seedOrganizationProfile(
-      db,
-      profile,
-    );
+    const { removedGroups, duplicateRanks } = await seedOrganizationProfile(db, profile);
     const groupCount = profile.groups?.length ?? 0;
     process.stdout.write(
       `seeded organization "${profile.slug}": ${profile.domains.length} domain(s), ${profile.roleTiers.length} tier(s), ${groupCount} group(s)\n`,

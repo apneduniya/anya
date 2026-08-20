@@ -70,12 +70,9 @@ export async function getOrganization(
       where: eq(organizations.slug, organizationSlug),
     });
     if (!org) {
-      throw new ConfigError(
-        `no organization found with slug "${organizationSlug}"`,
-        {
-          organizationSlug,
-        },
-      );
+      throw new ConfigError(`no organization found with slug "${organizationSlug}"`, {
+        organizationSlug,
+      });
     }
     return toOrganization(org);
   }

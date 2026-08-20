@@ -31,18 +31,10 @@ import {
   loadStoredBefore,
   markEvicted,
 } from "../src/attachments/repository.js";
-import {
-  createR2AttachmentStore,
-  isR2Configured,
-} from "../src/attachments/r2.js";
+import { createR2AttachmentStore, isR2Configured } from "../src/attachments/r2.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
-import {
-  ConfigError,
-  VendorError,
-  createLogger,
-  systemClock,
-} from "../src/lib/index.js";
+import { ConfigError, VendorError, createLogger, systemClock } from "../src/lib/index.js";
 
 async function main(): Promise<void> {
   const apply = process.argv.includes("--apply");
@@ -87,9 +79,7 @@ async function main(): Promise<void> {
 
     if (candidates.length > 0) {
       process.stdout.write(
-        `${
-          apply ? "Evicting" : "Would evict"
-        } ${candidates.length} attachment(s) older than ` +
+        `${apply ? "Evicting" : "Would evict"} ${candidates.length} attachment(s) older than ` +
           `${config.attachments.retentionDays} days (captured before ${olderThan.toISOString()}):\n`,
       );
       for (const row of candidates) {
@@ -109,9 +99,7 @@ async function main(): Promise<void> {
     }
 
     if (!apply) {
-      process.stdout.write(
-        "\nDry run — nothing was deleted. Re-run with --apply to evict.\n",
-      );
+      process.stdout.write("\nDry run — nothing was deleted. Re-run with --apply to evict.\n");
       return;
     }
 
@@ -175,9 +163,7 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   if (error instanceof VendorError) {
-    process.stderr.write(
-      `fatal: ${error.vendor} (${error.failure}): ${error.message}\n`,
-    );
+    process.stderr.write(`fatal: ${error.vendor} (${error.failure}): ${error.message}\n`);
   } else {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`fatal: ${message}\n`);

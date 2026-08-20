@@ -348,12 +348,7 @@ export async function checkPendingConfirmation(
     };
   }
 
-  const classification = await classifyReply(
-    classifierConfig,
-    deps,
-    open.description,
-    messageText,
-  );
+  const classification = await classifyReply(classifierConfig, deps, open.description, messageText);
   if (classification !== "unclear") {
     await resolveConfirmation(db, clock, open.id, classification);
     deps.log.info(

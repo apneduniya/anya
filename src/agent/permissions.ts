@@ -12,11 +12,7 @@
  * which a `PermissionRequest` has no access to.
  */
 import type { PermissionDecision, PermissionRequest } from "@rocky-proxy/sdk";
-import {
-  mcpServerNameOf,
-  pipedreamConnectionIdOf,
-  unqualifyMcpTool,
-} from "./capabilities.js";
+import { mcpServerNameOf, pipedreamConnectionIdOf, unqualifyMcpTool } from "./capabilities.js";
 import {
   createPendingConfirmation,
   loadApprovedConfirmation,
@@ -170,10 +166,7 @@ function sortKeysDeep(value: unknown): unknown {
  * `postTo.label` are untouched, since `withoutDescriptiveFields` only ever
  * deletes a key at the object's own top level, never recursively.
  */
-const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set([
-  "reason",
-  "label",
-]);
+const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason", "label"]);
 
 function withoutDescriptiveFields(input: unknown): unknown {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -185,10 +178,7 @@ function withoutDescriptiveFields(input: unknown): unknown {
 }
 
 function inputsMatch(a: unknown, b: unknown): boolean {
-  return (
-    canonicalJson(withoutDescriptiveFields(a)) ===
-    canonicalJson(withoutDescriptiveFields(b))
-  );
+  return canonicalJson(withoutDescriptiveFields(a)) === canonicalJson(withoutDescriptiveFields(b));
 }
 
 const MAX_ARG_CHARS = 120;
@@ -229,9 +219,7 @@ function summariseInput(input: unknown): string | null {
     const rendered = String(value);
     parts.push(
       `${key}=${
-        rendered.length > MAX_ARG_CHARS
-          ? `${rendered.slice(0, MAX_ARG_CHARS)}…`
-          : rendered
+        rendered.length > MAX_ARG_CHARS ? `${rendered.slice(0, MAX_ARG_CHARS)}…` : rendered
       }`,
     );
   }
@@ -351,11 +339,7 @@ async function decide(
                               kind: "internal" as const,
                             },
                           )
-                        : await classifyPipedreamRequest(
-                            deps.db,
-                            request.toolName,
-                            bareToolName,
-                          );
+                        : await classifyPipedreamRequest(deps.db, request.toolName, bareToolName);
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through
@@ -418,12 +402,7 @@ async function decide(
         // the guarded update both could read the same approved row and both
         // proceed — one human "yes", two real writes. `resolveConfirmation`
         // returns false for the loser, which falls through to asking again.
-        const consumed = await resolveConfirmation(
-          deps.db,
-          deps.clock,
-          approved.id,
-          "consumed",
-        );
+        const consumed = await resolveConfirmation(deps.db, deps.clock, approved.id, "consumed");
         if (consumed) {
           deps.log.info(
             { toolName: bareToolName, senderJid: deps.senderJid },

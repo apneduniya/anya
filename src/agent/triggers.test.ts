@@ -217,11 +217,7 @@ describe("createSameSenderContinuationRule", () => {
       volumeThreshold?: number;
       checkContinuation?: (
         ...args: Parameters<
-          NonNullable<
-            Parameters<
-              typeof createSameSenderContinuationRule
-            >[0]["checkContinuation"]
-          >
+          NonNullable<Parameters<typeof createSameSenderContinuationRule>[0]["checkContinuation"]>
         >
       ) => Promise<boolean>;
     } = {},
@@ -323,13 +319,7 @@ describe("createSameSenderContinuationRule", () => {
   it("passes recordedMessageIds through as excludeMessageIds, including empty", async () => {
     let excludeSeen: readonly string[] | undefined;
     const rule = freshRule({
-      checkContinuation: async (
-        _db,
-        _chatId,
-        _senderJid,
-        _since,
-        excludeMessageIds,
-      ) => {
+      checkContinuation: async (_db, _chatId, _senderJid, _since, excludeMessageIds) => {
         excludeSeen = excludeMessageIds;
         return true;
       },
@@ -346,13 +336,7 @@ describe("createSameSenderContinuationRule", () => {
   it("passes every bubble's id through, not just the last — the multi-bubble batch case", async () => {
     let excludeSeen: readonly string[] | undefined;
     const rule = freshRule({
-      checkContinuation: async (
-        _db,
-        _chatId,
-        _senderJid,
-        _since,
-        excludeMessageIds,
-      ) => {
+      checkContinuation: async (_db, _chatId, _senderJid, _since, excludeMessageIds) => {
         excludeSeen = excludeMessageIds;
         return true;
       },
@@ -376,17 +360,14 @@ describe("createReplyToAnyaRule", () => {
     return async () => value;
   }
 
-  const freshRule = (
-    classify?: () => Promise<{ score: number; reason: string }>,
-  ) =>
+  const freshRule = (classify?: () => Promise<{ score: number; reason: string }>) =>
     createReplyToAnyaRule({
       gate: createReplyDirectednessGate({
         apiKey: "unused",
         model: "unused",
         thresholdScore: 65,
         cooldown: createChatCooldown(60_000),
-        classify:
-          classify ?? (async () => ({ score: 90, reason: "continuation" })),
+        classify: classify ?? (async () => ({ score: 90, reason: "continuation" })),
       }),
       clock,
       log,
@@ -642,19 +623,21 @@ function fakeConfig(overrides: {
 
 describe("buildGroupTriggerSetup", () => {
   it("always includes mentionOrCommandRule first", async () => {
-    const { rules } = await buildGroupTriggerSetup(
-      fakeConfig({ nameKeywordEnabled: false }),
-      { clock, log, db: FAKE_DB },
-    );
+    const { rules } = await buildGroupTriggerSetup(fakeConfig({ nameKeywordEnabled: false }), {
+      clock,
+      log,
+      db: FAKE_DB,
+    });
     expect(rules).toHaveLength(1);
     expect(rules[0]).toBe(mentionOrCommandRule);
   });
 
   it("adds the name-keyword rule when enabled", async () => {
-    const { rules } = await buildGroupTriggerSetup(
-      fakeConfig({ nameKeywordEnabled: true }),
-      { clock, log, db: FAKE_DB },
-    );
+    const { rules } = await buildGroupTriggerSetup(fakeConfig({ nameKeywordEnabled: true }), {
+      clock,
+      log,
+      db: FAKE_DB,
+    });
     expect(rules).toHaveLength(2);
   });
 

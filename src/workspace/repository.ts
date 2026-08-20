@@ -14,10 +14,7 @@ import { serializeScope, type ResourceScope } from "../scope/types.js";
  * whether they are "the first" to touch a scope's workspace — every turn
  * that might write to it calls this the same way.
  */
-export async function getOrCreateWorkspaceId(
-  db: Db,
-  scope: ResourceScope,
-): Promise<string> {
+export async function getOrCreateWorkspaceId(db: Db, scope: ResourceScope): Promise<string> {
   const key = serializeScope(scope);
 
   const [existing] = await db
@@ -55,10 +52,7 @@ export async function getOrCreateWorkspaceId(
  * empty row for a typo'd scope and then report "no backup found" against
  * the row it just created.
  */
-export async function findWorkspaceId(
-  db: Db,
-  scope: ResourceScope,
-): Promise<string | null> {
+export async function findWorkspaceId(db: Db, scope: ResourceScope): Promise<string | null> {
   const [row] = await db
     .select({ id: workspaces.id })
     .from(workspaces)
@@ -79,7 +73,5 @@ export interface WorkspaceRow {
  * alone cannot be trusted as the source of truth for what *should* exist.
  */
 export async function listAllWorkspaces(db: Db): Promise<WorkspaceRow[]> {
-  return await db
-    .select({ id: workspaces.id, scope: workspaces.scope })
-    .from(workspaces);
+  return await db.select({ id: workspaces.id, scope: workspaces.scope }).from(workspaces);
 }

@@ -50,9 +50,7 @@ describe("computeExpressionBudget", () => {
   });
 
   it("suppresses the telepathy gag independently of the catchphrase cooldown", () => {
-    const budget = computeExpressionBudget([
-      text("👁️👁️ Anya peeked at the board."),
-    ]);
+    const budget = computeExpressionBudget([text("👁️👁️ Anya peeked at the board.")]);
     expect(budget.telepathyGagAllowed).toBe(false);
     expect(budget.catchphraseAllowed).toBe(true);
   });
@@ -77,9 +75,7 @@ describe("computeExpressionBudget", () => {
   // generic per-emoji cooldown is what catches it, not a fourth hardcoded
   // pattern naming that one character specifically.
   it("puts any emoji used in a recent reply on cooldown, not just the two named flourishes", () => {
-    const budget = computeExpressionBudget([
-      text("want it as a note instead? 👀"),
-    ]);
+    const budget = computeExpressionBudget([text("want it as a note instead? 👀")]);
     expect(budget.recentlyUsedEmoji).toContain("👀");
   });
 
@@ -97,9 +93,7 @@ describe("computeExpressionBudget", () => {
 
   it("does not put an emoji on cooldown once it has aged out of the window", () => {
     const budget = computeExpressionBudget([
-      ...Array.from({ length: EMOJI_REPEAT_COOLDOWN_MESSAGES }, () =>
-        text("ok"),
-      ),
+      ...Array.from({ length: EMOJI_REPEAT_COOLDOWN_MESSAGES }, () => text("ok")),
       text("want a note instead? 👀"),
     ]);
     // EMOJI_REPEAT_COOLDOWN_MESSAGES of her own messages since the 👀 —
@@ -171,62 +165,46 @@ describe("enforceExpressionBudget", () => {
   });
 
   it("strips a suppressed catchphrase out of the text cleanly", () => {
-    const result = enforceExpressionBudget(
-      "Waku waku, that's huge! Great work everyone.",
-      null,
-      {
-        stickerAllowed: true,
-        catchphraseAllowed: false,
-        telepathyGagAllowed: true,
-        recentlyUsedEmoji: [],
-      },
-    );
+    const result = enforceExpressionBudget("Waku waku, that's huge! Great work everyone.", null, {
+      stickerAllowed: true,
+      catchphraseAllowed: false,
+      telepathyGagAllowed: true,
+      recentlyUsedEmoji: [],
+    });
     expect(result.text.toLowerCase()).not.toContain("waku waku");
     expect(result.text).toBe("that's huge! Great work everyone.");
     expect(result.text).not.toMatch(/\s{2,}/);
   });
 
   it("strips a suppressed telepathy gag out of the text cleanly", () => {
-    const result = enforceExpressionBudget(
-      "👁️👁️ Anya peeked at the board. It's next Friday.",
-      null,
-      {
-        stickerAllowed: true,
-        catchphraseAllowed: true,
-        telepathyGagAllowed: false,
-        recentlyUsedEmoji: [],
-      },
-    );
+    const result = enforceExpressionBudget("👁️👁️ Anya peeked at the board. It's next Friday.", null, {
+      stickerAllowed: true,
+      catchphraseAllowed: true,
+      telepathyGagAllowed: false,
+      recentlyUsedEmoji: [],
+    });
     expect(result.text).not.toContain("👁️");
     expect(result.text).toContain("It's next Friday.");
   });
 
   it("leaves an allowed catchphrase/telepathy gag untouched", () => {
-    const result = enforceExpressionBudget(
-      "Waku waku, 👁️👁️ Anya knew it!",
-      null,
-      {
-        stickerAllowed: true,
-        catchphraseAllowed: true,
-        telepathyGagAllowed: true,
-        recentlyUsedEmoji: [],
-      },
-    );
+    const result = enforceExpressionBudget("Waku waku, 👁️👁️ Anya knew it!", null, {
+      stickerAllowed: true,
+      catchphraseAllowed: true,
+      telepathyGagAllowed: true,
+      recentlyUsedEmoji: [],
+    });
     expect(result.text).toContain("Waku waku");
     expect(result.text).toContain("👁️");
   });
 
   it("strips an emoji that's on cooldown from a repeat reply", () => {
-    const result = enforceExpressionBudget(
-      "want it as a note instead? 👀",
-      null,
-      {
-        stickerAllowed: true,
-        catchphraseAllowed: true,
-        telepathyGagAllowed: true,
-        recentlyUsedEmoji: ["👀"],
-      },
-    );
+    const result = enforceExpressionBudget("want it as a note instead? 👀", null, {
+      stickerAllowed: true,
+      catchphraseAllowed: true,
+      telepathyGagAllowed: true,
+      recentlyUsedEmoji: ["👀"],
+    });
     expect(result.text).not.toContain("👀");
     expect(result.text).toBe("want it as a note instead?");
   });
@@ -264,8 +242,7 @@ describe("capEmojiDensity", () => {
 
   it("keeps the first N emoji and drops the rest", () => {
     const result = capEmojiDensity("Yay 🎉 so happy 😄 amazing 🥳 wow 🌟", 2);
-    const emojiCount = [...result.matchAll(/\p{Extended_Pictographic}/gu)]
-      .length;
+    const emojiCount = [...result.matchAll(/\p{Extended_Pictographic}/gu)].length;
     expect(emojiCount).toBe(2);
     expect(result).toContain("🎉");
     expect(result).toContain("😄");

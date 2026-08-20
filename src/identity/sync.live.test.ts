@@ -8,12 +8,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import {
-  contacts,
-  organizations,
-  roleGrants,
-  roleTiers,
-} from "../db/schema.js";
+import { contacts, organizations, roleGrants, roleTiers } from "../db/schema.js";
 import { createFakeTransport } from "../transport/fake/index.js";
 import { toJid } from "../transport/jid.js";
 import { syncGroupParticipants } from "./sync.js";
@@ -39,25 +34,16 @@ afterAll(async () => {
   // database — the second run collided on insert. Cleaning it up here (its
   // role_tiers and role_grants cascade with it) is what makes these tests
   // re-runnable, which a live suite has to be.
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.slug, "sync-live-test"));
+  await handle.db.delete(organizations).where(eq(organizations.slug, "sync-live-test"));
   await handle.close();
 });
 
 describe("syncGroupParticipants (live)", () => {
   it("upserts waAdmin for every synced participant", async () => {
     const transport = createFakeTransport();
-    transport.setGroupParticipants(groupJid, [
-      { jid: memberJid, isAdmin: false },
-    ]);
+    transport.setGroupParticipants(groupJid, [{ jid: memberJid, isAdmin: false }]);
 
-    await syncGroupParticipants(
-      transport,
-      handle.db,
-      () => new Date(),
-      groupJid,
-    );
+    await syncGroupParticipants(transport, handle.db, () => new Date(), groupJid);
 
     const contact = await handle.db.query.contacts.findFirst({
       where: eq(contacts.jid, memberJid),
@@ -67,16 +53,9 @@ describe("syncGroupParticipants (live)", () => {
 
   it("records waAdmin: true for a synced WhatsApp admin", async () => {
     const transport = createFakeTransport();
-    transport.setGroupParticipants(groupJid, [
-      { jid: promotedJid, isAdmin: true },
-    ]);
+    transport.setGroupParticipants(groupJid, [{ jid: promotedJid, isAdmin: true }]);
 
-    await syncGroupParticipants(
-      transport,
-      handle.db,
-      () => new Date(),
-      groupJid,
-    );
+    await syncGroupParticipants(transport, handle.db, () => new Date(), groupJid);
 
     const contact = await handle.db.query.contacts.findFirst({
       where: eq(contacts.jid, promotedJid),
@@ -117,15 +96,8 @@ describe("syncGroupParticipants (live)", () => {
     });
 
     const transport = createFakeTransport();
-    transport.setGroupParticipants(groupJid, [
-      { jid: grantedJid, isAdmin: true },
-    ]);
-    await syncGroupParticipants(
-      transport,
-      handle.db,
-      () => new Date(),
-      groupJid,
-    );
+    transport.setGroupParticipants(groupJid, [{ jid: grantedJid, isAdmin: true }]);
+    await syncGroupParticipants(transport, handle.db, () => new Date(), groupJid);
 
     const after = await handle.db.query.roleGrants.findMany({
       where: eq(roleGrants.contactJid, grantedJid),

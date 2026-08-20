@@ -8,10 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { qualifyMcpTool } from "../../agent/capabilities.js";
 import type { Asker, TurnScope } from "../../scope/types.js";
-import {
-  resolvePipedreamSessionTools,
-  type PipedreamConnectionData,
-} from "./account-source.js";
+import { resolvePipedreamSessionTools, type PipedreamConnectionData } from "./account-source.js";
 
 const dm = (peerJid: string): TurnScope => ({
   kind: "dm",
@@ -33,9 +30,7 @@ function asker(overrides: Partial<Asker> = {}): Asker {
   };
 }
 
-function connection(
-  overrides: Partial<PipedreamConnectionData> = {},
-): PipedreamConnectionData {
+function connection(overrides: Partial<PipedreamConnectionData> = {}): PipedreamConnectionData {
   return {
     connectionId: "11111111-1111-1111-1111-111111111111",
     appSlug: "notion",
@@ -89,9 +84,7 @@ describe("resolvePipedreamSessionTools", () => {
     const groupJid = "120363000000000001@g.us";
     const conn = connection({
       connectorJid: "org-lead@s.whatsapp.net" as Asker["jid"],
-      scopes: [
-        { classification: "read", toolName: null, scope: `group:${groupJid}` },
-      ],
+      scopes: [{ classification: "read", toolName: null, scope: `group:${groupJid}` }],
       tools: [
         {
           toolName: "list_pages",
@@ -106,12 +99,7 @@ describe("resolvePipedreamSessionTools", () => {
 
     // A member of that group, asking from inside it: visible.
     const member = asker({ groupJids: new Set([groupJid as Asker["jid"]]) });
-    const inRoom = resolvePipedreamSessionTools(
-      [conn],
-      member,
-      inGroup(groupJid),
-      fakeBuilder,
-    );
+    const inRoom = resolvePipedreamSessionTools([conn], member, inGroup(groupJid), fakeBuilder);
     expect(inRoom.permittedTools).toHaveLength(1);
 
     // The same member, asking in their own DM: still visible.
@@ -119,12 +107,7 @@ describe("resolvePipedreamSessionTools", () => {
     // entitled may be repeated there" is `scope/visible.ts`'s own stated rule
     // for exactly this reason, and `archive/repository.ts` already relies on
     // it for the same shape of question about messages.
-    const inDm = resolvePipedreamSessionTools(
-      [conn],
-      member,
-      dm(member.jid),
-      fakeBuilder,
-    );
+    const inDm = resolvePipedreamSessionTools([conn], member, dm(member.jid), fakeBuilder);
     expect(inDm.permittedTools).toHaveLength(1);
 
     // Someone not in the group at all: denied outright (entitlement fails).
@@ -172,9 +155,7 @@ describe("resolvePipedreamSessionTools", () => {
     // own --allowedTools would pre-approve it and skip the confirmation gate
     // entirely (the exact hole ADR 0011 §3's split was built to close).
     const serverName = Object.keys(result.mcpServers)[0];
-    expect(result.preApprovedTools).toEqual([
-      qualifyMcpTool(serverName ?? "", "list_pages"),
-    ]);
+    expect(result.preApprovedTools).toEqual([qualifyMcpTool(serverName ?? "", "list_pages")]);
   });
 
   it("mounts two connections of the same app as two distinct servers (edge case 9)", () => {
@@ -234,9 +215,7 @@ describe("resolvePipedreamSessionTools", () => {
     const askerJid = "asker@s.whatsapp.net" as Asker["jid"];
     const conn = connection({
       connectorJid: "someone-else@s.whatsapp.net" as Asker["jid"],
-      scopes: [
-        { classification: null, toolName: "list_pages", scope: "internal" },
-      ],
+      scopes: [{ classification: null, toolName: "list_pages", scope: "internal" }],
     });
     const result = resolvePipedreamSessionTools(
       [conn],

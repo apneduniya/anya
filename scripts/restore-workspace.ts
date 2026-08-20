@@ -25,10 +25,7 @@ import { findWorkspaceId } from "../src/workspace/repository.js";
 import { restoreWorkspaceSnapshot } from "../src/workspace/backup.js";
 import { workspaceRoot } from "../src/workspace/paths.js";
 import { parseScope } from "../src/scope/types.js";
-import {
-  createR2AttachmentStore,
-  isR2Configured,
-} from "../src/attachments/r2.js";
+import { createR2AttachmentStore, isR2Configured } from "../src/attachments/r2.js";
 import { loadConfig } from "../src/config/index.js";
 import { connect } from "../src/db/index.js";
 import { ConfigError, VendorError, createLogger } from "../src/lib/index.js";
@@ -97,9 +94,7 @@ async function main(): Promise<void> {
 
     const root = workspaceRoot(config.workspace.rootDir, scope);
     await restoreWorkspaceSnapshot(root, stored.body, log);
-    process.stdout.write(
-      `Restored the backup for "${rawScope}" into ${root}.\n`,
-    );
+    process.stdout.write(`Restored the backup for "${rawScope}" into ${root}.\n`);
   } catch (cause) {
     log.error({ err: cause, rawScope }, "restore-workspace: restore failed");
     throw cause;
@@ -110,9 +105,7 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   if (error instanceof VendorError) {
-    process.stderr.write(
-      `fatal: ${error.vendor} (${error.failure}): ${error.message}\n`,
-    );
+    process.stderr.write(`fatal: ${error.vendor} (${error.failure}): ${error.message}\n`);
   } else {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`fatal: ${message}\n`);

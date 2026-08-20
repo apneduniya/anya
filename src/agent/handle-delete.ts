@@ -14,14 +14,8 @@
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
-import {
-  findMessageByProviderId,
-  type InboundDelete,
-} from "../transport/index.js";
-import {
-  findSelfAuthoredMemoriesBySourceMessage,
-  forgetMemory,
-} from "../memory/repository.js";
+import { findMessageByProviderId, type InboundDelete } from "../transport/index.js";
+import { findSelfAuthoredMemoriesBySourceMessage, forgetMemory } from "../memory/repository.js";
 
 export interface HandleDeleteDeps {
   readonly db: Db;
@@ -41,11 +35,7 @@ export async function handleDeletedMessage(
   event: InboundDelete,
 ): Promise<void> {
   try {
-    const original = await findMessageByProviderId(
-      deps.db,
-      event.chatId,
-      event.providerMessageId,
-    );
+    const original = await findMessageByProviderId(deps.db, event.chatId, event.providerMessageId);
     if (original === null) {
       // Ordinary and common: a deletion for a message this deployment never
       // recorded (predates it, arrived with no resolvable id, or simply
