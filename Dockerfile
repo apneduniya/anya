@@ -42,6 +42,15 @@ WORKDIR /app
 RUN corepack enable
 ENV NODE_ENV=production
 
+# Which commit this image was built from. No `.git` ships in the runtime
+# stage, so `lib/build-info.ts`'s own git fallback cannot work here and this
+# build arg is the only way the container can report its own version — which
+# is exactly the question that was unanswerable when a fixed read-receipt bug
+# looked unfixed for five days. Unset is handled (reported as "unknown"),
+# never a build failure; docker-compose.yml passes it automatically.
+ARG ANYA_BUILD_SHA=""
+ENV ANYA_BUILD_SHA=$ANYA_BUILD_SHA
+
 # The real Claude Code CLI, installed fresh inside this (Linux) image —
 # the host's own `claude` binary is a native macOS executable and cannot run
 # inside this container at all, so bind-mounting it wouldn't work even if it

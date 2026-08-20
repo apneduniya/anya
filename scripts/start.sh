@@ -128,6 +128,13 @@ docker_start() {
   print_auth_mode_reminder
   log ""
   log "Building (only rebuilds what changed) and starting Anya..."
+  # Stamp the image with the commit it was built from. The runtime stage ships
+  # no `.git`, so without this the container cannot report its own version —
+  # the exact gap that made a fixed read-receipt bug look unfixed for five
+  # days. Best-effort: not a git checkout is fine, the boot log then says
+  # "unknown" rather than lying.
+  ANYA_BUILD_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
+  export ANYA_BUILD_SHA
   docker compose build
   docker compose up -d
   log ""

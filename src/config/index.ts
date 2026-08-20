@@ -81,6 +81,15 @@ const schema = z.object({
   logPretty: bool.default(false),
 
   /**
+   * Short commit sha of the build being run, supplied by whatever deployed
+   * it. Optional on purpose: a bare-metal or VM checkout can be identified
+   * from its own `.git` at boot instead (`lib/build-info.ts`), so requiring
+   * this would break the two most common ways Anya actually runs. Set it in
+   * the Docker image, where no `.git` ships.
+   */
+  buildSha: z.string().optional(),
+
+  /**
    * All human-facing date arithmetic happens in this zone, never UTC. "T-1 day"
    * means one day before the event *in the chapter's timezone*.
    * See agents/architecture/reconciliation.md case 14.
@@ -266,7 +275,8 @@ const schema = z.object({
       path: ["maxWaitMs"],
     })
     .refine(
-      (v) => v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS,
+      (v) =>
+        v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS,
       {
         message: `ANYA_MESSAGE_DEBOUNCE_MS and ANYA_MESSAGE_MAX_WAIT_MS must both be <= ${MAX_SETTIMEOUT_MS} — Node's own setTimeout range; a larger value silently fires almost immediately instead of waiting`,
         path: ["maxWaitMs"],
@@ -314,8 +324,7 @@ const schema = z.object({
         .string()
         .default("")
         .transform((v) =>
-          v
-            .split(",")
+          v.split(",")
             .map((s) => s.trim())
             .filter((s) => s.length > 0),
         ),
@@ -540,6 +549,7 @@ function read(env: NodeJS.ProcessEnv) {
     nodeEnv: env.NODE_ENV,
     logLevel: env.LOG_LEVEL,
     logPretty: env.LOG_PRETTY,
+    buildSha: env.ANYA_BUILD_SHA,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
     organizationSlug: env.ORGANIZATION_SLUG,
