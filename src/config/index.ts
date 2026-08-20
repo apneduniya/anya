@@ -192,11 +192,25 @@ const schema = z.object({
    * actually texts rather than sending one long paragraph.
    */
   multiBubble: z.object({
-    /** Purely stylistic — how she formats a reply she'd already decided to
-     * send, not a new reason to speak — so this defaults ON, unlike this
+    /** Stylistic — how she formats a reply she'd already decided to send,
+     * not a new reason to speak — so this defaults ON, unlike this
      * codebase's cost/social-control axis (`relevance.enabled`,
      * `continuation.enabled`), which defaults OFF for exactly the opposite
-     * reason (a new *reason to speak* should never turn on silently). */
+     * reason (a new *reason to speak* should never turn on silently).
+     *
+     * **That justification was written for the opt-in `[[break]]` marker and
+     * is now only half the story** (flagged in review, 2026-08-20, kept
+     * default-ON pending an explicit operator decision rather than flipped
+     * silently either way). Since `bubble-marker.ts` inverted to an
+     * opt-out newline split on 2026-08-19, this same flag no longer means
+     * "occasionally split a reply the model explicitly marked" — it means
+     * *every* multi-line reply is split, so a turn sends up to
+     * `MAX_BUBBLES_PER_TURN` (4) separate WhatsApp messages where it used
+     * to send one. Formatting is still all it changes, but 4× the outbound
+     * message volume on an unofficial-protocol connection is an
+     * account-standing question as well as a cosmetic one, which is more
+     * than "purely stylistic" can carry by itself. Set
+     * `ANYA_MULTI_BUBBLE_ENABLED=false` to go back to one message per turn. */
     enabled: bool.default(true),
     /** Multiplies the length-proportional pacing delay between successive
      * WhatsApp sends within one turn — `0` disables the artificial pacing
