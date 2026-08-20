@@ -5,6 +5,15 @@
 #     git config blame.ignoreRevsFile .git-blame-ignore-revs
 #
 # GitHub honours this file automatically in its blame view.
+#
+# NOTE: these are post-merge SHAs on main. A rebase or squash merge rewrites
+# them, which silently voids every entry — the file keeps parsing, blame just
+# stops skipping anything. If a reformat lands via a rebased branch, re-read
+# the SHA from main afterwards rather than trusting the one recorded on the
+# branch. That is exactly what happened to the first entry here.
 
 # Reformat with oxfmt: 62 files that never matched .oxfmtrc.json.
-7c218ca63bea45b1d6f3b49c06eb6cf1ac1f7690
+9a1e758d0477430458c84ce9f7f698c5f5eb6039
+
+# Reformat of files merged in while the branch above was open.
+1be998fb251504c248a8ed1d172620598c63e165
