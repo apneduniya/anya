@@ -65,12 +65,14 @@
  * an allowlist, so the CLI's own ability to actually run isn't put at risk
  * by a guessed-incomplete "safe" allowlist.
  */
+import { resolve } from "node:path";
 import type { Db } from "../db/index.js";
 import {
   listShellEligibleCredentials,
   retrieveCredential,
 } from "../broker/repository.js";
 import type { ResourceScope } from "../scope/types.js";
+import type { Logger } from "../lib/logger.js";
 
 /** Deterministic, collision-resistant enough for this codebase's own scale
  * (one org's own named credentials, a handful at most) — not cryptographic,
@@ -113,6 +115,97 @@ const AMBIENT_SECRET_ENV_VAR_NAMES = [
 ] as const;
 
 /**
+ * The secret-bearing paths inside the spawned CLI's own working directory,
+ * denied for reads inside the sandbox (`sandbox.credentials.files`, `mode:
+ * "deny"` — Claude Code's own purpose-built mechanism for exactly this,
+ * schema verified 2026-08-19 against `code.claude.com/docs/en/sandboxing`,
+ * requires CLI >= 2.1.187 and this deployment runs 2.1.235).
+ *
+ * **Why this is necessary and not belt-and-braces.** Stripping the env vars
+ * above accomplishes very little on its own, and that was measured rather
+ * than assumed (2026-08-19): the `claude-cli` provider passes no `cwd`, so
+ * the subprocess inherits Anya's own working directory — this repository —
+ * and a sandboxed command there could read `.env` outright (`test -r .env`
+ * → readable, 160 lines). Removing `DATABASE_URL` from the environment is
+ * pointless while the file it came from sits in the same directory, plainly
+ * readable. The sandbox's default boundary is *cwd containment* (a write to
+ * `/tmp` really is blocked, verified), which is a different property from
+ * secret protection and was being relied on for both.
+ *
+ * Denying reads is deliberately preferred over relocating `cwd` to the
+ * turn's own `src/workspace/` directory, which was the first fix considered
+ * and is why this comment exists. Moving `cwd` genuinely closes the same
+ * hole, but it also silently breaks Claude Code's project-scoped Agent
+ * Skills discovery, which resolves from `cwd` — measured directly: asked
+ * whether the repo's one real skill (`research-and-save`) was available, a
+ * session in this repo answered YES and a session in any other directory
+ * answered NO. It would also stop `CLAUDE.md`→`AGENTS.md` loading as a side
+ * effect. Both are real, load-bearing behaviours to lose in exchange for a
+ * protection this list provides directly.
+ *
+ * **`workspaceBaseDir`/`claudeConfigDir` are taken as real, resolved config
+ * values, not hardcoded default literals — this was itself a bug in the
+ * first version of this list** (found the same day, adversarial review of
+ * the commit that introduced it): the workspace root
+ * (`ANYA_WORKSPACE_ROOT_DIR`, default `.anya-workspaces`) was missing
+ * entirely, and it is not a minor omission — it holds every scope's private
+ * and group workspace files (`src/workspace/`) *and*, when
+ * `ANYA_BROWSER_ENABLED=true`, each scope's real persistent Chromium profile
+ * (`tools/browser/profile.ts`'s `.browser-profile`), which can hold live
+ * authenticated session cookies for whatever a human logged into. A
+ * `use_shell` holder in one scope reading another scope's workspace over a
+ * raw filesystem path bypasses `scope/visible.ts`'s entire entitlement model
+ * without needing to call any tool that model gates — and reading a
+ * `.browser-profile` cookie is the same "account takeover, not merely a
+ * leak" severity `.wa-session` below already gets. A second, narrower
+ * version of the same mistake: hardcoding the *default* literal for
+ * `.wa-session`/`.anya-claude-config` rather than each one's actual
+ * configured value (`WHATSAPP_SESSION_DIR`/`ANYA_CLAUDE_CONFIG_DIR`) would
+ * deny the wrong path — protecting nothing — the moment either is
+ * reconfigured away from its default. `claudeConfigDir` is included only
+ * when actually set (`turn.ts`'s `deps.claudeConfigDir`): unset means the
+ * CLI resolves its own config location outside this repo, where this list
+ * has no reason to reach.
+ *
+ * Paths are absolute, resolved from `process.cwd()` at call time (except
+ * `claudeConfigDir`, which may already be absolute — `path.resolve` on an
+ * already-absolute input returns it unchanged, so one call handles both),
+ * because a relative path in a `--settings` payload does **not** resolve
+ * against the project root — the docs are explicit that `.` resolves
+ * relative to wherever the settings live, which for a CLI-flag payload is
+ * not this repo.
+ *
+ * `.env.example` is deliberately absent: it carries no real values, and
+ * denying it would only make a harmless file look dangerous.
+ */
+function secretBearingCwdPaths(paths: {
+  readonly workspaceBaseDir: string;
+  readonly whatsappSessionDir: string;
+  readonly claudeConfigDir: string | null;
+}): readonly string[] {
+  return [
+    /** Every secret this deployment has, in one file. */
+    ".env",
+    /** The dedicated SIM's live WhatsApp session — reading it is reading
+     * Anya's own login, which is a full account takeover, not a leak. */
+    paths.whatsappSessionDir,
+    /** Every scope's private/group workspace files, and — when the browser
+     * primitive is enabled — every scope's real, cookie-bearing browser
+     * profile. See this function's own doc comment for why this is the
+     * highest-severity path on this list, not the newest. */
+    paths.workspaceBaseDir,
+    ...(paths.claudeConfigDir !== null
+      ? [
+          /** The `claude-cli` provider's own credential directory (ADR
+           * 0010's `ANYA_CLAUDE_CONFIG_DIR`), holding a real subscription
+           * session — only when actually configured. */
+          paths.claudeConfigDir,
+        ]
+      : []),
+  ];
+}
+
+/**
  * An explicit `undefined` per name, meant to be spread into
  * `SessionOptions.env` — see this module's header comment for why that
  * suppresses inheritance from the CLI subprocess's otherwise-full copy of
@@ -147,16 +240,26 @@ export interface ExecSandboxConfig {
  * config for this turn at all (i.e., `use_shell` isn't held).
  */
 export async function resolveExecSandbox(
+  log: Logger,
   db: Db,
   encryptionKey: string,
   scope: ResourceScope,
+  paths: {
+    readonly workspaceBaseDir: string;
+    readonly whatsappSessionDir: string;
+    readonly claudeConfigDir: string | null;
+  },
 ): Promise<ExecSandboxConfig> {
   const eligible =
     encryptionKey.length > 0
       ? await listShellEligibleCredentials(db, scope)
       : [];
 
-  const envVars: { name: string; mode: string; injectHosts: readonly string[] }[] = [];
+  const envVars: {
+    name: string;
+    mode: string;
+    injectHosts: readonly string[];
+  }[] = [];
   // Ambient secrets stripped first, so a shell-eligible broker credential
   // below can still be set normally — the two lists don't overlap in
   // practice (broker credential names are operator-chosen account names,
@@ -175,7 +278,13 @@ export async function resolveExecSandbox(
     // read and this decrypt (two separate statements) — skip it rather
     // than mask an env var that never gets set, which would otherwise
     // leave a dangling mask rule for a variable that doesn't exist.
-    if (secret === null) continue;
+    if (secret === null) {
+      log.debug(
+        { accountName: credential.accountName },
+        "exec-sandbox: credential listed as shell-eligible but revoked before it could be masked in — skipping",
+      );
+      continue;
+    }
     const envVarName = envVarNameFor(credential.accountName);
     env[envVarName] = secret;
     envVars.push({
@@ -195,6 +304,13 @@ export async function resolveExecSandbox(
       failIfUnavailable: true,
       credentials: {
         envVars,
+        // Absolute, resolved now rather than baked in at module load, so a
+        // process started from a different directory still denies its own
+        // real files rather than a stale path that protects nothing.
+        files: secretBearingCwdPaths(paths).map((relative) => ({
+          path: resolve(process.cwd(), relative),
+          mode: "deny",
+        })),
       },
       // Required for `mode: "mask"` to ever substitute a real value back in
       // at all — the proxy must terminate TLS to see request contents.
@@ -202,6 +318,10 @@ export async function resolveExecSandbox(
     },
   };
 
+  log.debug(
+    { maskedCredentialCount: envVars.length },
+    "exec-sandbox: built the use_shell sandbox config for this turn",
+  );
   return { settings, env };
 }
 

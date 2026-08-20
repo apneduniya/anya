@@ -16,10 +16,7 @@ import {
   resolveDisallowedBuiltinTools,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
-import {
-  buildShellInstruction,
-  resolveExecSandbox,
-} from "./exec-sandbox.js";
+import { buildShellInstruction, resolveExecSandbox } from "./exec-sandbox.js";
 import { checkUsageCap, usageWarningLine } from "../usage/cap.js";
 import { recordUsage } from "../usage/repository.js";
 import { computeTranscriptionCostUsd } from "../usage/pricing.js";
@@ -31,12 +28,18 @@ import {
   loadHeldRoleTierIds,
 } from "../identity/index.js";
 import { deriveTurnScope } from "../scope/index.js";
-import { assembleContext, buildTurnPrompt } from "./context.js";
+import {
+  assembleContext,
+  buildApprovedConfirmationInstruction,
+  buildCurrentTimeInstruction,
+  buildTurnPrompt,
+} from "./context.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
+import { checkClaudePermissionMode } from "./rocky/index.js";
 import type { SessionFactory } from "./rocky/index.js";
 import {
   buildRetractInstruction,
@@ -91,6 +94,7 @@ import {
   startAutomationsToolServer,
 } from "../tools/automations/server.js";
 import { classifyAutomationsTool } from "../tools/automations/tool-classification.js";
+import type { SchedulerWaker } from "../scheduler/waker.js";
 import type { PipedreamConfig } from "../tools/pipedream/index.js";
 import {
   WORKSPACE_MCP_SERVER_NAME,
@@ -220,6 +224,23 @@ export interface RunTurnDeps {
    * that config field's own doc comment for the full incident this fixes,
    * and for why this stays opt-in rather than defaulted. */
   readonly claudeConfigDir: string | null;
+  /** Overridable for tests only — defaults to the real
+   * `checkClaudePermissionMode` (2026-08-19, see its own call site below for
+   * why this is re-checked every turn, not only once at boot). The real
+   * implementation reads a real settings.json off whatever Claude Code
+   * identity is currently active on the host, which a unit or live test
+   * cannot install, log out of, or safely assume a particular shape for —
+   * same reasoning as `agent/rocky/index.ts`'s own injectable
+   * `checkPermissionMode` parameter on `resolveDefaultProvider`. */
+  readonly checkClaudePermissionMode?:
+    | typeof checkClaudePermissionMode
+    | undefined;
+  /** `config.whatsapp.sessionDir` — the dedicated SIM's live login, on disk.
+   * Only real consumer today is `exec-sandbox.ts`'s deny list (2026-08-19):
+   * `resolveExecSandbox` needs the *actual* configured path, not a
+   * hardcoded default literal, or a deployment that reconfigures this away
+   * from `.wa-session` would silently deny nothing real. */
+  readonly whatsappSessionDir: string;
   /** `config.broker.encryptionKey` — plan 0005 Phase 4. Empty string means
    * the broker is unconfigured; `exec-sandbox.ts` treats that the same as
    * "no shell-eligible credentials exist" rather than throwing, since a
@@ -242,6 +263,18 @@ export interface RunTurnDeps {
    * is always `[replyText]` (or `null`), exactly today's pre-multi-bubble
    * behaviour, full stop (`agent/bubble-marker.ts`). */
   readonly multiBubbleEnabled: boolean;
+  /**
+   * The scheduler's dynamic precision half (`scheduler/waker.ts`,
+   * 2026-08-20). `null` when no organization is configured (mirrors the
+   * automations tool server's own `deps.organizationId !== null` gate just
+   * below — there is nothing to wake a scheduler for without one). Passed
+   * to `tools/automations/server.ts` so a freshly `create_automation`d
+   * schedule can pull the scheduler's next wake-up forward immediately,
+   * rather than waiting for the next coarse poll to even notice it exists.
+   * One process-lifetime instance, constructed once in `index.ts` — never
+   * per-turn, since a wake-up armed by one turn must survive into the next.
+   */
+  readonly scheduleWaker: SchedulerWaker | null;
 }
 
 /**
@@ -384,20 +417,35 @@ type VoiceNoteOutcome =
  * who cannot act on that difference either way.
  */
 async function resolveVoiceNote(
+  log: Logger,
   transcriber: Transcriber | null,
   voiceNote: AgentTurnInput["voiceNote"],
 ): Promise<VoiceNoteOutcome> {
   if (!voiceNote) return { kind: "none" };
-  if (!transcriber) return { kind: "failed" };
+  if (!transcriber) {
+    log.debug("voice: no transcriber configured — declining to transcribe");
+    return { kind: "failed" };
+  }
   if (
     voiceNote.sizeBytes !== null &&
     voiceNote.sizeBytes > MAX_VOICE_NOTE_BYTES
   ) {
+    log.info(
+      { sizeBytes: voiceNote.sizeBytes, maxBytes: MAX_VOICE_NOTE_BYTES },
+      "voice: declined to transcribe — voice note exceeded the length cap",
+    );
     return { kind: "too_long" };
   }
   const bytes = await voiceNote.download();
   const result = await transcriber.transcribe(bytes, voiceNote.mimeType);
-  if (!result) return { kind: "failed" };
+  if (!result) {
+    log.warn("voice: transcription call returned no result");
+    return { kind: "failed" };
+  }
+  log.debug(
+    { durationSeconds: result.durationSeconds },
+    "voice: transcription succeeded",
+  );
   return {
     kind: "transcribed",
     text: result.text,
@@ -430,7 +478,7 @@ export async function runTurn(
   // against a message this codebase can't durably tie a side effect to.
   const voiceNoteOutcome =
     input.sourceMessageId !== null
-      ? await resolveVoiceNote(deps.transcriber, input.voiceNote)
+      ? await resolveVoiceNote(deps.log, deps.transcriber, input.voiceNote)
       : ({ kind: "none" } as const);
   if (voiceNoteOutcome.kind === "too_long") {
     return {
@@ -451,7 +499,9 @@ export async function runTurn(
     };
   }
   const effectiveText =
-    voiceNoteOutcome.kind === "transcribed" ? voiceNoteOutcome.text : input.text;
+    voiceNoteOutcome.kind === "transcribed"
+      ? voiceNoteOutcome.text
+      : input.text;
   if (voiceNoteOutcome.kind === "transcribed") {
     // Best-effort, same posture as every other archival/ledger write in this
     // file: a failure here must never fail a turn that otherwise succeeds.
@@ -490,17 +540,18 @@ export async function runTurn(
   // text, only confirmation.ts's pre-session check does (ADR 0011 §5).
   // Skipped entirely for an image-only message with no text — there is
   // nothing to classify a confirmation reply against.
-  if (effectiveText !== null) {
-    await checkPendingConfirmation(
-      deps.db,
-      deps.clock,
-      deps.confirmationClassifier,
-      { log: deps.log },
-      input.senderJid,
-      input.chatId,
-      effectiveText,
-    );
-  }
+  const confirmationCheck =
+    effectiveText !== null
+      ? await checkPendingConfirmation(
+          deps.db,
+          deps.clock,
+          deps.confirmationClassifier,
+          { log: deps.log },
+          input.senderJid,
+          input.chatId,
+          effectiveText,
+        )
+      : null;
 
   // Derived here, not passed in from the transport: the scope of a turn is a
   // property of the chat it arrived in (`scope/derive.ts`), and memberships
@@ -524,7 +575,70 @@ export async function runTurn(
           deps.db,
           deps.organizationId,
           input.senderJid,
+          deps.log,
         );
+
+  // Re-checked here, every turn, not only once at boot
+  // (`agent/rocky/index.ts`'s `resolveDefaultProvider`) — added 2026-08-19,
+  // adversarial review of that boot-time check's own commit, closing the
+  // TOCTOU it disclosed but left open: when `ANYA_CLAUDE_CONFIG_DIR` is
+  // unset, the effective Claude Code identity resolves live from
+  // `CLAUDE_CONFIG_DIR`/claude-profiles state (`resolveClaudeConfigDir`),
+  // which can change mid-process — a profile switch, a later
+  // `/auto-mode-setup` run — with nothing to catch it before this existed.
+  // Cheap enough to redo every turn specifically because, unlike
+  // `isClaudeCliUsable`'s real `claude auth status` subprocess spawn this
+  // mirrors nothing of, `checkClaudePermissionMode` is a synchronous local
+  // file read. Skipped entirely for the direct `"claude"` provider, which
+  // this whole mechanism (Claude Code's own account-level "auto mode") does
+  // not apply to — verified directly: the Agent SDK path calls its
+  // registered `canUseTool` in-process, with no separate CLI subprocess
+  // whose ambient settings.json could interfere.
+  //
+  // Fails CLOSED on an unexpected error — the deliberate opposite of the
+  // usage-cap check just below. A metering hiccup silencing Anya over a
+  // false positive is an acceptable cost (CB4); a config-read hiccup
+  // silently reopening the exact confirmation-gate bypass this check exists
+  // to close is not.
+  if (deps.provider === "claude-cli") {
+    let permissionCheck: ReturnType<typeof checkClaudePermissionMode>;
+    try {
+      permissionCheck = (
+        deps.checkClaudePermissionMode ?? checkClaudePermissionMode
+      )(deps.claudeConfigDir);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: per-turn permission-mode re-check threw — failing this turn closed rather than risking a silent confirmation-gate bypass",
+      );
+      return {
+        replyText:
+          "Anya can't reply right now — something on her end needs an operator's attention.",
+        replySegments: null,
+        sticker: null,
+        retract: false,
+        isError: true,
+      };
+    }
+    if (permissionCheck.unsafe) {
+      deps.log.error(
+        {
+          senderJid: input.senderJid,
+          effectiveDir: permissionCheck.effectiveDir,
+          reason: permissionCheck.reason,
+        },
+        "agent: refusing this turn — the claude-cli identity's permission mode became unsafe after boot",
+      );
+      return {
+        replyText:
+          "Anya can't reply right now — something on her end needs an operator's attention.",
+        replySegments: null,
+        sticker: null,
+        retract: false,
+        isError: true,
+      };
+    }
+  }
 
   // Plan 0005 Phase 3 — checked before any of the expensive work below
   // (persona load, MCP server construction, the main model call itself)
@@ -556,6 +670,14 @@ export async function runTurn(
       return null;
     });
     if (usageCap?.blocked) {
+      deps.log.warn(
+        {
+          senderJid: input.senderJid,
+          spentUsd: usageCap.spentUsd,
+          capUsd: usageCap.capUsd,
+        },
+        "agent: turn blocked — organization is over its monthly usage cap",
+      );
       const warningLine = usageWarningLine(usageCap);
       return {
         replyText: warningLine,
@@ -641,12 +763,16 @@ export async function runTurn(
       },
       organizationId: deps.organizationId,
       turn: turnScope,
+      log: deps.log,
       // `memory_promote` is the catalog key for "may widen a memory's
       // audience" — plan 0001 §4.1b calls the same thing `share_scope`, and
       // Phase 3's own exit criteria say `memory_promote` *is* the grant
       // mechanism, so this reuses that key rather than minting a second one
       // for one concept.
       hasShareCapability: input.capabilities.has("memory_promote"),
+      // `who_is` reuses the exact same rapport gate `agent/context.ts`'s own
+      // `recallRelevantMemories` call already applies — same capability key.
+      hasRapportCapability: input.capabilities.has("ask_rapport_memory"),
     });
   } catch (err: unknown) {
     deps.log.error(
@@ -672,6 +798,7 @@ export async function runTurn(
         currentChatId: input.chatId,
         whatsapp: deps.whatsapp,
         attachmentStore: deps.attachmentStore,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -694,6 +821,7 @@ export async function runTurn(
         callerJid: input.senderJid,
         organizationId: deps.organizationId,
         defaultCountry: deps.defaultCountry,
+        log: deps.log,
         callerIsCreator: input.isCreator,
       });
     } catch (err: unknown) {
@@ -727,6 +855,7 @@ export async function runTurn(
         mintPipedreamToken: deps.mintPipedreamToken,
         createConnectToken,
         whatsapp: deps.whatsapp,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -752,6 +881,8 @@ export async function runTurn(
         callerJid: input.senderJid,
         organizationId: deps.organizationId,
         groupJids,
+        log: deps.log,
+        scheduleWaker: deps.scheduleWaker,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -785,6 +916,7 @@ export async function runTurn(
       turn: turnScope,
       workspaceBaseDir: deps.workspaceBaseDir,
       workspaceQuotaBytes: deps.workspaceQuotaBytes,
+      log: deps.log,
     });
   } catch (err: unknown) {
     deps.log.error(
@@ -800,9 +932,8 @@ export async function runTurn(
   // asker cannot reach this turn's ambient workspace at all
   // (`canAccessWorkspace`) — same "the tool just doesn't exist this turn"
   // posture as the archive server's capability gate above.
-  let browserServer: Awaited<
-    ReturnType<typeof startBrowserToolServer>
-  > | null = null;
+  let browserServer: Awaited<ReturnType<typeof startBrowserToolServer>> | null =
+    null;
   if (deps.browserEnabled) {
     try {
       browserServer = await startBrowserToolServer({
@@ -817,6 +948,7 @@ export async function runTurn(
         turn: turnScope,
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
+        log: deps.log,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -890,7 +1022,9 @@ export async function runTurn(
   // handler below both need the same value, and deriving it twice would
   // risk the two drifting (e.g. one reading `turnScope` before a later
   // reassignment this file doesn't have yet, but might).
-  const browserAmbientScope = browserServer ? ambientWorkspaceScope(turnScope) : null;
+  const browserAmbientScope = browserServer
+    ? ambientWorkspaceScope(turnScope)
+    : null;
   // Plan 0005 Phase 4 — `Bash` is re-enabled (removed from `disallowedTools`)
   // only for a turn holding `use_shell`, and only ever with a real,
   // enabled sandbox attached; see `exec-sandbox.ts`'s own header for why
@@ -899,11 +1033,37 @@ export async function runTurn(
   const hasShellCapability = input.capabilities.has("use_shell");
   const execSandbox = hasShellCapability
     ? await resolveExecSandbox(
+        deps.log,
         deps.db,
         deps.brokerEncryptionKey,
         ambientWorkspaceScope(turnScope),
+        {
+          workspaceBaseDir: deps.workspaceBaseDir,
+          whatsappSessionDir: deps.whatsappSessionDir,
+          claudeConfigDir: deps.claudeConfigDir,
+        },
       )
     : null;
+  // One consolidated line for "why doesn't Anya have tool X this turn" —
+  // the real, per-turn tool surface, not the persona's own generic prose
+  // about what she can do (see `buildCapabilitySummaryBlock`'s own history
+  // in AGENTS.md for the gap this closes on the logging side).
+  deps.log.debug(
+    {
+      senderJid: input.senderJid,
+      memoryServer: memoryServer !== null,
+      archiveServer: archiveServer !== null,
+      rolesServer: rolesServer !== null,
+      connectionsServer: connectionsServer !== null,
+      automationsServer: automationsServer !== null,
+      workspaceServer: workspaceServer !== null,
+      browserServer: browserServer !== null,
+      pipedreamServerCount: Object.keys(mcpServers).length,
+      hasShellCapability,
+      execSandboxAttached: execSandbox !== null,
+    },
+    "agent: resolved this turn's tool surface",
+  );
   // Two lists, and the difference between them is load-bearing (see
   // `SessionToolConfig.preApprovedTools`). `permitted` is what layer 2 permits
   // at all and what `permissions.ts` re-checks; `preApproved` is what the SDK is
@@ -999,10 +1159,14 @@ export async function runTurn(
   // the actual guarantee; this directive is a courtesy so the model's own
   // reasoning stays coherent about what's available (see
   // `expression-cooldown.ts`'s doc comment).
-  const recentAnyaMessages = await loadRecentAnyaMessages(deps.db, input.chatId);
+  const recentAnyaMessages = await loadRecentAnyaMessages(
+    deps.db,
+    input.chatId,
+  );
   const expressionBudget = computeExpressionBudget(recentAnyaMessages);
   const systemPrompt = [
     buildSystemPrompt(persona, "chat"),
+    buildCurrentTimeInstruction(deps.clock(), deps.chapterTimezone),
     buildStickerInstruction(),
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
@@ -1013,6 +1177,14 @@ export async function runTurn(
     // `buildShellInstruction`'s own doc comment for the full measurement and
     // for why the generic capability-summary line is not sufficient alone.
     ...(hasShellCapability ? [buildShellInstruction()] : []),
+    ...(confirmationCheck?.classification === "approved"
+      ? [
+          buildApprovedConfirmationInstruction(
+            confirmationCheck.toolName,
+            confirmationCheck.inputSnapshot,
+          ),
+        ]
+      : []),
   ].join("\n\n");
   const context = await assembleContext(
     deps.db,
@@ -1083,7 +1255,9 @@ export async function runTurn(
   // provider because `"claude"` (the *other* registered provider) is the
   // direct API-key path and legitimately needs this key.
   const sessionEnv = {
-    ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+    ...(deps.claudeConfigDir
+      ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir }
+      : {}),
     ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     ...(execSandbox?.env ?? {}),
   };
@@ -1156,8 +1330,17 @@ export async function runTurn(
     }
     if (state.isError) {
       deps.log.error(
-        { senderJid: input.senderJid, errorDetail: state.errorDetail, usedProvider },
+        {
+          senderJid: input.senderJid,
+          errorDetail: state.errorDetail,
+          usedProvider,
+        },
         "agent: turn ended with a backend-surfaced error event",
+      );
+    } else {
+      deps.log.info(
+        { senderJid: input.senderJid, usedProvider, costUsd: state.costUsd },
+        "agent: turn completed",
       );
     }
   } catch (cause) {
@@ -1259,9 +1442,11 @@ export async function runTurn(
   // Both markers stripped from the same raw text. Order does not matter — each
   // matches its own pattern — but they must both run, or an unstripped marker
   // reaches the chat as literal `[[...]]` noise.
-  const { text: stickerStripped, sticker: rawSticker } =
-    extractStickerMarker(state.text);
-  const { text: retractStripped, retract } = extractRetractMarker(stickerStripped);
+  const { text: stickerStripped, sticker: rawSticker } = extractStickerMarker(
+    state.text,
+  );
+  const { text: retractStripped, retract } =
+    extractRetractMarker(stickerStripped);
 
   // The hard backstop — applied regardless of whether the model actually
   // heeded `buildExpressionDirective`'s pre-generation directive above. This,
@@ -1344,11 +1529,15 @@ export async function runTurn(
   }
 
   return {
-    // Equal to `text + memoryNote + usageNote` whenever there's exactly one
-    // segment (no `[[break]]` used, or the feature is disabled) — `.join`
-    // on a one-element array inserts no separator, so this is a strict,
-    // verified-identical superset of the pre-multi-bubble behaviour, not a
-    // different one.
+    // Equal to `text + memoryNote + usageNote` only when `replySegments`
+    // has exactly one entry — with the feature disabled, always; with it
+    // enabled (since PR #28's opt-in-to-opt-out flip), only when the reply
+    // genuinely had nothing to split, never guaranteed just because the
+    // model didn't use `[[break]]` (corrected here, code review, PR #28 —
+    // this comment previously stated that stale guarantee). `.join` on a
+    // one-element array inserts no separator either way, so the disabled
+    // case is still a strict, verified-identical superset of the
+    // pre-multi-bubble behaviour.
     replyText: replySegments !== null ? replySegments.join("\n\n") : null,
     replySegments,
     sticker,

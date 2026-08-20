@@ -22,6 +22,7 @@
 import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { contacts, groupParticipants } from "../db/schema.js";
+import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
 import type { Jid, WhatsAppTransport } from "../transport/types.js";
 
@@ -36,17 +37,24 @@ export async function syncGroupParticipants(
   db: Db,
   clock: Clock,
   groupJid: Jid,
+  log?: Logger,
 ): Promise<void> {
   const participants = await transport.getGroupParticipants(groupJid);
   // An empty list is ambiguous — it reads the same whether the group really
   // emptied or the fetch degraded — so it is treated as "no information this
   // pass" and nothing is marked as departed. Marking everyone gone on a bad
   // read would revoke an entire group's scope access in one sweep.
-  if (participants.length === 0) return;
+  if (participants.length === 0) {
+    log?.debug(
+      { groupJid },
+      "identity: group participant fetch returned an empty list — treating as a degraded read, marking nobody departed",
+    );
+    return;
+  }
 
   const now = clock();
 
-  await db.transaction(async (tx) => {
+  const departedCount = await db.transaction(async (tx) => {
     await tx
       .insert(contacts)
       .values(
@@ -93,7 +101,7 @@ export async function syncGroupParticipants(
     // who is absent from it has left. Set-difference in SQL rather than a
     // read-then-diff in TypeScript, so a concurrent pass cannot resurrect a
     // departure between the read and the write.
-    await tx
+    const departed = await tx
       .update(groupParticipants)
       .set({ leftAt: now })
       .where(
@@ -105,8 +113,19 @@ export async function syncGroupParticipants(
             participants.map((p) => p.jid),
           ),
         ),
-      );
+      )
+      .returning({ id: groupParticipants.id });
+    return departed.length;
   });
+
+  log?.info(
+    {
+      groupJid,
+      participantsSeen: participants.length,
+      markedDeparted: departedCount,
+    },
+    "identity: group participant sync completed",
+  );
 }
 
 /**
@@ -125,6 +144,7 @@ export async function syncGroupParticipants(
 export async function loadGroupMemberships(
   db: Db,
   contactJid: Jid,
+  log?: Logger,
 ): Promise<ReadonlySet<Jid>> {
   const rows = await db
     .select({ groupJid: groupParticipants.groupJid })
@@ -135,5 +155,10 @@ export async function loadGroupMemberships(
         isNull(groupParticipants.leftAt),
       ),
     );
-  return new Set(rows.map((r) => r.groupJid as Jid));
+  const memberships = new Set(rows.map((r) => r.groupJid as Jid));
+  log?.debug(
+    { contactJid, groupCount: memberships.size },
+    "identity: loaded current group memberships",
+  );
+  return memberships;
 }

@@ -85,7 +85,20 @@ function baseDeps(
     batching.debounceMs,
     batching.maxWaitMs,
     (group) => {
-      const chatId = group[group.length - 1]!.message.chatId;
+      const last = group.at(-1);
+      // `createMessageBatcher` never flushes an empty group, so this is a type
+      // guard rather than a reachable branch. It logs before returning because
+      // the messages in a flushed group have already been recorded by then: a
+      // bare `return` would drop a turn with no trace, which is worse than the
+      // TypeError the previous `!` would have thrown.
+      if (!last) {
+        log.error(
+          { batchSize: group.length },
+          "batcher flushed an empty group — dropping the turn",
+        );
+        return;
+      }
+      const chatId = last.message.chatId;
       void messageQueue
         .enqueue(chatId, () => processTurnForBatch(deps, group))
         .catch((err: unknown) => {
@@ -149,6 +162,17 @@ function baseDeps(
     browserEnabled: false,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
+    // Not under test here — this file's own live test suite is
+    // `agent/rocky/index.test.ts`. Injected safe rather than left to the
+    // real implementation, which reads whatever Claude Code identity is
+    // actually active on the machine running this suite (found the hard
+    // way, 2026-08-19: every real profile on the build machine turned out
+    // to have auto-mode configured one way or another).
+    checkClaudePermissionMode: () => ({
+      unsafe: false,
+      effectiveDir: "/fake/safe-dir",
+    }),
+    whatsappSessionDir: ".wa-session",
     // Not under test here — no fixture scenario grants `use_shell`.
     brokerEncryptionKey: "",
     // Not under test here — `monthlyCapUsd` unset means uncapped.
@@ -160,6 +184,7 @@ function baseDeps(
     // existing test that doesn't care about pacing; the dedicated
     // multi-bubble tests override this explicitly with an injected clock.
     bubbleDelayMultiplier: 0,
+    scheduleWaker: null,
     ...overrides,
   };
   return deps;
@@ -396,10 +421,15 @@ describe("handleIncomingMessage", () => {
       // here), and a 300ms debounce lost that race about half the time —
       // flushing bubble 1 alone and testing nothing. 3s is far above any
       // plausible round trip while still bounded by `maxWaitMs`.
-      const deps = baseDeps(transport, factory, {}, {
-        debounceMs: 3000,
-        maxWaitMs: 15_000,
-      });
+      const deps = baseDeps(
+        transport,
+        factory,
+        {},
+        {
+          debounceMs: 3000,
+          maxWaitMs: 15_000,
+        },
+      );
       handleIncomingMessage(
         deps,
         groupMessage({ text: "yes", isMentioned: false, isCommand: false }),
@@ -859,9 +889,7 @@ describe("handleIncomingMessage", () => {
       const [row] = await handle.db
         .select({ body: messages.body, kind: messages.kind })
         .from(messages)
-        .where(
-          eq(messages.body, "please add the venue change to the agenda"),
-        );
+        .where(eq(messages.body, "please add the venue change to the agenda"));
       expect(row?.kind).toBe("audio");
       expect(row?.body).toBe("please add the venue change to the agenda");
     });

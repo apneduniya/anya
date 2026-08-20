@@ -79,5 +79,7 @@ export interface WorkspaceRow {
  * alone cannot be trusted as the source of truth for what *should* exist.
  */
 export async function listAllWorkspaces(db: Db): Promise<WorkspaceRow[]> {
-  return await db.select({ id: workspaces.id, scope: workspaces.scope }).from(workspaces);
+  return await db
+    .select({ id: workspaces.id, scope: workspaces.scope })
+    .from(workspaces);
 }

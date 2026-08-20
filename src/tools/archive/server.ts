@@ -22,6 +22,7 @@ import type { TurnScope } from "../../scope/index.js";
 import type { ArchiveSearchResult } from "../../archive/types.js";
 import type { AttachmentStore } from "../../attachments/types.js";
 import type { Db } from "../../db/index.js";
+import type { Logger } from "../../lib/logger.js";
 import type { Jid, WhatsAppTransport } from "../../transport/types.js";
 
 export const ARCHIVE_MCP_SERVER_NAME = "archive";
@@ -74,12 +75,14 @@ export interface ArchiveToolServerDeps {
    * codebase already treats "not configured" as "feature absent," not an
    * error. */
   readonly attachmentStore: AttachmentStore | null;
+  readonly log: Logger;
 }
 
 export async function startArchiveToolServer(
   deps: ArchiveToolServerDeps,
 ): Promise<ArchiveToolServerHandle> {
-  const { db, asker, turn, currentChatId, whatsapp, attachmentStore } = deps;
+  const { db, asker, turn, currentChatId, whatsapp, attachmentStore, log } =
+    deps;
   const mcp = new McpServer({
     name: ARCHIVE_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -105,6 +108,10 @@ export async function startArchiveToolServer(
     },
     async ({ query }) => {
       const results = await searchArchive(db, asker, turn, query);
+      log.debug(
+        { resultCount: results.length },
+        "archive: search_chat_history executed",
+      );
       if (results.length === 0) {
         return {
           content: [
@@ -141,6 +148,10 @@ export async function startArchiveToolServer(
     },
     async ({ messageId }) => {
       if (whatsapp === null || !whatsapp.capabilities.attachments) {
+        log.debug(
+          { messageId },
+          "archive: send_attachment unavailable — attachments capability disabled",
+        );
         return {
           content: [
             {
@@ -151,6 +162,10 @@ export async function startArchiveToolServer(
         };
       }
       if (attachmentStore === null) {
+        log.debug(
+          { messageId },
+          "archive: send_attachment unavailable — attachment store not configured",
+        );
         return {
           content: [
             {
@@ -173,6 +188,10 @@ export async function startArchiveToolServer(
         messageId,
       );
       if (attachment === null) {
+        log.debug(
+          { messageId },
+          "archive: send_attachment refused — message not found or not visible to this asker",
+        );
         return {
           content: [
             {
@@ -184,6 +203,10 @@ export async function startArchiveToolServer(
       }
       const stored = await attachmentStore.get(attachment.r2Key);
       if (stored === null) {
+        log.warn(
+          { messageId },
+          "archive: send_attachment failed — attachment no longer available in storage",
+        );
         return {
           content: [
             { type: "text", text: "That attachment is no longer available." },
@@ -196,6 +219,10 @@ export async function startArchiveToolServer(
         stored.body,
         attachment.mimeType,
         attachment.fileName ? { fileName: attachment.fileName } : undefined,
+      );
+      log.info(
+        { messageId, mimeType: attachment.mimeType },
+        "archive: attachment sent",
       );
       return { content: [{ type: "text", text: "Sent." }] };
     },

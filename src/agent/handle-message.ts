@@ -48,6 +48,7 @@ import { runTurn, type RunTurnDeps } from "./turn.js";
 import { chunkMessage } from "./chunk-message.js";
 import type { Embedder } from "../embeddings/index.js";
 import type { PipedreamConfig } from "../tools/pipedream/index.js";
+import { checkWatchTriggers } from "../tools/automations/repository.js";
 
 /**
  * Length-proportional, clamped pacing between successive bubble/chunk sends
@@ -162,12 +163,19 @@ export interface MessageHandlerDeps {
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
+  readonly checkClaudePermissionMode?: RunTurnDeps["checkClaudePermissionMode"];
+  readonly whatsappSessionDir: RunTurnDeps["whatsappSessionDir"];
   readonly brokerEncryptionKey: RunTurnDeps["brokerEncryptionKey"];
   readonly chapterTimezone: RunTurnDeps["chapterTimezone"];
   readonly usageMonthlyCapUsd: RunTurnDeps["usageMonthlyCapUsd"];
   readonly usageWarnThresholdFraction: RunTurnDeps["usageWarnThresholdFraction"];
   readonly transcriber: RunTurnDeps["transcriber"];
   readonly multiBubbleEnabled: RunTurnDeps["multiBubbleEnabled"];
+  /** Passed straight through to `runTurn` — see `RunTurnDeps.scheduleWaker`'s
+   * own doc comment. Also used directly by this file: a matched `watch`
+   * trigger (`checkWatchTriggers`, below) wakes the scheduler immediately,
+   * independent of whether this message goes on to open a turn at all. */
+  readonly scheduleWaker: RunTurnDeps["scheduleWaker"];
   /** `config.multiBubble.delayMultiplier` — multiplies the length-proportional
    * pacing delay this file computes between successive sends within one turn
    * (`0` disables the artificial pacing entirely). Not part of `RunTurnDeps`
@@ -251,39 +259,41 @@ export function handleIncomingMessage(
   // context read possibly missing the others' in-flight writes, and
   // replies that could arrive out of order. Different chats still run
   // fully concurrently — this only orders messages *within* one chat.
-  void deps.messageQueue.enqueue(message.chatId, async () => {
-    const sourceMessageId = await recordInboundMessage(
-      deps.db,
-      deps.clock,
-      message,
-      deps.sourceVendor,
-    ).catch((err: unknown) => {
-      deps.log.error(
-        { err, chatId: message.chatId },
-        "failed to record inbound message",
-      );
-      return null;
-    });
+  void deps.messageQueue
+    .enqueue(message.chatId, async () => {
+      const sourceMessageId = await recordInboundMessage(
+        deps.db,
+        deps.clock,
+        message,
+        deps.sourceVendor,
+      ).catch((err: unknown) => {
+        deps.log.error(
+          { err, chatId: message.chatId },
+          "failed to record inbound message",
+        );
+        return null;
+      });
 
-    await captureAttachment(deps, message, sourceMessageId);
+      await captureAttachment(deps, message, sourceMessageId);
 
-    // `message-batch.ts` decides whether this bubble joins a pending batch
-    // (nothing to do right now — its eventual flush arrives later via
-    // `onIdleFlush`, itself routed back through `messageQueue`) or must be
-    // processed as one or more turn-groups immediately, in order — see
-    // `MessageBatcher.submit`'s own doc comment for what each return shape
-    // means. Never re-entrant with a timer-driven flush: both paths only
-    // ever call `processTurnForBatch` from inside a `messageQueue` task.
-    const groups = deps.messageBatcher.submit(deps.clock, {
-      message,
-      sourceMessageId,
+      // `message-batch.ts` decides whether this bubble joins a pending batch
+      // (nothing to do right now — its eventual flush arrives later via
+      // `onIdleFlush`, itself routed back through `messageQueue`) or must be
+      // processed as one or more turn-groups immediately, in order — see
+      // `MessageBatcher.submit`'s own doc comment for what each return shape
+      // means. Never re-entrant with a timer-driven flush: both paths only
+      // ever call `processTurnForBatch` from inside a `messageQueue` task.
+      const groups = deps.messageBatcher.submit(deps.clock, {
+        message,
+        sourceMessageId,
+      });
+      for (const batchGroup of groups) {
+        await processTurnForBatch(deps, batchGroup);
+      }
+    })
+    .catch((err: unknown) => {
+      deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
     });
-    for (const batchGroup of groups) {
-      await processTurnForBatch(deps, batchGroup);
-    }
-  }).catch((err: unknown) => {
-    deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
-  });
 }
 
 /**
@@ -320,12 +330,42 @@ export async function processTurnForBatch(
   entries: BatchGroup,
 ): Promise<void> {
   const message = mergeBatchMessages(entries);
-  const sourceMessageId = entries[entries.length - 1]!.sourceMessageId;
+  const lastEntry = entries.at(-1);
+  // `mergeBatchMessages` above already rejects an empty group, so this cannot
+  // be reached — kept as a guard rather than a `!` for the same reason.
+  if (!lastEntry) throw new Error("processTurnForBatch: empty batch group");
+  const sourceMessageId = lastEntry.sourceMessageId;
   // `null` for a deduplicated redelivery, which records no row — so this is
   // genuinely "rows this batch added", not simply `entries.length`.
   const recordedMessageIds = entries
     .map((e) => e.sourceMessageId)
     .filter((id): id is string => id !== null);
+
+  // Standing "watch for X" automations (plan 0004 follow-up, 2026-08-20) —
+  // deliberately independent of the trigger gate below: a watch must fire
+  // whether or not anyone addressed Anya directly. Checked against the
+  // batch's merged text (`message`, not any one raw bubble) — a watched
+  // keyword split across two debounced bubbles must still match. Best-effort,
+  // same posture as `recordInboundMessage`/`captureAttachment` above: a
+  // failure here must never block or delay the actual reply.
+  if (deps.organization && message.isGroup && message.text) {
+    const matched = await checkWatchTriggers(deps.db, deps.organization.id, {
+      chatId: message.chatId,
+      messageText: message.text,
+      senderJid: message.senderJid,
+      sentAt: message.sentAt,
+    }).catch((err: unknown) => {
+      deps.log.error(
+        { err, chatId: message.chatId },
+        "failed to check watch-automation triggers for this message",
+      );
+      return false;
+    });
+    // A real match means a firing is now genuinely due — wake the
+    // scheduler immediately rather than leaving it to the next coarse poll
+    // (`scheduler/waker.ts`).
+    if (matched) deps.scheduleWaker?.wakeNow();
+  }
 
   {
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
@@ -374,8 +414,7 @@ export async function processTurnForBatch(
     const isFromCreatorContact =
       !message.isGroup &&
       message.chatId === message.senderJid &&
-      (deps.organization?.creatorContacts.includes(message.senderJid) ??
-        false);
+      (deps.organization?.creatorContacts.includes(message.senderJid) ?? false);
 
     // Any member of a configured group may DM her, not just the organiser.
     //
@@ -574,6 +613,11 @@ export async function processTurnForBatch(
           },
           "agent: triggered",
         );
+      } else {
+        deps.log.debug(
+          { chatId: message.chatId, rule: verdict.rule, recentMessageCount },
+          "agent: not triggered — no rule in the pipeline matched this message",
+        );
       }
       triggered = verdict.triggered;
     } else {
@@ -625,13 +669,17 @@ export async function processTurnForBatch(
     // of them (identity/capabilities.ts's resolveCapabilities). Spread, not
     // `domainId: group?.domainId ?? undefined` — exactOptionalPropertyTypes
     // treats an explicit `undefined` differently from an absent key.
-    const capabilities = await resolveAccess(deps.db, {
-      isFromOrganiserDm,
-      isFromCreatorJid,
-      organization: deps.organization,
-      contactJid: message.senderJid,
-      ...(group?.domainId ? { domainId: group.domainId } : {}),
-    });
+    const capabilities = await resolveAccess(
+      deps.db,
+      {
+        isFromOrganiserDm,
+        isFromCreatorJid,
+        organization: deps.organization,
+        contactJid: message.senderJid,
+        ...(group?.domainId ? { domainId: group.domainId } : {}),
+      },
+      deps.log,
+    );
 
     const result = await runTurn(
       {
@@ -655,12 +703,15 @@ export async function processTurnForBatch(
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
         claudeConfigDir: deps.claudeConfigDir,
+        checkClaudePermissionMode: deps.checkClaudePermissionMode,
+        whatsappSessionDir: deps.whatsappSessionDir,
         brokerEncryptionKey: deps.brokerEncryptionKey,
         chapterTimezone: deps.chapterTimezone,
         usageMonthlyCapUsd: deps.usageMonthlyCapUsd,
         usageWarnThresholdFraction: deps.usageWarnThresholdFraction,
         transcriber: deps.transcriber,
         multiBubbleEnabled: deps.multiBubbleEnabled,
+        scheduleWaker: deps.scheduleWaker,
       },
       {
         senderJid: message.senderJid,
@@ -737,7 +788,19 @@ export async function processTurnForBatch(
             ]
           : [retractionNote.trim()];
 
-    if (segments.length > 0) {
+    // Blank segments dropped before the length check, not after (added
+    // 2026-08-20, code review). `segments.length > 0` alone was satisfied by
+    // `[""]`, which then went all the way through `chunkMessage("") -> [""]`
+    // to a real `transport.send(chatId, "")` — an empty WhatsApp message.
+    // Traced end to end rather than assumed, and reachable in practice:
+    // `extractBubbleMarkers("[[together]][[/together]]")` returns exactly
+    // `[""]`, and a reply that is nothing but markers/whitespace lands there
+    // too. `extractBubbleMarkers` deliberately keeps its own "never return
+    // fewer than one entry" contract (callers depend on it), so the filter
+    // belongs here, at the one place that actually turns a segment into a
+    // send, rather than by weakening that contract for everyone.
+    const sendableSegments = segments.filter((s) => s.trim().length > 0);
+    if (sendableSegments.length > 0) {
       const sleep = deps.sleep ?? defaultSleep;
       let isFirstSend = true;
       // Plan 0005 Phase 8 — nested: each bubble (a `[[break]]`-delimited
@@ -750,7 +813,7 @@ export async function processTurnForBatch(
       // of text this exists to avoid. A failed chunk stops everything still
       // queued — a gap in the middle of a multi-part reply reads as broken,
       // not as "still coming".
-      sendLoop: for (const bubble of segments) {
+      sendLoop: for (const bubble of sendableSegments) {
         for (const chunk of chunkMessage(bubble)) {
           if (!isFirstSend) {
             // Paced regardless of whether this boundary came from

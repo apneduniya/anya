@@ -132,9 +132,16 @@ export async function rerankSimilarMatches(
     );
 
     const survivors = judged.filter((r) => kept.has(r.id));
+    const rejected = judged.length - survivors.length;
+    if (rejected > 0) {
+      deps.log.debug(
+        { judgedCount: judged.length, rejectedCount: rejected },
+        "memory: rerank dropped similarity-only rows that didn't actually answer the question",
+      );
+    }
     return {
       rows: [...exact, ...survivors, ...unjudged],
-      rejected: judged.length - survivors.length,
+      rejected,
       degraded: false,
     };
   } catch (cause) {

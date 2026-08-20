@@ -625,13 +625,79 @@ cause is fixed ("still no... asking a fourth time won't change that"). Clearing 
 was necessary to observe the fix at all. Treat a stale refusal history as a confound before
 concluding any capability fix failed.
 
-⬜ **Still not met, and now the only open item here**: `permissions.ts` classifies `Bash`
-unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
-directly against the DB after a real sandboxed command ran with nothing asked. The sandbox is doing
-the real containment (the `/tmp` case above), so this is a mismatch between the documented
-confirmation design and actual behaviour rather than an open door — but the confirmation gate this
-phase claims for `Bash` is not in fact firing, and that should either be made true or the claim
-withdrawn. Truncation and quoting are addressed
+✅ **Secret-file reads closed 2026-08-19.** Found while answering "what does `use_shell` actually
+buy over Claude Code's own Bash": the ambient env-var stripping this phase already had was close to
+useless by itself, because the `claude-cli` provider sets no `cwd`, so a sandboxed command runs in
+the Anya repo and could just read `.env` (measured: readable, 160 lines). Stripping `DATABASE_URL`
+from the environment protects nothing while the file it came from is one `cat` away. Fixed with
+`sandbox.credentials.files` `mode: "deny"` (`exec-sandbox.ts`'s `secretBearingCwdPaths`) over `.env`,
+the WhatsApp session dir, the workspace root, and the claude config dir when configured.
+
+**The first version of this fix, same day, shipped with a real gap** — caught by an adversarial
+review of that exact commit, before merge: it omitted the workspace root entirely. That directory
+holds every scope's private/group `src/workspace/` files, and when `ANYA_BROWSER_ENABLED=true`,
+each scope's real, cookie-bearing Chromium profile too (`tools/browser/profile.ts`) — a `use_shell`
+holder in one scope could `cat` another scope's workspace or browser cookies over a raw filesystem
+path, bypassing `scope/visible.ts`'s entire entitlement model without calling any tool it gates.
+The same review caught a second, narrower mistake: the WhatsApp-session and claude-config paths
+were hardcoded *default literals* (`.wa-session`, `.anya-claude-config`) rather than each one's
+actual configured value — reconfiguring either away from its default would have silently denied a
+path with nothing real at it. Fixed by threading the real configured strings
+(`RunTurnDeps.workspaceBaseDir`/`whatsappSessionDir`/`claudeConfigDir`) into `resolveExecSandbox`
+instead of hardcoding any of them, and omitting `claudeConfigDir` from the deny list entirely when
+it's unset (nothing to protect at a path the CLI never uses).
+
+Verified after the fix: `package.json` still readable (not over-blocked); a real `use_shell` turn
+through `pnpm mock:whatsapp` still ran `uname -a` while `wc -l < .env` returned "not permitted";
+and a direct read attempt against a planted file under the real `.anya-workspaces/` directory was
+refused by the sandbox, with the model correctly declining a follow-up offer to bypass it.
+
+Rejected alternative, recorded because it is the obvious one: relocating `cwd` to the turn's own
+`src/workspace/` directory. It closes the same hole, but `cwd` is also where Claude Code resolves
+project-scoped Agent Skills from — measured directly, the repo's `research-and-save` skill is
+available in this repo and absent from any other directory — and it is what causes
+`CLAUDE.md`→`AGENTS.md` to load at all. Two real behaviours to lose for a protection the deny list
+provides on its own.
+
+✅ **Root-caused and fixed 2026-08-19 — was: `permissions.ts` classifies `Bash` unconditionally
+`"write"`, but no `pending_confirmations` row was ever raised for it.** Verified directly against
+the raw stream-json protocol, not just the DB: a registered `canUseTool` handler that
+unconditionally denies every call still let both a real `Bash` call and a real MCP tool call run to
+completion, with **zero** `control_request` frames sent by the CLI at all — not answered wrong,
+never asked. Root cause was never `Bash`-specific or sandbox-specific (both ruled out by direct
+A/B): the Claude Code identity Anya authenticates as had auto-mode configured, which resolves a
+tool call through Claude Code's **own internal classifier** instead of the registered permission
+round-trip this codebase's entire `pending_confirmations` gate depends on. Two independent
+mechanisms do this — `permissions.defaultMode: "auto"/"acceptEdits"/"bypassPermissions"`, and a
+separate, newer `autoMode.environment` block written by `/auto-mode-setup` — found only because
+checking the first alone still let a real bypass through on a second real account. This means the
+actual finding was never "Bash lacks confirmation" but "this codebase's entire write-confirmation
+architecture can be silently bypassed for *any* write-classified tool, MCP or native, on any host
+whose ambient Claude Code account has either mechanism configured" — exactly the risk
+`ANYA_CLAUDE_CONFIG_DIR` already existed to isolate against, except nothing previously verified the
+identity it resolves to actually has a safe mode. Fixed in `agent/rocky/index.ts`:
+`checkClaudePermissionMode` + `UnsafeClaudePermissionModeError` refuse the `claude-cli` provider
+outright at boot — never a silent fallback to the API-key provider, which would silently swap
+billing as a side effect of a safety check — when either mechanism is detected. Confirmed live,
+end to end, against the real entry point: with this repo's own checked-in `.env`
+(`ANYA_CLAUDE_CONFIG_DIR` blank), a real `pnpm exec tsx src/index.ts` boot on the machine this was
+built on now fails loudly with an actionable error; before the fix, that exact same boot started
+fine and would have run every turn with the confirmation gate silently inert. A lower-precedence
+override (`--settings` setting `permissions.defaultMode` back to `"default"`) was tried first and
+does not work once the ambient account's own settings already say otherwise — the only reliable
+lever is which identity is used at all, which is what this check gates. Disclosed, not chased
+further: only these two mechanisms were found and live-verified; a future CLI version adding a
+third would need a matching update.
+
+**Amended the same day, adversarial review before merge**: the boot-only check left a real
+staleness window — with `ANYA_CLAUDE_CONFIG_DIR` unset, the effective identity resolves *live*
+every turn via claude-profiles state, so a profile switch or a later `/auto-mode-setup` run after
+boot would silently reopen the bypass with nothing to catch it before restart. Closed by
+re-running the same check every turn in `turn.ts`, fail-**closed** on an unexpected error (the
+deliberate opposite of the usage-cap check beside it — a metering hiccup silencing Anya is
+acceptable, silently reopening this exact bypass is not), skipped for the direct `"claude"`
+provider this mechanism doesn't apply to. Affordable per-turn because it's a synchronous file
+read, not a subprocess spawn. Truncation and quoting are addressed
 above (one solved by reuse, one an accepted, disclosed gap) rather than live-tested against real output,
 since no command ever ran to produce any.
 

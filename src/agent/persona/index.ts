@@ -167,8 +167,21 @@ export async function loadPersona(
  * Shipping this one costs one more example on top of an already-justified
  * 8, in exchange for the model finally having a real, correctly-formed
  * "~nya" to imitate instead of guessing at what two prose words describe.
+ *
+ * 10 (2026-08-19, code review on PR #28, same root cause caught a *third*
+ * time): the PR's own new humor-section prose in persona.md claims the
+ * "five more minutes, round three" example (`messageExamples` index 9 — the
+ * *tenth* entry) demonstrates situational irony over invented personal-
+ * anecdote humor, the exact shape that PR was nudging `style.chat` toward.
+ * At `FEW_SHOT_COUNT = 9`, `.slice(0, 9)` ships indices 0-8 only — that
+ * exact example never reached a real prompt, making the PR's own claim
+ * false. Same mistake as the "~nya" case eight lines up: writing prose that
+ * assumes a specific example ships without checking it against
+ * `FEW_SHOT_COUNT`. Bumped by one specifically to ship this one, not a
+ * return to "more is always better" — persona.md's own long-prompt warning
+ * still holds.
  */
-export const FEW_SHOT_COUNT = 9;
+export const FEW_SHOT_COUNT = 10;
 
 /**
  * Layer 1 (operational contract) + layer 2 (voice — bio, adjectives,

@@ -31,7 +31,10 @@ const jids = {
 
 const log = createLogger({ level: "silent", pretty: false });
 
-function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
+function baseDeps(
+  sessionFactory: RunTurnDeps["sessionFactory"],
+  overrides: Partial<RunTurnDeps> = {},
+): RunTurnDeps {
   return {
     db: handle.db,
     clock: () => new Date(),
@@ -73,6 +76,19 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
     // Not under test here — this file's own live test suite is
+    // `agent/rocky/index.test.ts`. Injected safe rather than left to the
+    // real implementation, which reads whatever Claude Code identity is
+    // actually active on the machine running this suite — unrelated to
+    // anything this file tests, and not something a test may assume a
+    // particular shape for (found the hard way, 2026-08-19: every real
+    // profile on the build machine turned out to have auto-mode configured
+    // one way or another).
+    checkClaudePermissionMode: () => ({
+      unsafe: false,
+      effectiveDir: "/fake/safe-dir",
+    }),
+    whatsappSessionDir: ".wa-session",
+    // Not under test here — this file's own live test suite is
     // `agent/exec-sandbox.live.test.ts`. No fixture scenario grants
     // `use_shell`, so this never gets read.
     brokerEncryptionKey: "",
@@ -83,6 +99,8 @@ function baseDeps(sessionFactory: RunTurnDeps["sessionFactory"]): RunTurnDeps {
     usageMonthlyCapUsd: undefined,
     usageWarnThresholdFraction: 0.8,
     multiBubbleEnabled: true,
+    scheduleWaker: null,
+    ...overrides,
   };
 }
 
@@ -162,6 +180,91 @@ describe("runTurn", () => {
     expect(recorder.sentInputs).toHaveLength(1);
   });
 
+  /**
+   * Regression coverage for the finding described in AGENTS.md's
+   * `src/agent/` bullet and `docs/plans/0005-primitives-scheduler-and-
+   * cloud.md` Phase 4 (2026-08-19): the CLI's own "auto mode" silently
+   * bypasses this codebase's entire write-confirmation gate, and a boot-time
+   * check alone leaves a live staleness window (a profile switch, a later
+   * `/auto-mode-setup` run) with nothing to catch it until restart. These
+   * three tests pin the per-turn re-check added to close that.
+   */
+  describe("per-turn permission-mode re-check", () => {
+    it("never opens a session when the re-check reports unsafe", async () => {
+      const { factory, recorder } = createFakeRockySession({
+        events: [{ type: "result", subtype: "success", isError: false }],
+      });
+
+      const result = await runTurn(
+        baseDeps(factory, {
+          checkClaudePermissionMode: () => ({
+            unsafe: true,
+            effectiveDir: "/fake/unsafe-dir",
+            reason: 'has permissions.defaultMode set to "auto"',
+          }),
+        }),
+        turnInput(jids.cleanReply),
+      );
+
+      expect(result.isError).toBe(true);
+      expect(result.replyText).not.toBeNull();
+      // The whole point: no session was ever constructed at all — not
+      // merely that nothing was sent to one, which a future refactor could
+      // satisfy by moving this check later while still building a session
+      // (e.g. after mounting MCP servers) and only skipping the `send`
+      // call. `providerIdsRequested` is populated inside `createSession`
+      // itself (`agent/fake/index.ts`), so this actually pins "no session,"
+      // not just "no message."
+      expect(recorder.providerIdsRequested).toHaveLength(0);
+      expect(recorder.sentInputs).toHaveLength(0);
+    });
+
+    it("fails the turn closed, not open, when the re-check itself throws", async () => {
+      const { factory, recorder } = createFakeRockySession({
+        events: [{ type: "result", subtype: "success", isError: false }],
+      });
+
+      const result = await runTurn(
+        baseDeps(factory, {
+          checkClaudePermissionMode: () => {
+            throw new Error("simulated fs read failure");
+          },
+        }),
+        turnInput(jids.cleanReply),
+      );
+
+      expect(result.isError).toBe(true);
+      expect(recorder.providerIdsRequested).toHaveLength(0);
+      expect(recorder.sentInputs).toHaveLength(0);
+    });
+
+    it("skips the check entirely for the direct API provider — the mechanism doesn't apply to it", async () => {
+      const events: RockyEvent[] = [
+        { type: "text_delta", text: "still works" },
+        { type: "result", subtype: "success", isError: false },
+      ];
+      const { factory, recorder } = createFakeRockySession({ events });
+
+      const result = await runTurn(
+        baseDeps(factory, {
+          provider: "claude",
+          // Deliberately reports unsafe — proves this is skipped, not
+          // merely coincidentally passing, for the non-claude-cli provider.
+          checkClaudePermissionMode: () => ({
+            unsafe: true,
+            effectiveDir: "/fake/unsafe-dir",
+            reason: "would refuse if this provider were claude-cli",
+          }),
+        }),
+        turnInput(jids.cleanReply),
+      );
+
+      expect(result.replyText).toBe("still works");
+      expect(result.isError).toBe(false);
+      expect(recorder.sentInputs).toHaveLength(1);
+    });
+  });
+
   it("splits a [[break]]-bearing reply into ordered replySegments, joined back for replyText", async () => {
     const events: RockyEvent[] = [
       { type: "text_delta", text: "First thought. [[break]] " },
@@ -172,10 +275,7 @@ describe("runTurn", () => {
 
     const result = await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
 
-    expect(result.replySegments).toEqual([
-      "First thought.",
-      "Second thought.",
-    ]);
+    expect(result.replySegments).toEqual(["First thought.", "Second thought."]);
     expect(result.replyText).toBe("First thought.\n\nSecond thought.");
   });
 

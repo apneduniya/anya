@@ -58,12 +58,18 @@ async function seedMessage(): Promise<string> {
       providerMessageId: randomUUID(),
       sourceVendor: "test",
     })
-    .returning({ id: messages.id, providerMessageId: messages.providerMessageId });
-  if (!row?.providerMessageId) throw new Error("fixture message insert returned no row");
+    .returning({
+      id: messages.id,
+      providerMessageId: messages.providerMessageId,
+    });
+  if (!row?.providerMessageId)
+    throw new Error("fixture message insert returned no row");
   return row.id;
 }
 
-async function seedSelfAuthoredMemory(sourceMessageId: string): Promise<string> {
+async function seedSelfAuthoredMemory(
+  sourceMessageId: string,
+): Promise<string> {
   const row = await insertMemory(handle.db, {
     subjectJid: author,
     authoredByJid: author,
@@ -82,7 +88,8 @@ async function providerIdFor(messageId: string): Promise<string> {
     .select({ providerMessageId: messages.providerMessageId })
     .from(messages)
     .where(eq(messages.id, messageId));
-  if (!row?.providerMessageId) throw new Error("fixture message has no providerMessageId");
+  if (!row?.providerMessageId)
+    throw new Error("fixture message has no providerMessageId");
   return row.providerMessageId;
 }
 
@@ -149,7 +156,10 @@ describe("handleDeletedMessage (live)", () => {
     );
 
     const [row] = await handle.db
-      .select({ validTo: memories.validTo, forgottenReason: memories.forgottenReason })
+      .select({
+        validTo: memories.validTo,
+        forgottenReason: memories.forgottenReason,
+      })
       .from(memories)
       .where(eq(memories.id, memoryId));
     expect(row?.validTo).not.toBeNull();
@@ -233,7 +243,9 @@ describe("handleDeletedMessage (live)", () => {
       .select({ forgottenReason: memories.forgottenReason })
       .from(memories)
       .where(eq(memories.id, memoryId));
-    expect(secondPass?.forgottenReason).toBe("source message deleted by author");
+    expect(secondPass?.forgottenReason).toBe(
+      "source message deleted by author",
+    );
   });
 
   it("does nothing for a delete of a message this deployment never recorded", async () => {
@@ -298,14 +310,20 @@ describe("D4 + D8 integration: one message, two subjects, one deletion (live)", 
     );
 
     const [selfAfter] = await handle.db
-      .select({ validTo: memories.validTo, forgottenReason: memories.forgottenReason })
+      .select({
+        validTo: memories.validTo,
+        forgottenReason: memories.forgottenReason,
+      })
       .from(memories)
       .where(eq(memories.id, selfRow.id));
     expect(selfAfter?.validTo).not.toBeNull();
     expect(selfAfter?.forgottenReason).toBe("source message deleted by author");
 
     const [thirdPartyAfter] = await handle.db
-      .select({ validTo: memories.validTo, forgottenReason: memories.forgottenReason })
+      .select({
+        validTo: memories.validTo,
+        forgottenReason: memories.forgottenReason,
+      })
       .from(memories)
       .where(eq(memories.id, thirdPartyRow.id));
     expect(thirdPartyAfter?.validTo).toBeNull();

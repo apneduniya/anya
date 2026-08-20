@@ -153,8 +153,27 @@ function sortKeysDeep(value: unknown): unknown {
  * Deliberately a small, explicit set rather than "ignore anything that
  * looks descriptive" — silently over-excluding would just reopen the exact
  * hole this check exists to close.
+ *
+ * `create_automation`'s top-level `label` joined this set for the identical
+ * reason, found live 2026-08-20: since every turn is a fresh session with no
+ * persisted memory of the exact string it typed into a prior tool call (ADR
+ * 0011 §1), the model re-composes `label` from scratch on each retry rather
+ * than quoting itself verbatim — observed drifting between attempts (e.g.
+ * gaining a version suffix) and looping the confirmation indefinitely,
+ * never converging, until the test was killed by hand. `label` is purely a
+ * human-facing display string (`list_automations`'/the success reply's own
+ * text) — nothing reads it to decide what the automation does, whom it
+ * targets, or when it fires, so excluding it from the match carries none of
+ * the risk that excluding `trigger`/`instructions`/`shareWith`/`postTo`
+ * would. This is the top-level field only — `shareTargetSchema`'s nested
+ * `label` (a group's real name, which *does* decide a share's target) and
+ * `postTo.label` are untouched, since `withoutDescriptiveFields` only ever
+ * deletes a key at the object's own top level, never recursively.
  */
-const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason"]);
+const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set([
+  "reason",
+  "label",
+]);
 
 function withoutDescriptiveFields(input: unknown): unknown {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -304,39 +323,39 @@ async function decide(
       request.toolName === "Bash"
         ? ("write" as const)
         : serverName === MEMORY_MCP_SERVER_NAME
-        ? classifyMemoryTool(bareToolName)
-        : serverName === ARCHIVE_MCP_SERVER_NAME
-          ? classifyArchiveTool(bareToolName)
-          : serverName === ROLES_MCP_SERVER_NAME
-            ? classifyRolesTool(bareToolName)
-            : serverName === CONNECTIONS_MCP_SERVER_NAME
-              ? classifyConnectionsTool(bareToolName)
-              : serverName === AUTOMATIONS_MCP_SERVER_NAME
-                ? classifyAutomationsTool(bareToolName)
-                : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
-                  ? classifyAutomationOutputTool(bareToolName)
-                  : serverName === WORKSPACE_MCP_SERVER_NAME
-                    ? classifyWorkspaceTool(bareToolName)
-                    : serverName === BROWSER_MCP_SERVER_NAME
-                      ? classifyBrowserTool(
-                          bareToolName,
-                          // Unreachable in practice: `permittedTools` only
-                          // ever contains a browser-server tool when the
-                          // server actually mounted, which requires this to
-                          // be non-null (`turn.ts` only sets it once
-                          // `startBrowserToolServer` returned a handle). A
-                          // thrown error here is caught by this handler's
-                          // own outer try/catch and denies the call, so a
-                          // safe "write" fallback costs nothing either way.
-                          deps.browserAmbientScope ?? {
-                            kind: "internal" as const,
-                          },
-                        )
-                      : await classifyPipedreamRequest(
-                          deps.db,
-                          request.toolName,
-                          bareToolName,
-                        );
+          ? classifyMemoryTool(bareToolName)
+          : serverName === ARCHIVE_MCP_SERVER_NAME
+            ? classifyArchiveTool(bareToolName)
+            : serverName === ROLES_MCP_SERVER_NAME
+              ? classifyRolesTool(bareToolName)
+              : serverName === CONNECTIONS_MCP_SERVER_NAME
+                ? classifyConnectionsTool(bareToolName)
+                : serverName === AUTOMATIONS_MCP_SERVER_NAME
+                  ? classifyAutomationsTool(bareToolName)
+                  : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
+                    ? classifyAutomationOutputTool(bareToolName)
+                    : serverName === WORKSPACE_MCP_SERVER_NAME
+                      ? classifyWorkspaceTool(bareToolName)
+                      : serverName === BROWSER_MCP_SERVER_NAME
+                        ? classifyBrowserTool(
+                            bareToolName,
+                            // Unreachable in practice: `permittedTools` only
+                            // ever contains a browser-server tool when the
+                            // server actually mounted, which requires this to
+                            // be non-null (`turn.ts` only sets it once
+                            // `startBrowserToolServer` returned a handle). A
+                            // thrown error here is caught by this handler's
+                            // own outer try/catch and denies the call, so a
+                            // safe "write" fallback costs nothing either way.
+                            deps.browserAmbientScope ?? {
+                              kind: "internal" as const,
+                            },
+                          )
+                        : await classifyPipedreamRequest(
+                            deps.db,
+                            request.toolName,
+                            bareToolName,
+                          );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through
@@ -351,6 +370,10 @@ async function decide(
     }
 
     if (deps.dryRun) {
+      deps.log.info(
+        { toolName: bareToolName, senderJid: deps.senderJid },
+        "agent: dry run — denying a write-classified tool call that would otherwise have been attempted",
+      );
       return {
         behavior: "deny",
         message: `Dry run: would have attempted "${bareToolName}", but writes are disabled while ANYA_DRY_RUN is on.`,
@@ -401,7 +424,13 @@ async function decide(
           approved.id,
           "consumed",
         );
-        if (consumed) return { behavior: "allow" };
+        if (consumed) {
+          deps.log.info(
+            { toolName: bareToolName, senderJid: deps.senderJid },
+            "agent: consumed an approved write-confirmation, allowing the call",
+          );
+          return { behavior: "allow" };
+        }
       }
     }
 
@@ -417,6 +446,14 @@ async function decide(
       description,
       inputSnapshot: request.input,
     });
+    deps.log.info(
+      {
+        toolName: bareToolName,
+        senderJid: deps.senderJid,
+        chatId: deps.chatId,
+      },
+      "agent: opened a new write-confirmation, awaiting the human's reply",
+    );
 
     return {
       behavior: "deny",

@@ -96,7 +96,7 @@ async function main(): Promise<void> {
     }
 
     const root = workspaceRoot(config.workspace.rootDir, scope);
-    await restoreWorkspaceSnapshot(root, stored.body);
+    await restoreWorkspaceSnapshot(root, stored.body, log);
     process.stdout.write(
       `Restored the backup for "${rawScope}" into ${root}.\n`,
     );

@@ -15,6 +15,7 @@ import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
+import { createLogger } from "../../lib/logger.js";
 import {
   contacts,
   directoryProfiles,
@@ -153,6 +154,8 @@ describe("startMemoryToolServer (live)", () => {
       organizationId: null,
       turn: { kind: "dm", peerJid: priya },
       hasShareCapability: false,
+      hasRapportCapability: false,
+      log: createLogger({ level: "silent", pretty: false }),
     });
     client = await connectClient(server.url);
 
@@ -270,6 +273,8 @@ describe("startMemoryToolServer (live)", () => {
       organizationId: null,
       turn: { kind: "dm", peerJid: rahul },
       hasShareCapability: false,
+      hasRapportCapability: false,
+      log: createLogger({ level: "silent", pretty: false }),
     });
     const rahulClient = await connectClient(rahulServer.url);
     const rahulView = await rahulClient.callTool({
@@ -397,6 +402,8 @@ describe("share (multi-target, plan 0006 D10)", () => {
       organizationId,
       turn: { kind: "dm", peerJid: priya },
       hasShareCapability: true,
+      hasRapportCapability: false,
+      log: createLogger({ level: "silent", pretty: false }),
     });
     const client = await connectClient(server.url);
 

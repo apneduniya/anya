@@ -15,7 +15,10 @@
 import type { Config } from "../config/index.js";
 import { isTriggered } from "../identity/trigger.js";
 import type { Db } from "../db/index.js";
-import { ANYA_CONTACT_JID, isContinuationOfAnyaReply } from "../transport/repository.js";
+import {
+  ANYA_CONTACT_JID,
+  isContinuationOfAnyaReply,
+} from "../transport/repository.js";
 import type { InboundMessage, Jid } from "../transport/types.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
@@ -268,9 +271,7 @@ export function createReplyToAnyaRule(deps: {
     const { message } = ctx;
     if (message.repliedTo === null || message.text === null) return null;
 
-    if (
-      message.mentionedJids.some((jid) => jid !== ANYA_CONTACT_JID)
-    ) {
+    if (message.mentionedJids.some((jid) => jid !== ANYA_CONTACT_JID)) {
       deps.log.debug(
         { chatId: message.chatId },
         "agent: reply-to-Anya rule skipped — another person was explicitly @-mentioned",

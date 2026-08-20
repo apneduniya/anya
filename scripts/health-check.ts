@@ -101,7 +101,11 @@ export function checkDisk(path: string): CheckResult {
   return {
     name: "disk",
     ok: usedPercent < DISK_WARN_PERCENT,
-    detail: { path: resolvedPath, usedPercent, totalMb: Math.round(total / 1024 / 1024) },
+    detail: {
+      path: resolvedPath,
+      usedPercent,
+      totalMb: Math.round(total / 1024 / 1024),
+    },
   };
 }
 

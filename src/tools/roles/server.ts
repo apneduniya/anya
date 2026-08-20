@@ -39,6 +39,7 @@ import {
   upsertMemberProfile,
 } from "../../identity/roles-repository.js";
 import { normalisePhone } from "../../lib/phone.js";
+import type { Logger } from "../../lib/logger.js";
 import type { Jid } from "../../transport/types.js";
 
 export const ROLES_MCP_SERVER_NAME = "roles";
@@ -60,6 +61,7 @@ export interface RolesToolServerInput {
    * the sync pipeline's removal (plan 0003) while the rest of `directory/`
    * did not. */
   readonly defaultCountry: string;
+  readonly log: Logger;
   /** Is `callerJid` one of `config.whatsapp.creatorJids`? Real, elevated
    * authority — skips both the `manage_roles` capability check and the rank
    * check in `checkAuthority` below entirely. Both genuinely need skipping,
@@ -232,7 +234,7 @@ async function checkAuthority(
 export async function startRolesToolServer(
   input: RolesToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId, callerIsCreator } = input;
+  const { db, callerJid, organizationId, log, callerIsCreator } = input;
   const mcp = new McpServer({ name: ROLES_MCP_SERVER_NAME, version: "1.0.0" });
 
   mcp.registerTool(
@@ -317,6 +319,19 @@ export async function startRolesToolServer(
         reason,
       });
 
+      log.info(
+        {
+          senderJid: callerJid,
+          roleTierId: tier.id,
+          domainId: resolved.domainId,
+          targetKind: target.kind,
+          targetCount: resolved.contactJids.length,
+          granted: result.granted,
+          alreadyHeld: result.alreadyHeld,
+        },
+        "roles: grant_role applied",
+      );
+
       const text =
         target.kind === "group"
           ? `Done — granted "${roleSlug}" to ${result.granted} member(s)${scopeNote}${
@@ -383,6 +398,17 @@ export async function startRolesToolServer(
         contactJids: resolved.contactJids,
         roleTierId: tier.id,
       });
+
+      log.info(
+        {
+          senderJid: callerJid,
+          roleTierId: tier.id,
+          targetKind: target.kind,
+          targetCount: resolved.contactJids.length,
+          revoked,
+        },
+        "roles: revoke_role applied",
+      );
 
       const text =
         revoked === 0
@@ -455,6 +481,11 @@ export async function startRolesToolServer(
         displayName: name,
         domainId,
       });
+
+      log.info(
+        { senderJid: callerJid, domainId },
+        "roles: add_or_update_member upserted a directory profile",
+      );
 
       return {
         content: [

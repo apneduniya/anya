@@ -32,6 +32,13 @@ auth_info*/
 # CLI profile state, never source.
 .anya-claude-config/
 
+# scripts/import-whatsapp-history.ts's cached Contacts export and any
+# WhatsApp export files staged for import — real names/phone numbers, never
+# source or committed.
+.anya-import-cache/
+_chat.txt
+*.export.txt
+
 # Logs
 logs/
 *.log

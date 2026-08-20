@@ -195,8 +195,28 @@ Application layout — **built** vs *planned*:
   defaulting to a turn's ambient workspace with an optional scope selector
   (private/group-by-label/organisers) to reach a shared one, and refusing to expose
   `tools/browser/`'s reserved `.browser-profile` subdirectory through any of its four tools.
-- **`src/tools/browser/`** (plan 0005 Phase 5) - `navigate`/`read_page` (read) and
-  `click`/`type_text`/`clear_browser_session` (write, confirmation-gated), on a real, persistent,
+- **`src/tools/browser/`** (plan 0005 Phase 5) - twenty tools on one profile. Read tier:
+  `navigate`/`read_page`/`screenshot`/`scroll`/`wait_for`/`go_back`/`go_forward`/`list_tabs`/
+  `switch_tab`/`hover` (`tool-classification.ts`'s `READ_TOOLS` is the authority for this split —
+  check it, not this list, if the two ever disagree).
+  Write tier (confirmation-gated): `click`/`type_text`/`press_key`/`select_option`/
+  `new_tab`/`close_tab`/`upload_file`/`save_page_text`/`clear_browser_session`, plus
+  `evaluate_js` — the one tool classified `"write"` *unconditionally*, even in a private scope
+  where every other read-tier tool is ungated, since arbitrary JS can bypass every other tool's
+  own boundary. **Added 2026-08-20**: `read_page` takes a `fromChar` offset and `save_page_text`
+  writes a whole page to the scope's workspace file, closing a real dead end — text past
+  `MAX_PAGE_CHARS` (6,000) was previously unreachable by any ordinary reading tool, so "read that
+  page and tell me what it says" silently became "read the first 6,000 characters" with the model
+  given no signal it held a fragment (found on a real page rendering 9,212 characters, so the cap
+  bit immediately). The same pass had to fix `tools/workspace/server.ts`'s `read_file`, which had
+  the identical dead end one layer down (`MAX_FILE_CHARS`, 8,000, no offset) and would otherwise
+  have handed the fragment straight back after a full-page save; both now share
+  `lib/text-slice.ts`'s `sliceWithContinuation`, since two copies of that arithmetic is exactly
+  how the two layers diverged. `.claude/skills/research-and-save/SKILL.md` was amended in the same
+  pass — its "save a summary, not the raw page" default stands, with `save_page_text` named as a
+  narrow exception (full wording is the point, not the facts in it), because otherwise the skill
+  and the new tool description contradicted each other inside the same turn. Runs on a real,
+  persistent,
   ambient Chromium profile per scope via Playwright's `chromium.launchPersistentContext` — never
   broker-injected credentials; a human logs in themselves, the same way they would in their own
   browser, and the login state simply carries over between turns. The profile lives at a reserved
@@ -253,7 +273,51 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum). `isClaudeCliUsable`'s `auth.status()` check (found in code review,
+  ADR 0010 addendum). **Added 2026-08-19, closes a codebase-wide gap, not a `use_shell`-specific
+  one**: `checkClaudePermissionMode` (`UnsafeClaudePermissionModeError`) additionally refuses
+  `claude-cli` outright — never a silent fallback to the API-key provider, since that would
+  silently swap billing as a side effect of a safety check — when the Claude Code identity Anya
+  would authenticate as has `permissions.defaultMode` set to `"auto"`/`"acceptEdits"`/
+  `"bypassPermissions"`, **or** a populated `autoMode.environment` block (a second, separate
+  auto-mode mechanism, found only because the first check alone still let a real bypass through on
+  a different real account). Found chasing why `Bash`'s write-confirmation gate was investigated
+  as maybe-unfired (see `exec-sandbox.ts`'s own notes above): verified directly against the raw
+  stream-json protocol, with a registered `canUseTool` handler that unconditionally denies
+  everything, that BOTH a real `Bash` call and a real MCP tool call (a bespoke in-process test
+  server, unrelated to any real Anya server) ran to completion with **zero** `control_request`
+  frames ever sent by the CLI under either mechanism — not merely answered wrong, never asked at
+  all. This means the finding is not "Bash specifically lacks confirmation" but "this codebase's
+  entire `pending_confirmations` write-confirmation architecture (ADR 0011 §5) can be silently
+  bypassed for *any* write-classified tool, MCP or native, whenever the ambient Claude Code account
+  has either form of auto-mode configured" — exactly the risk `ANYA_CLAUDE_CONFIG_DIR` already
+  existed to isolate against, except nothing previously verified the identity it resolves to (set
+  or not) actually has a safe mode. Confirmed live end to end: with this repo's own `.env` exactly
+  as checked in (`ANYA_CLAUDE_CONFIG_DIR` blank), a real `pnpm exec tsx src/index.ts` boot on the
+  machine this was built on failed loudly with this exact error — before the fix, that same boot
+  would have started fine and run every turn with the confirmation gate silently inert. A
+  lower-precedence override (`--settings`/`providerOptions.settings` setting
+  `permissions.defaultMode` back to `"default"`) was tried and does not work when the ambient
+  account's own settings already say otherwise — the only reliable lever is which identity
+  (`CLAUDE_CONFIG_DIR`) is used at all, which is exactly what this check gates. Disclosed, not
+  chased further: this checks the two mechanisms found and live-verified; a future CLI version
+  adding a third would need a matching update, the same disclosed-gap posture already taken
+  elsewhere rather than a completeness claim this investigation can't back. **Amended the same
+  day, adversarial review of this exact commit before merge**: a boot-time-only check leaves a
+  real staleness window open when `ANYA_CLAUDE_CONFIG_DIR` is unset — the effective identity then
+  resolves *live*, every turn, from `CLAUDE_CONFIG_DIR`/claude-profiles state
+  (`resolveClaudeConfigDir`/`readActiveProfileDir` re-read a `.default` file from disk on every
+  call), so a profile switch or a later `/auto-mode-setup` run after boot would silently reopen the
+  exact bypass this check exists to close, with nothing to catch it before restart. Closed by
+  re-running the identical check every turn in `turn.ts` (`RunTurnDeps.checkClaudePermissionMode`,
+  overridable for tests the same way `resolveDefaultProvider`'s own `checkPermissionMode` parameter
+  already is) — affordable specifically because, unlike `isClaudeCliUsable`'s real `claude auth
+  status` subprocess spawn, this is a synchronous local file read, cheap enough to redo every turn.
+  Skipped for the direct `"claude"` provider, which this mechanism does not apply to (its Agent SDK
+  path calls `canUseTool` in-process, no separate CLI subprocess whose settings.json could
+  interfere — verified directly). Fails **closed**, deliberately the opposite of the usage-cap
+  check beside it in `turn.ts` — a metering hiccup silencing Anya is an acceptable cost, a
+  config-read hiccup silently reopening this exact bypass is not. `isClaudeCliUsable`'s
+  `auth.status()` check (found in code review,
   2026-08-15, alongside the incident below) additionally needs a *real* subscription, not just any
   key: the vendored controller reports `authenticated: true` from `ANTHROPIC_API_KEY`'s mere
   presence *before ever checking the binary's real login state*, so a device with a key but no
@@ -311,10 +375,35 @@ Application layout — **built** vs *planned*:
   in `messages` like any other reply, so `history.ts` feeds them back as context on later turns and
   she stays consistent with them: a chat that has already accumulated refusals keeps refusing even
   after the underlying cause is fixed, which is worth knowing before concluding a capability fix
-  did not work. **Disclosed, unresolved, and separate**: `permissions.ts` classifies `Bash`
+  did not work. **Secret-file reads closed 2026-08-19** (`secretBearingCwdPaths`): the env-var
+  stripping above was measurably near-useless on its own, because the `claude-cli` provider passes
+  no `cwd`, so a sandboxed command ran *in this repository* and could simply read `.env` (verified:
+  160 readable lines). The sandbox's default boundary is cwd *containment* — a `/tmp` write really
+  is blocked — which is a different property from secret protection, and was being relied on for
+  both. Fixed with `sandbox.credentials.files` `mode: "deny"` over `.env`, `WHATSAPP_SESSION_DIR`
+  (the live WhatsApp login — reading it is account takeover, not merely a leak), the workspace root
+  (`ANYA_WORKSPACE_ROOT_DIR`), and `ANYA_CLAUDE_CONFIG_DIR` when actually configured. **First
+  version of this fix (same day) omitted the workspace root entirely** — caught by an adversarial
+  review of the commit that introduced it, before merge, not after: every scope's private/group
+  `src/workspace/` files live there, and when `ANYA_BROWSER_ENABLED=true` so does each scope's real,
+  cookie-bearing Chromium profile (`tools/browser/profile.ts`), so the omission was the
+  highest-severity gap on the list, not a minor one. The same review caught a second, narrower
+  mistake in the first version: hardcoding each path's *default* literal (`.wa-session`,
+  `.anya-claude-config`) rather than its actual configured value — reconfiguring either away from
+  the default would have silently denied a path nothing real lived at. Fixed by threading the real
+  configured strings (`RunTurnDeps.workspaceBaseDir`/`whatsappSessionDir`/`claudeConfigDir`) into
+  `resolveExecSandbox` instead. Verified after: all three real paths blocked, `package.json` still
+  readable so nothing is over-blocked, a `use_shell` turn through `pnpm mock:whatsapp` still ran
+  `uname -a` while `wc -l < .env` came back "not permitted", and a direct read attempt against a
+  planted file under `.anya-workspaces/` was refused (and correctly declined a follow-up offer to
+  bypass the sandbox for it). Deliberately **not** fixed by relocating `cwd` to the turn's own
+  `src/workspace/` directory, which was the first idea and does close the same hole: `cwd` is also
+  what Claude Code resolves project-scoped Agent Skills from, measured directly (`research-and-save`
+  answers YES in this repo, NO anywhere else), and it is what loads `CLAUDE.md`→`AGENTS.md` at all.
+  **Still disclosed and unresolved, separately**: `permissions.ts` classifies `Bash`
   unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
   directly, a real sandboxed command ran with no confirmation asked. The practical boundary that
-  *did* hold is the sandbox itself (a `/tmp` write was blocked and the model's own bypass attempt
+  *did* hold is the sandbox itself (the `/tmp` write above, and the model's own bypass attempt
   refused outright), so this is a gap between the documented confirmation design and actual
   behaviour rather than an open door, but it is not what the design claims;
   `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
@@ -516,7 +605,8 @@ Application layout — **built** vs *planned*:
   bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
   unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
   no chunking of its own), preferring a paragraph, then sentence, then word boundary before ever
-  cutting mid-word. **Added 2026-08-15**: `bubble-marker.ts`'s `[[break]]` convention — Anya
+  cutting mid-word. **Added 2026-08-15, and inverted 2026-08-19 — read the inversion note below
+  before trusting this paragraph**: `bubble-marker.ts`'s `[[break]]` convention — Anya
   inserts this marker between genuinely separate thoughts to send them as several short WhatsApp
   messages rather than one long paragraph, the way a person keeps typing after hitting send.
   Modelled directly on the `[[sticker:mood]]`/`[[retract]]` markers (ADR 0012) — a structural
@@ -529,7 +619,34 @@ Application layout — **built** vs *planned*:
   takes for stickers/emoji density. Gated by `config.multiBubble.enabled` (default **on** —
   purely stylistic, how she formats a reply she'd already decided to send, not a new reason to
   speak, unlike the cost/social-control axis `relevance.enabled`/`continuation.enabled` default
-  off for). `handle-message.ts`'s send loop nests `chunkMessage` inside the bubble loop (each
+  off for).
+  **⚠️ Inverted 2026-08-19 (PR #31, rescued from the stranded PR #28) — opt-in marker → opt-out
+  newline split.** The description above is the *original* design and is kept because the marker
+  machinery still exists; what changed is the default. `[[break]]` is now legacy (still honoured,
+  normalized to a newline boundary), and **every newline in a reply is a bubble boundary** unless
+  the model wraps content in a new `[[together]]...[[/together]]` span to hold it in one message.
+  So the model no longer has to *notice* a judgment call and act on it — the reason for the flip,
+  since measurement showed it reliably didn't (see `bubble-marker.ts`'s own header). Two
+  consequences the "purely stylistic, so default on" justification above **no longer covers on its
+  own** — and which the operator was asked about directly and **decided, 2026-08-20: keep
+  multi-bubble enabled**, accepting the send-volume trade knowingly rather than by inherited
+  default. Human-feeling texting is the point of the feature; that is the call. What that decision
+  accepts: a turn now sends up to
+  `MAX_BUBBLES_PER_TURN` (4) real WhatsApp messages where it used to send 1, so the same
+  default-on flag multiplies outbound volume by up to 4× on an unofficial-protocol connection —
+  a rate-limit/account-standing surface, not merely formatting. That cap of 4 sits one above the
+  OpenClaw guidance it cites ("avoid more than 3 messages in a row"), which was flagged as worth
+  re-deciding once the cap started being reached routinely — **re-decided 2026-08-20 and kept at
+  4**, on measurement rather than the guidance: Poke, the product this cadence is modelled on,
+  itself runs 4, 4, 3, 4 bubbles across four real sampled turns. Lowering to 3 would also not do
+  what it sounds like, since this is a *merge* threshold and not a send budget — excess folds into
+  the last bubble, so a lower cap buys one fewer send at the cost of a lumpier final message. See
+  `MAX_BUBBLES_PER_TURN`'s own doc comment for the full reasoning. `config.multiBubble
+  .enabled` (`ANYA_MULTI_BUBBLE_ENABLED=false`) is the off switch if that trade is not wanted.
+  Four confirmed content-corruption/marker-leak bugs in the new splitter were found and fixed in
+  review before it merged — see `bubble-marker.ts`'s own comments and the
+  "regressions from the 2026-08-20 review" test block for what they were.
+  `handle-message.ts`'s send loop nests `chunkMessage` inside the bubble loop (each
   bubble still gets the existing mechanical length-safety net) and paces every send after the
   first with a length-proportional, clamped delay (`computeBubbleDelayMs`,
   `config.multiBubble.delayMultiplier` — `0` disables pacing entirely), showing the transport's
@@ -622,7 +739,10 @@ Application layout — **built** vs *planned*:
   capability gate: self-inspection is a right, not a privilege (`agents/architecture/memory.md` —
   "if a person cannot inspect their own record, the record should not exist").
 - **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
-  `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
+  `messages`/`attachments` tables — a group message is visible only to an asker who is **currently a
+  member of that same group** (`archive/repository.ts`'s `visibilityFor`: `and(isGroup, inArray(
+  chatId, asker.groupJids))`, membership read fresh per turn, plus `scope_grants` widening); a DM
+  message is visible
   **only to its own participant, no exception** (`organiser_scope` — renamed from `event_admin`
   2026-08-18, ADR 0019 — does not widen this — an organiser-role
   DM bypass existed here once and was deliberately removed 2026-08-12 as "the largest privacy surface
@@ -630,7 +750,17 @@ Application layout — **built** vs *planned*:
   corrected 2026-08-16 after a capability audit caught the mismatch against `archive/repository.ts`'s
   own code), enforced regardless of the `ask_chat_history` capability (which gates whether the tool
   exists at all — every seed profile so far grants it to everyone, a profile convention, not a code
-  guarantee). `send_attachment` retrieves through `attachments/`'s `AttachmentStore` port and re-sends
+  guarantee). **The group half of that sentence was wrong until 2026-08-20** — it read "a group
+  message is visible to any asker", which was true only back when a deployment had exactly one group
+  and everyone in the org was in it (pre-ADR 0013's `chapter_groups`). It stopped being true the
+  moment a second group could exist, and stayed in this file for days after: `visibilityFor` has
+  always filtered on the asker's own live membership, so a member of one group has never been able to
+  search another group's messages. Found while tracing what listing a non-chapter group actually
+  grants (`identity/organizations/chapter.ts`'s own `groups` comment) — the same class of drift the
+  DM-bypass half of this sentence had already been corrected for on 2026-08-16, one clause away, and
+  a reminder that "visible to any asker" phrasing in this file is worth re-checking against
+  `visibilityFor` rather than trusted. `send_attachment` retrieves through `attachments/`'s
+  `AttachmentStore` port and re-sends
   via the injected `whatsapp` transport.
 - **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
   `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all

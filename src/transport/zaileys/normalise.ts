@@ -354,7 +354,9 @@ export function toMentionedJids(mentions: readonly string[]): Jid[] {
  * reason to throw out of a lazily-invoked accessor deep in trigger
  * evaluation.
  */
-export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null {
+export function extractRepliedToAccessor(
+  raw: unknown,
+): RepliedToAccessor | null {
   if (typeof raw !== "object" || raw === null) return null;
   const replied = (raw as { replied?: unknown }).replied;
   if (typeof replied !== "function") return null;

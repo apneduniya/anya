@@ -32,6 +32,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { resolveGroupTargetByLabel } from "../../identity/roles-repository.js";
+import type { Logger } from "../../lib/logger.js";
 import type { ResourceScope } from "../../scope/types.js";
 import { serializeScope } from "../../scope/types.js";
 import type { Jid } from "../../transport/types.js";
@@ -86,6 +87,7 @@ export interface ConnectionsToolServerInput {
    * `list_connections`/`set_connection_scope`/`revoke_connection` still
    * work, since none of them ever sends a message. */
   readonly whatsapp: Pick<WhatsAppTransport, "send"> | null;
+  readonly log: Logger;
 }
 
 const scopeTargetSchema = z.discriminatedUnion("kind", [
@@ -162,7 +164,7 @@ function resolveScopeTarget(
 export async function startConnectionsToolServer(
   input: ConnectionsToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId, groupJids } = input;
+  const { db, callerJid, organizationId, groupJids, log } = input;
   const mcp = new McpServer({
     name: CONNECTIONS_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -179,7 +181,7 @@ export async function startConnectionsToolServer(
         "technically land in this same chat either way. Phrase your own confirmation to match " +
         "reality, not a fixed script — and don't guess this from how the conversation feels: the " +
         "chat-context note earlier in your prompt always states plainly whether you're in a " +
-        'private DM or a named group. If it says a private DM, say the link is coming right here ' +
+        "private DM or a named group. If it says a private DM, say the link is coming right here " +
         '(never "to your DM", which reads as somewhere else when it isn\'t). If it names a group, ' +
         "describe it as going to their own DM instead — there, it genuinely is a different " +
         "destination. The new connection starts visible to nobody but the person who connected " +
@@ -223,6 +225,10 @@ export async function startConnectionsToolServer(
           `Here's your connect link for "${appSlug}" — it's just for you, so please don't ` +
             `forward it. Open it and sign in to authorize:\n${link}\n\nIt expires around ${connectToken.expiresAt.toLocaleString()}.`,
         );
+        log.info(
+          { senderJid: callerJid, connectionId: connection.id, appSlug },
+          "connections: connect_app created a connection and sent its connect link",
+        );
         return {
           content: [
             {
@@ -237,15 +243,26 @@ export async function startConnectionsToolServer(
             },
           ],
         };
-      } catch {
+      } catch (err: unknown) {
+        log.error(
+          { err, senderJid: callerJid, connectionId: connection.id, appSlug },
+          "connections: connect_app failed to mint a connect link — rolling back the connection row",
+        );
         // The row exists but nobody was ever told about it — debris from a
         // step that didn't complete, not history worth keeping (see
         // `deleteConnection`'s own doc comment).
-        await deleteConnection(db, connection.id).catch(() => {
-          // Best-effort: the original failure is what the model needs to
-          // hear about; a cleanup failure on top of it changes nothing the
-          // person can act on.
-        });
+        await deleteConnection(db, connection.id).catch(
+          (cleanupErr: unknown) => {
+            // Best-effort: the original failure is what the model needs to
+            // hear about; a cleanup failure on top of it changes nothing the
+            // person can act on, but it's still worth a log line so the
+            // orphaned row doesn't go unexplained.
+            log.error(
+              { err: cleanupErr, connectionId: connection.id },
+              "connections: connect_app's rollback delete also failed — a connection row may be orphaned",
+            );
+          },
+        );
         return {
           content: [
             {
@@ -272,7 +289,10 @@ export async function startConnectionsToolServer(
       if (visible.length === 0) {
         return {
           content: [
-            { type: "text", text: "You don't have any connected apps right now." },
+            {
+              type: "text",
+              text: "You don't have any connected apps right now.",
+            },
           ],
         };
       }
@@ -351,6 +371,14 @@ export async function startConnectionsToolServer(
 
       const widen = canWidenConnectionScope({ groupJids }, resolved.scope);
       if (!widen.allowed) {
+        log.warn(
+          {
+            senderJid: callerJid,
+            connectionId,
+            scopeKind: resolved.scope.kind,
+          },
+          "connections: set_connection_scope refused to widen into a group the caller isn't a member of",
+        );
         return {
           content: [
             {
@@ -371,6 +399,16 @@ export async function startConnectionsToolServer(
         setByJid: callerJid,
         reason: reason ?? null,
       });
+
+      log.info(
+        {
+          senderJid: callerJid,
+          connectionId,
+          targetKind: target.kind,
+          scopeKind: resolved.scope.kind,
+        },
+        "connections: set_connection_scope applied",
+      );
 
       return {
         content: [
@@ -406,6 +444,10 @@ export async function startConnectionsToolServer(
         connectionId,
         callerJid,
       );
+      log.info(
+        { senderJid: callerJid, connectionId, revoked },
+        "connections: revoke_connection processed",
+      );
       return {
         content: [
           {
@@ -425,7 +467,11 @@ export async function startConnectionsToolServer(
   await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
 
   const httpServer: HttpServer = createServer((req, res) => {
-    void transport.handleRequest(req, res).catch(() => {
+    void transport.handleRequest(req, res).catch((err: unknown) => {
+      log.error(
+        { err, senderJid: callerJid },
+        "connections: MCP request handling failed",
+      );
       if (!res.headersSent) res.writeHead(500).end();
     });
   });

@@ -49,7 +49,10 @@ export function createChatMessageQueue(): ChatMessageQueue {
       // sequencing, not surfacing errors, which `task`'s own caller already
       // handles.
       const next = previous.catch(() => {}).then(task);
-      tailByChat.set(chatId, next.catch(() => {}));
+      tailByChat.set(
+        chatId,
+        next.catch(() => {}),
+      );
       return next;
     },
   };

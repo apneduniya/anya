@@ -81,6 +81,15 @@ const schema = z.object({
   logPretty: bool.default(false),
 
   /**
+   * Short commit sha of the build being run, supplied by whatever deployed
+   * it. Optional on purpose: a bare-metal or VM checkout can be identified
+   * from its own `.git` at boot instead (`lib/build-info.ts`), so requiring
+   * this would break the two most common ways Anya actually runs. Set it in
+   * the Docker image, where no `.git` ships.
+   */
+  buildSha: z.string().optional(),
+
+  /**
    * All human-facing date arithmetic happens in this zone, never UTC. "T-1 day"
    * means one day before the event *in the chapter's timezone*.
    * See agents/architecture/reconciliation.md case 14.
@@ -192,11 +201,27 @@ const schema = z.object({
    * actually texts rather than sending one long paragraph.
    */
   multiBubble: z.object({
-    /** Purely stylistic — how she formats a reply she'd already decided to
-     * send, not a new reason to speak — so this defaults ON, unlike this
+    /** Stylistic — how she formats a reply she'd already decided to send,
+     * not a new reason to speak — so this defaults ON, unlike this
      * codebase's cost/social-control axis (`relevance.enabled`,
      * `continuation.enabled`), which defaults OFF for exactly the opposite
-     * reason (a new *reason to speak* should never turn on silently). */
+     * reason (a new *reason to speak* should never turn on silently).
+     *
+     * **That justification was written for the opt-in `[[break]]` marker and
+     * is now only half the story** (flagged in review 2026-08-20; the
+     * operator was asked directly and **confirmed the same day: keep this
+     * enabled**, accepting the trade below knowingly rather than by
+     * inherited default — human-feeling texting is the point of the
+     * feature). Since `bubble-marker.ts` inverted to an
+     * opt-out newline split on 2026-08-19, this same flag no longer means
+     * "occasionally split a reply the model explicitly marked" — it means
+     * *every* multi-line reply is split, so a turn sends up to
+     * `MAX_BUBBLES_PER_TURN` (4) separate WhatsApp messages where it used
+     * to send one. Formatting is still all it changes, but 4× the outbound
+     * message volume on an unofficial-protocol connection is an
+     * account-standing question as well as a cosmetic one, which is more
+     * than "purely stylistic" can carry by itself. Set
+     * `ANYA_MULTI_BUBBLE_ENABLED=false` to go back to one message per turn. */
     enabled: bool.default(true),
     /** Multiplies the length-proportional pacing delay between successive
      * WhatsApp sends within one turn — `0` disables the artificial pacing
@@ -250,7 +275,8 @@ const schema = z.object({
       path: ["maxWaitMs"],
     })
     .refine(
-      (v) => v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS,
+      (v) =>
+        v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS,
       {
         message: `ANYA_MESSAGE_DEBOUNCE_MS and ANYA_MESSAGE_MAX_WAIT_MS must both be <= ${MAX_SETTIMEOUT_MS} — Node's own setTimeout range; a larger value silently fires almost immediately instead of waiting`,
         path: ["maxWaitMs"],
@@ -298,8 +324,7 @@ const schema = z.object({
         .string()
         .default("")
         .transform((v) =>
-          v
-            .split(",")
+          v.split(",")
             .map((s) => s.trim())
             .filter((s) => s.length > 0),
         ),
@@ -524,6 +549,7 @@ function read(env: NodeJS.ProcessEnv) {
     nodeEnv: env.NODE_ENV,
     logLevel: env.LOG_LEVEL,
     logPretty: env.LOG_PRETTY,
+    buildSha: env.ANYA_BUILD_SHA,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
     organizationSlug: env.ORGANIZATION_SLUG,

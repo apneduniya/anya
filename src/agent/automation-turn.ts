@@ -27,6 +27,7 @@ import type { Logger } from "../lib/logger.js";
 import type { ProviderId } from "@rocky-proxy/sdk";
 import type { SessionFactory } from "./rocky/index.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
+import { buildCurrentTimeInstruction } from "./context.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { qualifyMcpTool, DENIED_BUILTIN_TOOLS } from "./capabilities.js";
 import { consumeEvent } from "./turn.js";
@@ -122,6 +123,14 @@ export async function runAutomationTurn(
   automation: Automation,
   firing: AutomationFiringContext,
 ): Promise<AutomationTurnResult> {
+  deps.log.info(
+    {
+      automationId: automation.id,
+      organizationId: automation.organizationId,
+      hasPostTarget: automation.postTarget !== null,
+    },
+    "automation: firing started",
+  );
   // Plan 0005 Phase 3 — checked first, before even recording the trigger:
   // an already-over-cap organization should not spend anything more on an
   // unattended firing nobody is present to confirm. Skipped, not retried —
@@ -146,7 +155,11 @@ export async function runAutomationTurn(
   });
   if (usageCap?.blocked) {
     deps.log.warn(
-      { automationId: automation.id, spentUsd: usageCap.spentUsd, capUsd: usageCap.capUsd },
+      {
+        automationId: automation.id,
+        spentUsd: usageCap.spentUsd,
+        capUsd: usageCap.capUsd,
+      },
       "automation: skipped this firing — organization is over its monthly usage cap",
     );
     // Told directly, the same as any other reason a firing didn't complete
@@ -189,6 +202,7 @@ export async function runAutomationTurn(
     createdMemoryIds,
     postTarget: automation.postTarget,
     whatsapp: deps.whatsapp,
+    log: deps.log,
   });
 
   const state: {
@@ -201,6 +215,7 @@ export async function runAutomationTurn(
     const persona = await loadPersona();
     const systemPrompt = [
       buildSystemPrompt(persona, "report"),
+      buildCurrentTimeInstruction(deps.clock(), deps.chapterTimezone),
       "You are running as a standing automation, not in a live conversation — nobody will " +
         "reply to what you write here, and there is no confirmation step: the person who set " +
         "this automation up already approved it running unattended. Do the fixed task below. " +
@@ -247,7 +262,9 @@ export async function runAutomationTurn(
     // of whatever `env` a caller set. This override is the half only a
     // caller can do.
     const sessionEnv = {
-      ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+      ...(deps.claudeConfigDir
+        ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir }
+        : {}),
       ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     };
 
@@ -336,6 +353,17 @@ export async function runAutomationTurn(
       if (result.created) sharedWith++;
     }
   }
+
+  deps.log.info(
+    {
+      automationId: automation.id,
+      createdMemoryCount: createdMemoryIds.length,
+      sharedWith,
+      isError: state.isError,
+      costUsd: state.costUsd,
+    },
+    "automation: firing completed",
+  );
 
   if (deps.whatsapp && (createdMemoryIds.length > 0 || state.isError)) {
     const summary = state.isError

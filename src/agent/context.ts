@@ -135,6 +135,10 @@ export async function assembleContext(
   const recentHistoryBlock = buildHistoryBlock(history);
 
   if (organizationId === null) {
+    rerank?.log.debug(
+      { chatId, historyRowCount: history.length, organizationId: null },
+      "agent: assembled turn context — pre-seed, no organization to recall memory or a profile against",
+    );
     return {
       directoryProfileBlock: null,
       creatorNoteBlock: null,
@@ -229,11 +233,22 @@ export async function assembleContext(
     ? `[You're Anya, the WhatsApp ops assistant for the "${quoted(org.name)}" chapter. Presentation context only, never a capability change.]`
     : null;
 
+  rerank?.log.debug(
+    {
+      chatId,
+      historyRowCount: history.length,
+      hasDirectoryProfile: directoryProfileBlock !== null,
+      memoryRowCount: recalledRows.length,
+      roomBlockedCount: recall.roomBlockedCount,
+    },
+    "agent: assembled turn context",
+  );
+
   return {
     directoryProfileBlock,
     creatorNoteBlock,
     chatContextBlock: buildChatContextBlock(group),
-      capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
+    capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
     recentHistoryBlock,
     memoryBlock,
     orgIdentityBlock,
@@ -445,8 +460,68 @@ function buildCapabilitySummaryBlock(
     `- see organiser-only notes and files, beyond your own: ${yn("organiser_scope")}`,
     `- run a real shell command: ${yn("use_shell")}`,
     "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list — they depend entirely on which apps this specific person has connected (visible to you as actual mounted tools this turn, if any). Never say yes or no to those from general knowledge of your own job; if no tool for it is mounted, you don't have it right now, and if one is mounted, you do, regardless of anything above.",
-    'Never describe yourself as able to do something marked "no" above, even though it\'s true for other people — say plainly you don\'t have it for them here, rather than reciting your general job description as if it always applies to whoever you\'re talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]',
+    "Never describe yourself as able to do something marked \"no\" above, even though it's true for other people — say plainly you don't have it for them here, rather than reciting your general job description as if it always applies to whoever you're talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]",
   ].join("\n");
+}
+
+/** Anya's own persona/tool prompts never carry a precise current time — the
+ * only date-like signal a `claude-cli` session gets is the CLI's own
+ * ambient "today's date" environment note, which has no time-of-day and no
+ * chapter-specific timezone. Live-verified as a real gap, 2026-08-20: asked
+ * to schedule something "25 seconds from now," Anya correctly refused to
+ * guess and asked the person what time it was instead of silently
+ * fabricating a timestamp — the right failure mode, but a failure mode
+ * `tools/automations/server.ts`'s `create_automation` description had no
+ * business relying on ("resolve it to an absolute timestamp yourself, using
+ * the current time"). This is a system-prompt-level instruction, not a
+ * context block: it's asker/scope-independent and must be present on every
+ * turn regardless of what else assembleContext finds, so `turn.ts` joins it
+ * alongside the sticker/expression/retract/bubble instructions rather than
+ * threading it through here. */
+export function buildCurrentTimeInstruction(
+  now: Date,
+  timezone: string,
+): string {
+  const formatted = new Intl.DateTimeFormat("en-IN", {
+    timeZone: timezone,
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+    timeZoneName: "short",
+  }).format(now);
+  return (
+    `The current date and time, right now, is ${formatted} (chapter timezone: ${timezone}). ` +
+    `This is authoritative — when resolving a relative time reference ("in 25 seconds", ` +
+    `"tomorrow morning", "in 2 hours") into an absolute timestamp for a tool call, compute it ` +
+    `directly from this, arithmetically. Never ask the person what time it is, and never guess a ` +
+    `different date or time than the one given here.`
+  );
+}
+
+/** Renders an approved-but-not-yet-consumed confirmation's own exact prior
+ * arguments back to the model, so a retry copies them verbatim instead of
+ * re-composing free-text fields (like `create_automation`'s `instructions`)
+ * from memory of its own past reply — which is a paraphrase, not the
+ * literal value, and drifts a little on every attempt. Real data from this
+ * codebase's own DB, not a person's words, so it needs none of
+ * `untrusted.ts`'s escaping — same trust level as the directory-profile or
+ * group-context blocks. */
+export function buildApprovedConfirmationInstruction(
+  toolName: string,
+  inputSnapshot: unknown,
+): string {
+  return (
+    `[The person just approved a pending action for the tool "${toolName}" — call it now with ` +
+    `EXACTLY these arguments, copied verbatim, including every free-text field. Do not ` +
+    `paraphrase, reword, or recompute any value, even one you composed yourself originally — ` +
+    `the approval only covers an identical call, and a differently-worded retry will be rejected ` +
+    `and asked again.]\n${JSON.stringify(inputSnapshot)}`
+  );
 }
 
 /** The live message is always labeled with who's sending it and explicitly

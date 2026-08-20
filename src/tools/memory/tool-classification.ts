@@ -38,7 +38,7 @@ export type MemoryToolClassification = "read" | "write" | "immediate";
  * invoked. That is precisely the hole the `permittedTools`/`preApprovedTools`
  * split was written to close, left open by the thing feeding it.
  */
-const READ_TOOLS = new Set(["whatdoyouknow", "who_can_see"]);
+const READ_TOOLS = new Set(["whatdoyouknow", "who_can_see", "who_is"]);
 
 /**
  * Mutating, but deliberately **not** gated — the same judgement `[[retract]]`

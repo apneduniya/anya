@@ -22,11 +22,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { chapterGroups, contacts, organizations } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import type { Asker } from "../../scope/types.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
-import { startWorkspaceToolServer, type WorkspaceToolServerHandle } from "./server.js";
+import {
+  startWorkspaceToolServer,
+  type WorkspaceToolServerHandle,
+} from "./server.js";
 import { browserProfileDir } from "../browser/profile.js";
+
+const testLog = createLogger({ level: "silent", pretty: false });
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -112,6 +118,7 @@ describe("startWorkspaceToolServer (live)", () => {
       turn: { kind: "dm", peerJid: priya },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 1024 * 1024,
+      log: testLog,
     });
     client = await connectClient(server.url);
   });
@@ -230,7 +237,10 @@ describe("startWorkspaceToolServer (live)", () => {
 
     const readGroup = await client.callTool({
       name: "read_file",
-      arguments: { path: "agenda.txt", scope: { kind: "group", label: "Design" } },
+      arguments: {
+        path: "agenda.txt",
+        scope: { kind: "group", label: "Design" },
+      },
     });
     expect(textOf(readGroup)).toBe("group content");
   });
@@ -243,7 +253,10 @@ describe("startWorkspaceToolServer (live)", () => {
     try {
       const result = await client.callTool({
         name: "read_file",
-        arguments: { path: "anything.txt", scope: { kind: "group", label: "Web3" } },
+        arguments: {
+          path: "anything.txt",
+          scope: { kind: "group", label: "Web3" },
+        },
       });
       expect(textOf(result)).toContain("isn't something you can reach");
     } finally {
@@ -270,6 +283,7 @@ describe("startWorkspaceToolServer (live)", () => {
       turn: { kind: "dm", peerJid: rahul },
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 1024 * 1024,
+      log: testLog,
     });
     const rahulClient = await connectClient(rahulServer.url);
     try {
@@ -298,5 +312,93 @@ describe("startWorkspaceToolServer (live)", () => {
       await rahulClient.close();
       await rahulServer.close();
     }
+  });
+
+  /**
+   * Added 2026-08-20 alongside `tools/browser/`'s `save_page_text`. This
+   * tool was the second half of the same bug: a whole page could be written
+   * to a file, and then only its first `MAX_FILE_CHARS` (8,000) characters
+   * could ever be read back, with a "[truncated — N more]" note and no way
+   * to ask for the N. The fragment came back one layer down.
+   */
+  it("pages a long file back gaplessly with fromChar, reporting the true total", async () => {
+    // Numbered lines, comfortably past 8,000 characters, so a dropped or
+    // duplicated span at a slice boundary is directly visible.
+    const lines = Array.from(
+      { length: 600 },
+      (_, i) => `line ${i + 1} of six hundred, padding padding padding`,
+    );
+    const content = lines.join("\n");
+    expect(content.length).toBeGreaterThan(8_000);
+    await client.callTool({
+      name: "write_file",
+      arguments: { path: "long/transcript.txt", content },
+    });
+
+    const bodyOf = (slice: string): string => {
+      const at = slice.lastIndexOf("\n\n[showing characters ");
+      return at === -1 ? slice : slice.slice(0, at);
+    };
+
+    let reassembled = "";
+    let offset = 0;
+    let sawEnd = false;
+    for (let i = 0; i < 20; i += 1) {
+      const out = textOf(
+        await client.callTool({
+          name: "read_file",
+          arguments: { path: "long/transcript.txt", fromChar: offset },
+        }),
+      );
+      expect(out).toContain(`of ${content.length}`); // the true total, every slice
+      reassembled += bodyOf(out);
+      if (out.includes("this is the end of the file")) {
+        sawEnd = true;
+        break;
+      }
+      // The advertised offset itself, not the range end — see the browser
+      // live test for why those are not the same assertion.
+      const m =
+        /call read_file again with the same path and fromChar: (\d+)/.exec(out);
+      if (!m?.[1])
+        throw new Error(`no continuation offset in: ${out.slice(-160)}`);
+      const next = Number(m[1]);
+      expect(next).toBeGreaterThan(offset);
+      offset = next;
+    }
+    expect(sawEnd).toBe(true);
+    // The assertion that matters: byte-for-byte, nothing lost between slices.
+    expect(reassembled).toBe(content);
+    expect(reassembled).not.toContain("[truncated");
+  });
+
+  it("returns a short file bare, with no slice note at all", async () => {
+    await client.callTool({
+      name: "write_file",
+      arguments: { path: "short/note.txt", content: "just a short note" },
+    });
+    const out = textOf(
+      await client.callTool({
+        name: "read_file",
+        arguments: { path: "short/note.txt" },
+      }),
+    );
+    expect(out).toBe("just a short note");
+  });
+
+  it("reports an empty file as empty rather than returning an empty result", async () => {
+    // An empty tool result reads as a failure rather than as a fact about
+    // the file. `save_page_text` and `read_page` each guard the same shape.
+    await client.callTool({
+      name: "write_file",
+      arguments: { path: "empty/nothing.txt", content: "" },
+    });
+    const out = textOf(
+      await client.callTool({
+        name: "read_file",
+        arguments: { path: "empty/nothing.txt" },
+      }),
+    );
+    expect(out).toBe("That file is empty.");
   });
 });

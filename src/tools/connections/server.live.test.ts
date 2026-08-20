@@ -27,9 +27,12 @@ import {
   pipedreamConnectionScopes,
   pipedreamConnections,
 } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startConnectionsToolServer } from "./server.js";
+
+const testLog = createLogger({ level: "silent", pretty: false });
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -59,7 +62,9 @@ function fakeWhatsapp() {
   };
 }
 
-function fakeCreateConnectToken(link = "https://pipedream.com/_static/connect.html?token=ctok_fake") {
+function fakeCreateConnectToken(
+  link = "https://pipedream.com/_static/connect.html?token=ctok_fake",
+) {
   return async () => ({
     token: "ctok_fake",
     expiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000),
@@ -88,10 +93,15 @@ async function startServerAs(
     groupJids: overrides.groupJids ?? new Set<Jid>(),
     pipedream: pipedreamConfig,
     mintPipedreamToken: async () => "fake-token",
-    createConnectToken: overrides.createConnectToken ?? fakeCreateConnectToken(),
+    createConnectToken:
+      overrides.createConnectToken ?? fakeCreateConnectToken(),
     whatsapp: overrides.noTransport ? null : whatsapp,
+    log: testLog,
   });
-  const client = new Client({ name: "connections-gate-test", version: "1.0.0" });
+  const client = new Client({
+    name: "connections-gate-test",
+    version: "1.0.0",
+  });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));
   await client.connect(
     transport as unknown as Parameters<typeof client.connect>[0],
@@ -141,7 +151,9 @@ afterAll(async () => {
   await handle.db
     .delete(chapterGroups)
     .where(eq(chapterGroups.organizationId, organizationId));
-  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, [alice, bob]));
   await handle.close();
 });
@@ -181,7 +193,9 @@ describe("connect_app", () => {
         throw new Error("simulated: transport disconnected");
       },
     };
-    const { client } = await startServerAs(alice, { whatsapp: throwingWhatsapp });
+    const { client } = await startServerAs(alice, {
+      whatsapp: throwingWhatsapp,
+    });
     const before = await handle.db
       .select()
       .from(pipedreamConnections)
@@ -410,7 +424,9 @@ describe("revoke_connection", () => {
       name: "revoke_connection",
       arguments: { connectionId: connection.id },
     });
-    expect(textOf(result).toLowerCase()).toContain("couldn't find an active connection");
+    expect(textOf(result).toLowerCase()).toContain(
+      "couldn't find an active connection",
+    );
 
     const [after] = await handle.db
       .select()
@@ -441,14 +457,17 @@ describe("revoke_connection — no admin override exists", () => {
           eq(pipedreamConnections.connectorJid, alice),
         ),
       );
-    if (!connection) throw new Error("expected the dropbox connection to exist");
+    if (!connection)
+      throw new Error("expected the dropbox connection to exist");
 
     const asBob = await startServerAs(bob);
     const result = await asBob.client.callTool({
       name: "revoke_connection",
       arguments: { connectionId: connection.id },
     });
-    expect(textOf(result).toLowerCase()).toContain("couldn't find an active connection");
+    expect(textOf(result).toLowerCase()).toContain(
+      "couldn't find an active connection",
+    );
 
     const [after] = await handle.db
       .select()

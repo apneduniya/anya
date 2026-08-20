@@ -1041,11 +1041,24 @@ export const automations = pgTable(
       .references(() => contacts.jid),
     label: text("label").notNull(),
     triggerKind: automationTriggerKindEnum("trigger_kind").notNull(),
-    /** `{cron: string}` for `"schedule"`; `{source: string}` for `"event"` —
-     * the tag `automation_events.source` is matched against. Not a fixed
-     * column pair because the two trigger kinds share nothing else. */
+    /** `{cron: string}` for a recurring `"schedule"`; `{runAt: string}` for
+     * a one-shot `"schedule"` (fires once, then self-revokes — see
+     * `tools/automations/repository.ts`'s `claimOnceRun`); `{source: string,
+     * watch?: {...}}` for `"event"` — the tag `automation_events.source` is
+     * matched against, and `watch` marks a self-authored standing intent
+     * Anya's own message handling feeds, rather than an external writer.
+     * Not a fixed column pair because the trigger kinds share nothing else —
+     * see `tools/automations/repository.ts`'s `AutomationTriggerConfig`,
+     * which this must stay in sync with. */
     triggerConfig: jsonb("trigger_config")
-      .$type<{ cron: string } | { source: string }>()
+      .$type<
+        | { cron: string }
+        | { runAt: string }
+        | {
+            source: string;
+            watch?: { groupJid: string; keyword: string };
+          }
+      >()
       .notNull(),
     instructions: text("instructions").notNull(),
     /** `GrantSubject[]` (`scope/types.ts`), serialized. Applied via

@@ -307,9 +307,9 @@ describe("buildPermissionHandler", () => {
     // later, still-different call either — "consumed" is the only state
     // `resolveConfirmation`'s own guard allows a transition from
     // `"approved"`, so that's what this uses, not `"expired"`.
-    const stillApproved = await handle.db.query.pendingConfirmations.findFirst(
-      { where: eq(pendingConfirmations.id, open.id) },
-    );
+    const stillApproved = await handle.db.query.pendingConfirmations.findFirst({
+      where: eq(pendingConfirmations.id, open.id),
+    });
     expect(stillApproved?.resolvedAs).toBe("consumed");
 
     // A call with the CORRECT, matching arguments — after the mismatch was
@@ -366,6 +366,55 @@ describe("buildPermissionHandler", () => {
         memoryId: "real-id-xyz",
         // Same target, differently-worded explanation.
         reason: "sharing the sponsor booth coordination fact as requested",
+      }),
+    );
+    expect(decision.behavior).toBe("allow");
+  });
+
+  it("allows a confirmed call through even when its free-text label is reworded, as long as the actual target matches", async () => {
+    // The exact real failure mode 2026-08-20, `create_automation`'s own
+    // `label`: since every turn is a fresh session with no persisted memory
+    // of the exact string it typed into a prior tool call, the model
+    // re-composes `label` from scratch on retry rather than quoting itself
+    // verbatim — observed live drifting between attempts (gaining a version
+    // suffix) and looping a real confirmation forever. `label` is purely a
+    // human-facing display string everywhere it's used; it must never gate
+    // this check, same reasoning as `reason` above.
+    const now = new Date();
+    await createPendingConfirmation(handle.db, fixedClock(now), {
+      contactJid: jids.writeApproved,
+      chatId: testChat,
+      toolName: writeToolName(),
+      description: 'set up a one-time automation, label "Scheduling ping"',
+      inputSnapshot: {
+        label: "Scheduling ping",
+        trigger: { kind: "once", at: "2026-08-20T10:30:00.000Z" },
+      },
+    });
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeApproved,
+      testChat,
+    );
+    if (!open) throw new Error("expected an open confirmation");
+    await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
+
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.writeApproved,
+      chatId: testChat,
+      permittedTools: new Set([writeToolName()]),
+      log,
+      dryRun: false,
+    });
+
+    const decision = await handler(
+      toolRequest(writeToolName(), {
+        // Same target, differently-worded label.
+        label: "Scheduling ping v2",
+        trigger: { kind: "once", at: "2026-08-20T10:30:00.000Z" },
       }),
     );
     expect(decision.behavior).toBe("allow");
@@ -498,8 +547,8 @@ describe("the confirmation row is readable after the fact", () => {
     // needs it.
     expect(row?.description).not.toContain("memoryId");
     expect(row?.description).not.toContain("abc-123");
-    expect(
-      (row?.inputSnapshot as { memoryId?: string } | null)?.memoryId,
-    ).toBe("abc-123");
+    expect((row?.inputSnapshot as { memoryId?: string } | null)?.memoryId).toBe(
+      "abc-123",
+    );
   });
 });

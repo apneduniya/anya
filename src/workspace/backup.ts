@@ -27,6 +27,7 @@ import { gunzip, gzip } from "node:zlib";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { resolveWithinWorkspace } from "./paths.js";
+import type { Logger } from "../lib/logger.js";
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -88,14 +89,27 @@ async function listFiles(root: string): Promise<readonly string[]> {
  * written to yet (`getOrCreateWorkspaceId` doesn't create the directory;
  * only a first `store.put` does) is a normal case, not a failure.
  */
-export async function buildWorkspaceSnapshot(root: string): Promise<Buffer> {
+export async function buildWorkspaceSnapshot(
+  root: string,
+  log?: Logger,
+): Promise<Buffer> {
   const files = await listFiles(root);
   const entries: SnapshotEntry[] = [];
   for (const relativePath of files) {
     const data = await fs.readFile(path.join(root, relativePath));
-    entries.push({ path: relativePath, contentBase64: data.toString("base64") });
+    entries.push({
+      path: relativePath,
+      contentBase64: data.toString("base64"),
+    });
   }
-  return await gzipAsync(Buffer.from(JSON.stringify(entries), "utf8"));
+  const snapshot = await gzipAsync(
+    Buffer.from(JSON.stringify(entries), "utf8"),
+  );
+  log?.info(
+    { fileCount: files.length, gzippedBytes: snapshot.length },
+    "workspace: snapshot built",
+  );
+  return snapshot;
 }
 
 /**
@@ -125,20 +139,32 @@ export async function buildWorkspaceSnapshot(root: string): Promise<Buffer> {
 export async function restoreWorkspaceSnapshot(
   root: string,
   snapshot: Buffer,
+  log?: Logger,
 ): Promise<void> {
   const raw = await gunzipAsync(snapshot);
   const parsed = snapshotSchema.safeParse(JSON.parse(raw.toString("utf8")));
   if (!parsed.success) {
+    log?.error(
+      { issueCount: parsed.error.issues.length },
+      "workspace: refusing to restore — snapshot did not match the expected shape",
+    );
     throw new Error(
       `restoreWorkspaceSnapshot: snapshot did not match the expected shape (${parsed.error.issues.length} issue(s))`,
     );
   }
   const entries = parsed.data;
 
-  const resolved: { readonly absolutePath: string; readonly entry: SnapshotEntry }[] = [];
+  const resolved: {
+    readonly absolutePath: string;
+    readonly entry: SnapshotEntry;
+  }[] = [];
   for (const entry of entries) {
     const validation = resolveWithinWorkspace(root, entry.path);
     if (!validation.ok) {
+      log?.error(
+        { reason: validation.reason },
+        "workspace: refusing to restore — an entry path does not resolve inside the workspace root",
+      );
       throw new Error(
         `restoreWorkspaceSnapshot: refusing to restore — entry path "${entry.path}" does not resolve inside the workspace root (${validation.reason})`,
       );
@@ -148,6 +174,10 @@ export async function restoreWorkspaceSnapshot(
 
   for (const { absolutePath, entry } of resolved) {
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, Buffer.from(entry.contentBase64, "base64"));
+    await fs.writeFile(
+      absolutePath,
+      Buffer.from(entry.contentBase64, "base64"),
+    );
   }
+  log?.info({ fileCount: resolved.length }, "workspace: snapshot restored");
 }

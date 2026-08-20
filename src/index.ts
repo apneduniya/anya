@@ -10,12 +10,23 @@ import {
   processTurnForBatch,
   type MessageHandlerDeps,
 } from "./agent/handle-message.js";
+import { resolveBuildInfo } from "./lib/build-info.js";
 import { handleDeletedMessage } from "./agent/handle-delete.js";
-import { runSchedulerTick } from "./scheduler/tick.js";
+import {
+  computeNextAutomationWake,
+  runSchedulerTick,
+} from "./scheduler/tick.js";
+import {
+  createSchedulerWaker,
+  type SchedulerWaker,
+} from "./scheduler/waker.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
-import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js";
+import {
+  createRockyProxy,
+  resolveDefaultProvider,
+} from "./agent/rocky/index.js";
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { createChatMessageQueue } from "./agent/message-queue.js";
@@ -167,12 +178,20 @@ async function start({
     return;
   }
 
+  // `commit` is here so "which build is actually running" is answerable from
+  // the logs alone. It was not, and that is what let a read-receipt bug look
+  // unfixed for five days after its fix had merged — the fix was correct on
+  // `main` and the only real question was whether the live instance was on
+  // that commit, which nothing reported. See `lib/build-info.ts`.
+  const build = resolveBuildInfo(config.buildSha ?? null);
   log.info(
     {
       nodeEnv: config.nodeEnv,
       chapterTimezone: config.chapterTimezone,
       dryRun: config.safety.dryRun,
       shadowMode: config.safety.shadowMode,
+      commit: build.sha,
+      commitSource: build.source,
     },
     "anya: leadership acquired",
   );
@@ -337,6 +356,77 @@ async function start({
       )
     : null;
 
+  // The scheduler: a coarse poll as the durability net (unchanged cadence —
+  // catches process restarts and anything a dynamic wake-up missed), plus a
+  // dynamic wake-up for precision (`scheduler/waker.ts`) — researched against
+  // how Temporal/BullMQ/Agenda.js and OpenClaw's own `croner`-based scheduler
+  // all solve this before building it (2026-08-20). `null` when no
+  // organization is configured — there is nothing to schedule yet, the same
+  // gate this block has always used. Constructed here, before
+  // `messageHandlerDeps`, so both the message-handling path (a `watch`
+  // trigger match) and `tools/automations/server.ts`'s `create_automation`
+  // can reach the same one process-lifetime instance.
+  let scheduleWaker: SchedulerWaker | null = null;
+  if (organization) {
+    const orgId = organization.id;
+    const runTick = (): void => {
+      void runSchedulerTick({
+        db,
+        clock: systemClock,
+        log,
+        sessionFactory,
+        mainModel: config.model.main,
+        provider,
+        whatsapp: transport,
+        organizationId: orgId,
+        claudeConfigDir: config.model.claudeConfigDir ?? null,
+        chapterTimezone: config.chapterTimezone,
+        usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+        usageWarnThresholdFraction: config.usage.warnThresholdFraction,
+      })
+        .catch((err: unknown) => {
+          log.error({ err }, "scheduler tick failed");
+        })
+        .then(async () => {
+          // Re-arm after every tick — whatever just fired (or a schedule
+          // created since the last arm) may have changed what's soonest due.
+          // Errors here are non-fatal: worst case, the next coarse poll
+          // (`AUTOMATION_SCHEDULER_INTERVAL_MS`) still catches it.
+          const next = await computeNextAutomationWake(db, orgId).catch(
+            (err: unknown) => {
+              log.error(
+                { err },
+                "failed to compute the scheduler's next wake-up",
+              );
+              return null;
+            },
+          );
+          if (next) scheduleWaker?.wakeAt(next);
+        });
+    };
+    scheduleWaker = createSchedulerWaker({
+      clock: systemClock,
+      log,
+      onWake: runTick,
+    });
+
+    log.info(
+      { intervalMs: AUTOMATION_SCHEDULER_INTERVAL_MS },
+      "anya: automation scheduler enabled",
+    );
+    // Fixes a real, disclosed gap: without this, the very first tick never
+    // ran until a full `AUTOMATION_SCHEDULER_INTERVAL_MS` after boot — a
+    // one-shot automation due one second after a restart used to wait up to
+    // a minute for no reason. `identity/sync.ts`'s group-participant sync
+    // just below already gets this right; the scheduler never did.
+    runTick();
+    const schedulerTimer = setInterval(
+      runTick,
+      AUTOMATION_SCHEDULER_INTERVAL_MS,
+    );
+    schedulerTimer.unref();
+  }
+
   const messageQueue = createChatMessageQueue();
   // Forward-referenced: `messageBatcher`'s flush callback needs the full,
   // final `messageHandlerDeps` (for `processTurnForBatch`), but a natural
@@ -348,7 +438,20 @@ async function start({
     config.messageBatching.debounceMs,
     config.messageBatching.maxWaitMs,
     (group) => {
-      const chatId = group[group.length - 1]!.message.chatId;
+      const last = group.at(-1);
+      // `createMessageBatcher` never flushes an empty group, so this is a type
+      // guard rather than a reachable branch. It logs before returning because
+      // the messages in a flushed group have already been recorded by then: a
+      // bare `return` would drop a turn with no trace, which is worse than the
+      // TypeError the previous `!` would have thrown.
+      if (!last) {
+        log.error(
+          { batchSize: group.length },
+          "batcher flushed an empty group — dropping the turn",
+        );
+        return;
+      }
+      const chatId = last.message.chatId;
       void messageQueue
         .enqueue(chatId, () => processTurnForBatch(messageHandlerDeps, group))
         .catch((err: unknown) => {
@@ -399,12 +502,14 @@ async function start({
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
+    whatsappSessionDir: config.whatsapp.sessionDir,
     brokerEncryptionKey: config.broker.encryptionKey,
     chapterTimezone: config.chapterTimezone,
     usageMonthlyCapUsd: config.usage.monthlyCapUsd,
     usageWarnThresholdFraction: config.usage.warnThresholdFraction,
     multiBubbleEnabled: config.multiBubble.enabled,
     bubbleDelayMultiplier: config.multiBubble.delayMultiplier,
+    scheduleWaker,
   };
 
   transport.onMessage((message) => {
@@ -417,6 +522,10 @@ async function start({
   });
 
   await transport.start(); // after the listener is attached — no message dropped between construction and first `connected`
+  log.info(
+    { transportVendor: TRANSPORT_VENDOR },
+    "anya: transport started — message handling is live",
+  );
 
   if (configuredGroups.size > 0) {
     // Every configured group, not just one — each group's own admin flags
@@ -430,6 +539,7 @@ async function start({
             db,
             systemClock,
             toJid(jid),
+            log,
           ).catch((err: unknown) => {
             log.error({ err, groupJid: jid }, "group participant sync failed");
           });
@@ -441,39 +551,13 @@ async function start({
         }
       }
     };
+    log.info(
+      { groupCount: configuredGroups.size, intervalMs: GROUP_SYNC_INTERVAL_MS },
+      "anya: group participant sync enabled",
+    );
     runGroupSync();
     const syncTimer = setInterval(runGroupSync, GROUP_SYNC_INTERVAL_MS);
     syncTimer.unref();
-  }
-
-  // Needs a resolved organization (`automations.organization_id` is NOT
-  // NULL) — absent that, there is nowhere for a `create_automation` call to
-  // have stored anything yet, so there is nothing to poll for.
-  if (organization) {
-    const orgId = organization.id;
-    const runTick = (): void => {
-      void runSchedulerTick({
-        db,
-        clock: systemClock,
-        log,
-        sessionFactory,
-        mainModel: config.model.main,
-        provider,
-        whatsapp: transport,
-        organizationId: orgId,
-        claudeConfigDir: config.model.claudeConfigDir ?? null,
-        chapterTimezone: config.chapterTimezone,
-        usageMonthlyCapUsd: config.usage.monthlyCapUsd,
-        usageWarnThresholdFraction: config.usage.warnThresholdFraction,
-      }).catch((err: unknown) => {
-        log.error({ err }, "scheduler tick failed");
-      });
-    };
-    const schedulerTimer = setInterval(
-      runTick,
-      AUTOMATION_SCHEDULER_INTERVAL_MS,
-    );
-    schedulerTimer.unref();
   }
 
   let shuttingDown = false;
@@ -486,6 +570,7 @@ async function start({
       process.exit(1);
     }, SHUTDOWN_WATCHDOG_MS);
     watchdog.unref();
+    scheduleWaker?.stop();
     await transport.stop();
     await close();
     clearTimeout(watchdog);

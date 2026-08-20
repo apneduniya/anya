@@ -25,9 +25,13 @@
  * status` on every single reply, real and unnecessary overhead for
  * something that essentially never changes mid-process.
  */
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   ClaudeCliProvider,
   ClaudeProvider,
+  resolveClaudeConfigDir,
   RockyProxy,
   type AgentSession,
   type ProviderId,
@@ -65,6 +69,164 @@ export class NoUsableClaudeProviderError extends Error {
         "`claude` CLI — then restart.",
     );
     this.name = "NoUsableClaudeProviderError";
+  }
+}
+
+/**
+ * The Claude Code CLI's own "auto mode" (`permissions.defaultMode: "auto"`
+ * — set via `/sandbox`'s Mode tab or written by hand, real setting, verified
+ * live against CLI 2.1.235) resolves a tool call through its own internal
+ * risk classifier **instead of** the `--permission-prompt-tool stdio` /
+ * `canUseTool` round-trip this codebase's entire write-confirmation
+ * architecture depends on. `acceptEdits` and `bypassPermissions` are the
+ * same failure shape by construction — they exist specifically to skip
+ * asking.
+ *
+ * **Found 2026-08-19, verified directly against the raw stream-json wire
+ * protocol** (not inferred from docs): with a registered `canUseTool`
+ * handler that unconditionally denies every call, both a real `Bash`
+ * invocation and a real MCP tool call (a bespoke in-process test server, no
+ * relation to any real Anya server) ran to completion with **zero**
+ * `control_request` frames ever sent by the CLI — not merely answered
+ * wrong, never asked at all. Reproduced with no sandbox settings present
+ * either, ruling out the sandbox specifically as the cause: this is a
+ * property of the ambient account's own `defaultMode`, independent of
+ * `use_shell`/`exec-sandbox.ts` entirely. `ADR 0011 §5`'s
+ * `pending_confirmations` gate — the mechanism a human's real "yes" in chat
+ * is supposed to require before any write-classified tool call, `Bash`
+ * included — never had a chance to run for either call, because the CLI
+ * itself never told this codebase's own `PermissionHandler` a call was
+ * being attempted.
+ *
+ * **Attempted and failed to override from a lower-precedence source**:
+ * `--settings '{"permissions":{"defaultMode":"default"}}'` (this
+ * codebase's own `providerOptions.settings`, and equally a bare CLI flag in
+ * isolation) did not change the outcome when the ambient account's own
+ * `~/.claude/settings.json` already said `"auto"` — matching the CLI's own
+ * documented "a repo-level [or lower-precedence] setting cannot grant
+ * `defaultMode: auto`... the ignored value would shadow your user-level
+ * permission mode" framing, which reads as bidirectional in practice: the
+ * account's own user-level setting won regardless of which direction a
+ * lower-precedence source tried to move it. The only reliable lever found
+ * is which *account* (which `CLAUDE_CONFIG_DIR`) a session actually
+ * authenticates as — not a setting layered on top of it.
+ *
+ * This is exactly the scenario `ANYA_CLAUDE_CONFIG_DIR` already exists to
+ * isolate Anya from (`agents/workflows/local-docker.md`'s reasoning: never
+ * share an operator's personal Claude Code identity), but until now nothing
+ * *verified* the identity actually in use — whichever one that resolves to,
+ * set or not — has a safe permission mode. A deployment that leaves
+ * `ANYA_CLAUDE_CONFIG_DIR` unset (this repo's own `.env`, right now) is
+ * live-exposed to whatever the launching host's ambient account happens to
+ * have configured; a deployment that sets it to a directory someone
+ * previously ran `/sandbox`'s auto-allow setup against is exposed exactly
+ * the same way.
+ */
+export class UnsafeClaudePermissionModeError extends Error {
+  constructor(effectiveDir: string, reason: string) {
+    super(
+      `The Claude Code identity Anya would use (${effectiveDir}) ${reason}, ` +
+        `which resolves tool calls through Claude Code's own internal ` +
+        `classifier instead of asking this codebase's own write-confirmation ` +
+        `gate — verified directly: a real Bash call and a real MCP tool call ` +
+        `both ran with zero permission round-trip under this configuration. ` +
+        `Refusing to use the claude-cli provider until this is fixed, rather ` +
+        `than silently running with every write-confirmation check bypassed. ` +
+        `Fix by removing permissions.defaultMode (or setting it to "default") ` +
+        `and clearing the autoMode block from that directory's settings.json, ` +
+        `or point ANYA_CLAUDE_CONFIG_DIR at a dedicated directory that has ` +
+        `never had auto-allow/accept-edits/bypass-permissions/auto-mode-setup ` +
+        `run against it — then restart.`,
+    );
+    this.name = "UnsafeClaudePermissionModeError";
+  }
+}
+
+const UNSAFE_DEFAULT_MODES = new Set([
+  "auto",
+  "acceptEdits",
+  "bypassPermissions",
+]);
+
+/**
+ * Reads the settings.json for whichever Claude Code identity a session
+ * would actually authenticate as — same precedence `withClaudeProfile`
+ * already uses (`claudeConfigDir` override, then `resolveClaudeConfigDir`'s
+ * own `CLAUDE_CONFIG_DIR`/claude-profiles resolution, then the CLI's own
+ * hardcoded `~/.claude` default) — and reports whether it is configured to
+ * skip this codebase's own permission round-trip.
+ *
+ * **Two independent mechanisms checked, found the hard way (2026-08-19).**
+ * The first version of this check looked only at `permissions.defaultMode`
+ * (`"auto"`/`"acceptEdits"`/`"bypassPermissions"`) — the CLI's older, simpler
+ * toggle, confirmed present on one real profile on the machine this was
+ * built on. That version reported a *different* real profile as safe (no
+ * `defaultMode` key at all), yet a live raw-protocol trace against that
+ * exact profile still showed the identical bypass — zero `control_request`
+ * frames for a real `Bash` call. The actual cause on that profile is a
+ * second, separate mechanism: a populated `autoMode.environment` array
+ * (written by `/auto-mode-setup`), which enables the CLI's own classifier
+ * independently of `permissions.defaultMode` ever being set at all — the
+ * CLI's own settings-file validation (`jXa` in the shipped 2.1.235 bundle)
+ * treats an empty `environment` array as "nothing to save," so a non-empty
+ * one is the closest available signal for "auto mode has a real, saved
+ * configuration here," not merely an inert leftover key. Both are checked;
+ * either one present is enough to refuse.
+ *
+ * Fails open (`{ unsafe: false }`) on a missing or unparseable file: a
+ * fresh account has no settings.json at all, and that fresh state is itself
+ * the safe one (Claude Code's own docs treat "Manual mode" as the assumed
+ * baseline, "auto mode" as something a person opts into). A corrupt file is
+ * unusual enough that failing open here matches this codebase's existing
+ * posture elsewhere (a config-read blip degrades gracefully rather than
+ * blocking boot on a problem this check cannot actually diagnose).
+ *
+ * **Disclosed, not chased further**: this checks the two mechanisms found
+ * and verified live. It cannot promise there is no third. If a future CLI
+ * version adds another way to enable classifier-based auto-approval, this
+ * check needs a matching update — the same disclosed-gap posture this
+ * codebase already takes elsewhere rather than a claim of completeness this
+ * investigation can't actually back.
+ */
+export type ClaudePermissionModeCheck =
+  | { readonly unsafe: false; readonly effectiveDir: string }
+  | {
+      readonly unsafe: true;
+      readonly effectiveDir: string;
+      readonly reason: string;
+    };
+
+export function checkClaudePermissionMode(
+  claudeConfigDir: string | null,
+): ClaudePermissionModeCheck {
+  const effectiveDir =
+    claudeConfigDir ?? resolveClaudeConfigDir() ?? join(homedir(), ".claude");
+  const settingsPath = join(effectiveDir, "settings.json");
+  if (!existsSync(settingsPath)) return { unsafe: false, effectiveDir };
+  try {
+    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
+      permissions?: { defaultMode?: string };
+      autoMode?: { environment?: readonly string[] };
+    };
+    const mode = parsed.permissions?.defaultMode;
+    if (mode !== undefined && UNSAFE_DEFAULT_MODES.has(mode)) {
+      return {
+        unsafe: true,
+        effectiveDir,
+        reason: `has permissions.defaultMode set to "${mode}"`,
+      };
+    }
+    if ((parsed.autoMode?.environment?.length ?? 0) > 0) {
+      return {
+        unsafe: true,
+        effectiveDir,
+        reason:
+          "has a configured autoMode.environment block (auto-mode-setup was run against it)",
+      };
+    }
+    return { unsafe: false, effectiveDir };
+  } catch {
+    return { unsafe: false, effectiveDir };
   }
 }
 
@@ -226,8 +388,33 @@ export async function resolveDefaultProvider(
    * pure and worth testing without a real device. */
   probeClaudeCli: (log: Logger) => Promise<boolean> = (l) =>
     isClaudeCliUsable(l, claudeConfigDir),
+  /** Overridable for tests only, same reasoning as `probeClaudeCli` — the
+   * real check reads a real settings.json off disk. */
+  checkPermissionMode: (
+    dir: string | null,
+  ) => ClaudePermissionModeCheck = checkClaudePermissionMode,
 ): Promise<ProviderId> {
   if (await probeClaudeCli(log)) {
+    // A working, authenticated claude-cli session is necessary but not
+    // sufficient: see `UnsafeClaudePermissionModeError`'s own doc comment
+    // for why this codebase's entire write-confirmation gate can be
+    // silently bypassed underneath a technically-working session. Checked
+    // here, once, rather than per-turn, for the same reason `probeClaudeCli`
+    // already is — this essentially never changes mid-process.
+    const permissionCheck = checkPermissionMode(claudeConfigDir);
+    if (permissionCheck.unsafe) {
+      // Deliberately NOT a silent fallback to the direct-API provider, unlike
+      // every other branch below — that would silently switch this turn's
+      // billing from the subscription to metered API usage (the exact
+      // incident `turn.ts`'s own `RunTurnDeps.provider` doc comment already
+      // named once) as a side effect of a safety check nobody asked to
+      // trade cost for. A misconfigured permission mode needs fixing, not
+      // routing around.
+      throw new UnsafeClaudePermissionModeError(
+        permissionCheck.effectiveDir,
+        permissionCheck.reason,
+      );
+    }
     log.info({ provider: "claude-cli" }, "agent: using the claude CLI session");
     return "claude-cli";
   }

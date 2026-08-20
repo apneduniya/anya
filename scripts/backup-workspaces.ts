@@ -101,7 +101,7 @@ async function main(): Promise<void> {
       }
 
       try {
-        const snapshot = await buildWorkspaceSnapshot(root);
+        const snapshot = await buildWorkspaceSnapshot(root, log);
         await store.put(backupKey(row.id), snapshot, "application/gzip");
         backedUp += 1;
       } catch (cause) {

@@ -23,7 +23,23 @@ import type { Jid } from "../../transport/types.js";
 
 export type AutomationTriggerConfig =
   | { readonly cron: string }
-  | { readonly source: string };
+  /** A one-shot schedule — "remind the group in 2 hours". Still
+   * `triggerKind: "schedule"` (no new DB enum value needed); distinguished
+   * from the recurring `cron` case by which key is present. Fires at most
+   * once: `scheduler/tick.ts`'s claim for this shape also revokes the
+   * automation in the same guarded update, so it can never fire twice. */
+  | { readonly runAt: string }
+  /** `watch` is optional and marks a self-authored standing intent — "tell
+   * me when X comes up in this group" — as opposed to a generic external-
+   * system event feed. `source` is still the tag `automation_events` rows
+   * are matched against either way; when `watch` is present, Anya's own
+   * message-handling path (`agent/handle-message.ts`'s `checkWatchTriggers`)
+   * is what writes those rows, keyed on a case-insensitive substring match
+   * against `keyword`, instead of an external writer. */
+  | {
+      readonly source: string;
+      readonly watch?: { readonly groupJid: string; readonly keyword: string };
+    };
 
 export interface Automation {
   readonly id: string;
@@ -177,6 +193,66 @@ export async function claimScheduleRun(
   return rows.length > 0;
 }
 
+/**
+ * Claims a one-shot (`runAt`) automation's single firing — guarded on
+ * `revokedAt` still being null, the same race-safety shape as
+ * `claimScheduleRun`. Sets `revokedAt` in the same update as `lastRunAt`,
+ * atomically, so a one-shot automation can never be claimed a second time —
+ * unlike a recurring `cron` automation, there is no "next" run to leave open.
+ */
+export async function claimOnceRun(
+  db: Db,
+  clock: Clock,
+  automationId: string,
+): Promise<boolean> {
+  const now = clock();
+  const rows = await db
+    .update(automations)
+    .set({ lastRunAt: now, revokedAt: now })
+    .where(and(eq(automations.id, automationId), isNull(automations.revokedAt)))
+    .returning({ id: automations.id });
+  return rows.length > 0;
+}
+
+/**
+ * Every active "watch" automation currently scoped to this group — what
+ * `agent/handle-message.ts`'s `checkWatchTriggers` scans against on every
+ * inbound group message. Filtered to `triggerKind: "event"` rows whose
+ * `triggerConfig.watch.groupJid` matches, in application code rather than a
+ * JSONB path query: this table's row count per organization is small (a
+ * handful of standing automations, not thousands), so a full scan-and-filter
+ * costs nothing next to the message-handling work already happening on this
+ * same inbound message, and it avoids a second, harder-to-read JSONB query
+ * shape existing only for this one caller.
+ */
+export async function loadActiveWatchAutomations(
+  db: Db,
+  organizationId: string,
+  groupJid: string,
+): Promise<
+  readonly {
+    readonly automationId: string;
+    readonly source: string;
+    readonly keyword: string;
+  }[]
+> {
+  const active = await loadActiveAutomations(db, organizationId);
+  const watches: { automationId: string; source: string; keyword: string }[] =
+    [];
+  for (const automation of active) {
+    if (automation.triggerKind !== "event") continue;
+    const config = automation.triggerConfig;
+    if (!("watch" in config) || !config.watch) continue;
+    if (config.watch.groupJid !== groupJid) continue;
+    watches.push({
+      automationId: automation.id,
+      source: config.source,
+      keyword: config.watch.keyword,
+    });
+  }
+  return watches;
+}
+
 export interface AutomationEvent {
   readonly id: string;
   readonly organizationId: string;
@@ -208,6 +284,61 @@ export async function insertAutomationEvent(
     .returning();
   if (!row) throw new Error("insertAutomationEvent: insert returned no row");
   return row;
+}
+
+/**
+ * `agent/handle-message.ts`'s one call into this module for every inbound
+ * group message — the deterministic, no-model-involved check rule 1 requires
+ * (matching a keyword is plain code, never a classifier's judgment call).
+ * Cheap by construction: a handful of active watch automations per
+ * organization, one case-insensitive substring check each, no LLM call.
+ *
+ * Deliberately no per-automation cooldown or rate limit yet — a keyword
+ * appearing in ten messages in a row fires ten times. Disclosed, scoped gap
+ * (`tools/automations/server.ts`'s own tool description already warns the
+ * creator to "pick something specific enough"), not silently accepted risk.
+ *
+ * Returns whether any watch actually matched — `agent/handle-message.ts`
+ * uses this to wake the scheduler (`scheduler/waker.ts`) immediately rather
+ * than waiting for the next coarse poll, since a real match means a firing
+ * is now genuinely due, not just possibly-due-soon.
+ */
+export async function checkWatchTriggers(
+  db: Db,
+  organizationId: string,
+  args: {
+    readonly chatId: string;
+    readonly messageText: string;
+    readonly senderJid: string;
+    readonly sentAt: Date;
+  },
+): Promise<boolean> {
+  const trimmed = args.messageText.trim();
+  if (trimmed.length === 0) return false;
+
+  const watches = await loadActiveWatchAutomations(
+    db,
+    organizationId,
+    args.chatId,
+  );
+  if (watches.length === 0) return false;
+
+  const haystack = trimmed.toLowerCase();
+  let matched = false;
+  for (const watch of watches) {
+    if (!haystack.includes(watch.keyword)) continue;
+    matched = true;
+    await insertAutomationEvent(db, {
+      organizationId,
+      source: watch.source,
+      payload: {
+        matchedText: args.messageText,
+        senderJid: args.senderJid,
+        sentAt: args.sentAt.toISOString(),
+      },
+    });
+  }
+  return matched;
 }
 
 /** Every still-pending event for one source tag, oldest first — what the
@@ -242,7 +373,10 @@ export async function claimEvent(
     .update(automationEvents)
     .set({ processedAt: clock() })
     .where(
-      and(eq(automationEvents.id, eventId), isNull(automationEvents.processedAt)),
+      and(
+        eq(automationEvents.id, eventId),
+        isNull(automationEvents.processedAt),
+      ),
     )
     .returning({ id: automationEvents.id });
   return rows.length > 0;

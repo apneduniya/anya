@@ -19,6 +19,7 @@ import {
   roleGrants,
   roleTiers,
 } from "../db/schema.js";
+import type { Logger } from "../lib/logger.js";
 import type { Clock } from "../lib/time.js";
 import type { Jid } from "../transport/types.js";
 
@@ -34,6 +35,7 @@ export async function resolveGroupTargetByLabel(
   db: Db,
   organizationId: string,
   label: string,
+  log?: Logger,
 ): Promise<
   | { readonly ok: true; readonly group: ResolvedGroupTarget }
   | { readonly ok: false; readonly reason: "not_found" | "ambiguous" }
@@ -44,8 +46,20 @@ export async function resolveGroupTargetByLabel(
   const matches = rows.filter(
     (r) => r.label.trim().toLowerCase() === label.trim().toLowerCase(),
   );
-  if (matches.length === 0) return { ok: false, reason: "not_found" };
-  if (matches.length > 1) return { ok: false, reason: "ambiguous" };
+  if (matches.length === 0) {
+    log?.debug(
+      { organizationId, label },
+      "roles: group target lookup by label found no match",
+    );
+    return { ok: false, reason: "not_found" };
+  }
+  if (matches.length > 1) {
+    log?.debug(
+      { organizationId, label, matchCount: matches.length },
+      "roles: group target lookup by label was ambiguous",
+    );
+    return { ok: false, reason: "ambiguous" };
+  }
   const match = matches[0];
   if (!match) return { ok: false, reason: "not_found" };
   return {
@@ -58,6 +72,7 @@ export async function resolvePersonTargetByName(
   db: Db,
   organizationId: string,
   name: string,
+  log?: Logger,
 ): Promise<
   | { readonly ok: true; readonly contactJid: Jid }
   | { readonly ok: false; readonly reason: "not_found" | "ambiguous" }
@@ -76,8 +91,22 @@ export async function resolvePersonTargetByName(
     (r) =>
       (r.displayName ?? "").trim().toLowerCase() === name.trim().toLowerCase(),
   );
-  if (matches.length === 0) return { ok: false, reason: "not_found" };
-  if (matches.length > 1) return { ok: false, reason: "ambiguous" };
+  // Never logs `name`/`displayName` themselves — a person's real name, not
+  // safe to put in a structured log field (AGENTS.md's PII posture).
+  if (matches.length === 0) {
+    log?.debug(
+      { organizationId },
+      "roles: person target lookup by name found no match",
+    );
+    return { ok: false, reason: "not_found" };
+  }
+  if (matches.length > 1) {
+    log?.debug(
+      { organizationId, matchCount: matches.length },
+      "roles: person target lookup by name was ambiguous",
+    );
+    return { ok: false, reason: "ambiguous" };
+  }
   const match = matches[0];
   if (!match) return { ok: false, reason: "not_found" };
   return { ok: true, contactJid: match.contactJid as Jid };
@@ -87,6 +116,7 @@ export async function resolveDomainBySlug(
   db: Db,
   organizationId: string,
   slug: string,
+  log?: Logger,
 ): Promise<string | null> {
   const [row] = await db
     .select({ id: domains.id })
@@ -94,6 +124,12 @@ export async function resolveDomainBySlug(
     .where(
       and(eq(domains.organizationId, organizationId), eq(domains.slug, slug)),
     );
+  if (!row) {
+    log?.debug(
+      { organizationId, slug },
+      "roles: domain slug lookup found no match",
+    );
+  }
   return row?.id ?? null;
 }
 
@@ -106,6 +142,7 @@ export async function resolveRoleTierBySlug(
   db: Db,
   organizationId: string,
   slug: string,
+  log?: Logger,
 ): Promise<ResolvedRoleTier | null> {
   const [row] = await db
     .select({ id: roleTiers.id, rank: roleTiers.rank })
@@ -116,6 +153,12 @@ export async function resolveRoleTierBySlug(
         eq(roleTiers.slug, slug.trim().toLowerCase()),
       ),
     );
+  if (!row) {
+    log?.debug(
+      { organizationId, slug },
+      "roles: role-tier slug lookup found no match",
+    );
+  }
   return row ?? null;
 }
 
@@ -128,6 +171,7 @@ export async function resolveRoleTierBySlug(
 export async function listCurrentGroupMembers(
   db: Db,
   groupJid: Jid,
+  log?: Logger,
 ): Promise<readonly Jid[]> {
   const rows = await db
     .select({ contactJid: groupParticipants.contactJid })
@@ -147,6 +191,10 @@ export async function listCurrentGroupMembers(
       .values(jids.map((jid) => ({ jid })))
       .onConflictDoNothing({ target: contacts.jid });
   }
+  log?.debug(
+    { groupJid, memberCount: jids.length },
+    "roles: listed current group members for a bulk role action",
+  );
   return jids;
 }
 
@@ -175,8 +223,9 @@ export async function bulkGrantRole(
     readonly grantedBy: Jid;
     readonly reason: string;
   },
+  log?: Logger,
 ): Promise<BulkGrantResult> {
-  return await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const existing = await tx
       .select({ contactJid: roleGrants.contactJid })
       .from(roleGrants)
@@ -208,6 +257,20 @@ export async function bulkGrantRole(
 
     return { granted: toGrant.length, alreadyHeld: alreadyHeld.size };
   });
+  // Logged after the transaction resolves, not inside it — this reflects a
+  // real committed change, never a write that could still roll back.
+  log?.info(
+    {
+      organizationId: args.organizationId,
+      roleTierId: args.roleTierId,
+      domainId: args.domainId,
+      grantedBy: args.grantedBy,
+      granted: result.granted,
+      alreadyHeld: result.alreadyHeld,
+    },
+    "roles: bulk role grant applied",
+  );
+  return result;
 }
 
 /**
@@ -225,6 +288,7 @@ export async function bulkRevokeRole(
     readonly contactJids: readonly Jid[];
     readonly roleTierId: string;
   },
+  log?: Logger,
 ): Promise<number> {
   const rows = await db
     .update(roleGrants)
@@ -239,6 +303,14 @@ export async function bulkRevokeRole(
       ),
     )
     .returning({ id: roleGrants.id });
+  log?.info(
+    {
+      organizationId: args.organizationId,
+      roleTierId: args.roleTierId,
+      revoked: rows.length,
+    },
+    "roles: bulk role revoke applied",
+  );
   return rows.length;
 }
 
@@ -257,6 +329,7 @@ export async function upsertMemberProfile(
     readonly displayName: string;
     readonly domainId: string | null;
   },
+  log?: Logger,
 ): Promise<void> {
   await db
     .insert(contacts)
@@ -281,6 +354,14 @@ export async function upsertMemberProfile(
         lastSyncedAt: new Date(),
       },
     });
+
+  // Never logs `displayName` or `contactJid` — a person's real name and a
+  // WhatsApp JID (a phone number) are neither safe log fields, same posture
+  // `resolvePersonTargetByName` above already takes for `displayName`.
+  log?.info(
+    { organizationId: args.organizationId, domainId: args.domainId },
+    "roles: member profile upserted",
+  );
 }
 
 /**
@@ -296,6 +377,7 @@ export async function loadDisplayNames(
   db: Db,
   organizationId: string,
   contactJids: readonly Jid[],
+  log?: Logger,
 ): Promise<ReadonlyMap<Jid, string>> {
   if (contactJids.length === 0) return new Map();
   const rows = await db
@@ -314,5 +396,46 @@ export async function loadDisplayNames(
   for (const row of rows) {
     if (row.displayName) byJid.set(row.contactJid as Jid, row.displayName);
   }
+  // Never logs the resolved names themselves — counts only.
+  log?.debug(
+    { organizationId, requested: contactJids.length, resolved: byJid.size },
+    "roles: resolved display names for a batch of contacts",
+  );
   return byJid;
+}
+
+/** One person's directory entry — the profile half of `tools/memory/
+ * server.ts`'s `who_is` tool, alongside `memory/repository.ts`'s
+ * `getRecordForSubject` for the accumulated-facts half. `null` when this
+ * organization has no profile for the contact at all. */
+export async function getDirectoryProfileSummary(
+  db: Db,
+  organizationId: string,
+  contactJid: Jid,
+): Promise<{
+  readonly displayName: string;
+  readonly bio: string | null;
+  readonly domainName: string | null;
+} | null> {
+  const [row] = await db
+    .select({
+      displayName: directoryProfiles.displayName,
+      bio: directoryProfiles.bio,
+      domainName: domains.name,
+    })
+    .from(directoryProfiles)
+    .leftJoin(domains, eq(domains.id, directoryProfiles.domainId))
+    .where(
+      and(
+        eq(directoryProfiles.organizationId, organizationId),
+        eq(directoryProfiles.contactJid, contactJid),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  return {
+    displayName: row.displayName ?? contactJid,
+    bio: row.bio,
+    domainName: row.domainName,
+  };
 }

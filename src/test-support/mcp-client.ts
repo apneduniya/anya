@@ -10,7 +10,9 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 /** Flattens an MCP `callTool` result's text content blocks into one string,
  * the shape every one of this codebase's own tool servers returns. */
-export function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
+export function textOf(
+  result: Awaited<ReturnType<Client["callTool"]>>,
+): string {
   const content = result.content;
   if (!Array.isArray(content)) return "";
   return content

@@ -37,7 +37,7 @@ describe("verification corpus — structural checks", () => {
     "%s: stays within a generous length ceiling",
     (_category, example) => {
       const wordCount = example.response.trim().split(/\s+/).length;
-      // style.chat says "under about 60 words" — a soft guideline, not every
+      // style.chat says "about 100 words" for her own prose — a soft guideline, not every
       // category is a terse chat reply (mission-framing legitimately runs
       // longer), so this is a generous backstop against a runaway reply, not
       // an enforcement of the 60-word target itself.

@@ -30,6 +30,7 @@ import type { AttachmentStore } from "../../attachments/types.js";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { attachments, contacts, messages } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import {
   createFakeTransport,
   type FakeTransport,
@@ -121,6 +122,7 @@ function defaultDeps(
     currentChatId: groupChatId,
     whatsapp: null,
     attachmentStore: null,
+    log: createLogger({ level: "silent", pretty: false }),
     ...overrides,
   };
 }

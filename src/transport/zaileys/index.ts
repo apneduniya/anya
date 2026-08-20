@@ -11,6 +11,7 @@
  * disconnects call for a clean stop, not another retry).
  */
 import qrcodeTerminal from "qrcode-terminal";
+import { isLidJid } from "zaileys";
 import type { Logger } from "../../lib/logger.js";
 import { toJid } from "../jid.js";
 import type {
@@ -263,9 +264,7 @@ export function createZaileysTransport(
     }
 
     if (event === null) {
-      log.warn(
-        "transport: dropping a delete event with no resolvable key",
-      );
+      log.warn("transport: dropping a delete event with no resolvable key");
       return;
     }
 
@@ -291,11 +290,13 @@ export function createZaileysTransport(
     },
 
     async start() {
+      log.info({ authMethod: config.authMethod }, "transport: connecting");
       setState({ status: "connecting" });
       await client.connect();
     },
 
     async stop() {
+      log.info("transport: stop requested");
       try {
         await client.disconnect();
       } catch (cause) {
@@ -472,8 +473,50 @@ export function createZaileysTransport(
       // state and vendor failures are both logged and swallowed, never
       // thrown, since a missing blue tick should never take an otherwise-
       // successful turn down with it.
-      if (message.readReceiptKey === null) return;
-      if (state.status !== "connected") return;
+      //
+      // **Every exit here logs, and that is the point of this shape.** Until
+      // 2026-08-20 all four ways this could do nothing — a null key, a
+      // disconnected socket, `client.socket` being undefined, and a thrown
+      // vendor error at `log.debug` — were either completely silent or
+      // invisible at the default level. That combination is what let the
+      // 2026-08-15 bug (`extractReadReceiptKey` validating the wrong object,
+      // so the key was null for *every* real message) run unnoticed: the
+      // typing indicator is a separate code path and kept working, so the
+      // only symptom was an absent blue tick and there was nothing in the
+      // logs to look at. A cosmetic feature still has to be diagnosable.
+      if (message.readReceiptKey === null) {
+        // Not proven unreachable, so `warn` rather than the `error` a
+        // confirmed regression would deserve: `extractReadReceiptKey`'s own
+        // doc comment lists real, non-bug reasons this returns `null` (the
+        // schema failing to parse, or a genuinely absent `id`/`remoteJid`),
+        // not only the 2026-08-15 normalisation bug this file's header
+        // describes. A real WhatsApp message should carry both, so this
+        // firing at all is still worth a look — just not an automatic
+        // "the fix regressed" diagnosis.
+        log.warn(
+          { chatId: message.chatId, messageId: message.id },
+          "transport: no read-receipt key on an inbound message — read receipts are silently off, check extractReadReceiptKey",
+        );
+        return;
+      }
+      if (state.status !== "connected") {
+        log.debug(
+          { chatId: message.chatId, connectionStatus: state.status },
+          "transport: skipped a read receipt — not connected",
+        );
+        return;
+      }
+      const socket = client.socket;
+      if (socket === undefined) {
+        // `Client.socket` is genuinely `BaileysSocket | undefined`, so the
+        // optional-chained call this replaced could no-op with no trace at
+        // all — indistinguishable from a delivered receipt.
+        log.warn(
+          { chatId: message.chatId },
+          "transport: no Baileys socket available — read receipt not sent",
+        );
+        return;
+      }
       try {
         // The raw Baileys socket, not zaileys' own `client.chat.markRead(jid)`
         // — verified by reading zaileys' compiled output that `markRead`
@@ -483,7 +526,7 @@ export function createZaileysTransport(
         // Baileys' own `messages-send.d.ts` and corroborated by
         // github.com/WhiskeySockets/Baileys/issues/1406), and zaileys exposes
         // the socket directly for exactly this kind of gap.
-        await client.socket?.readMessages([
+        await socket.readMessages([
           {
             remoteJid: message.readReceiptKey.remoteJid,
             id: message.readReceiptKey.id,
@@ -493,9 +536,20 @@ export function createZaileysTransport(
               : {}),
           },
         ]);
-      } catch (cause) {
         log.debug(
-          { err: toVendorError(cause, { event: "markRead", chatId: message.chatId }) },
+          { chatId: message.chatId, messageId: message.id },
+          "transport: read receipt sent",
+        );
+      } catch (cause) {
+        // `warn`, not `debug`: this is the one place that knows a receipt the
+        // caller asked for did not happen, and at `debug` nobody ever saw it.
+        log.warn(
+          {
+            err: toVendorError(cause, {
+              event: "markRead",
+              chatId: message.chatId,
+            }),
+          },
           "transport: read receipt failed — continuing without one",
         );
       }
@@ -537,18 +591,65 @@ export function createZaileysTransport(
     async getGroupParticipants(groupJid): Promise<readonly GroupParticipant[]> {
       try {
         const metadata = await client.group.metadata(groupJid);
-        return metadata.participants.map(
-          (p): GroupParticipant => ({
-            jid: toJid(p.id),
-            // Baileys carries both a computed boolean and the raw string —
-            // trust the boolean when present, fall back to the string for
-            // older payload shapes rather than assuming either is always set.
-            isAdmin:
-              p.isAdmin === true ||
-              p.admin === "admin" ||
-              p.admin === "superadmin",
+        let unresolvedLidCount = 0;
+        const participants = await Promise.all(
+          metadata.participants.map(async (p): Promise<GroupParticipant> => {
+            // WhatsApp presents a participant this account hasn't directly
+            // exchanged messages with (and hasn't saved as a device
+            // contact) as a `@lid` pseudonym rather than their real phone
+            // number — confirmed live, 2026-08-20: every one of a real
+            // 51-member group's synced rows came back `@lid`, which never
+            // matches `contacts.jid`'s phone-number format anywhere else in
+            // this codebase. Left unresolved, every consumer of
+            // `group_participants` silently degrades to "nobody is a
+            // member of anything": `identity/sync.ts`'s own
+            // `loadGroupMemberships`, scope/visibility's group-scoped
+            // reads, and every `tools/automations/server.ts` group-
+            // widening check (`postTo`/`shareWith`/`watch`) all join on the
+            // phone-number JID and simply never match. Resolved here, at
+            // the one seam AGENTS.md rule 11 designates for a vendor's own
+            // quirks, via zaileys' `lidToPn` (backed by Baileys' real,
+            // WhatsApp-taught LID mapping store) — nothing outside
+            // `transport/zaileys/` needs to know `@lid` exists at all.
+            let jid = p.id;
+            if (isLidJid(p.id)) {
+              const resolved = await client.lidToPn(p.id);
+              if (resolved) {
+                jid = resolved;
+              } else {
+                // WhatsApp genuinely has no mapping yet for this account
+                // (this account has never exchanged messages with that
+                // number) — the same "record what we learned this pass,
+                // don't fabricate the rest" posture the empty-list case
+                // below already takes, rather than dropping a real member
+                // from the roster outright.
+                unresolvedLidCount += 1;
+              }
+            }
+            return {
+              jid: toJid(jid),
+              // Baileys carries both a computed boolean and the raw
+              // string — trust the boolean when present, fall back to the
+              // string for older payload shapes rather than assuming
+              // either is always set.
+              isAdmin:
+                p.isAdmin === true ||
+                p.admin === "admin" ||
+                p.admin === "superadmin",
+            };
           }),
         );
+        if (unresolvedLidCount > 0) {
+          log.warn(
+            {
+              groupJid,
+              unresolvedLidCount,
+              totalParticipants: participants.length,
+            },
+            "zaileys: some group participants could not be resolved from a @lid pseudonym to a real phone-number JID — recorded as-is, so they won't match anything scoped by phone JID until WhatsApp teaches this account their mapping",
+          );
+        }
+        return participants;
       } catch (cause) {
         throw toVendorError(cause, { event: "getGroupParticipants", groupJid });
       }
