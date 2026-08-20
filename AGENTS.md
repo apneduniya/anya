@@ -614,9 +614,14 @@ Application layout — **built** vs *planned*:
   accepts: a turn now sends up to
   `MAX_BUBBLES_PER_TURN` (4) real WhatsApp messages where it used to send 1, so the same
   default-on flag multiplies outbound volume by up to 4× on an unofficial-protocol connection —
-  a rate-limit/account-standing surface, not merely formatting; and that cap of 4 sits one above
-  the OpenClaw guidance it cites ("avoid more than 3 messages in a row"), deliberately, but worth
-  re-deciding now that the cap is reached routinely rather than rarely. `config.multiBubble
+  a rate-limit/account-standing surface, not merely formatting. That cap of 4 sits one above the
+  OpenClaw guidance it cites ("avoid more than 3 messages in a row"), which was flagged as worth
+  re-deciding once the cap started being reached routinely — **re-decided 2026-08-20 and kept at
+  4**, on measurement rather than the guidance: Poke, the product this cadence is modelled on,
+  itself runs 4, 4, 3, 4 bubbles across four real sampled turns. Lowering to 3 would also not do
+  what it sounds like, since this is a *merge* threshold and not a send budget — excess folds into
+  the last bubble, so a lower cap buys one fewer send at the cost of a lumpier final message. See
+  `MAX_BUBBLES_PER_TURN`'s own doc comment for the full reasoning. `config.multiBubble
   .enabled` (`ANYA_MULTI_BUBBLE_ENABLED=false`) is the off switch if that trade is not wanted.
   Four confirmed content-corruption/marker-leak bugs in the new splitter were found and fixed in
   review before it merged — see `bubble-marker.ts`'s own comments and the
