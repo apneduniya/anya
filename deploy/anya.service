@@ -44,6 +44,17 @@ StartLimitBurst=5
 # so no sandboxing assumption below should be read as "already relied upon
 # by a built feature" — it is deliberate headroom for when it lands.
 ProtectSystem=strict
+# ProtectSystem=strict makes /tmp read-only along with everything else, and
+# that breaks the browser primitive outright: Playwright's very first act on
+# `launchPersistentContext` is an artifacts `mkdtemp` under /tmp, which fails
+# with `EROFS: read-only file system, mkdtemp '/tmp/playwright-artifacts-...'`
+# before Chromium is even spawned. Reproduced against the real unit's sandbox
+# on a fresh box (2026-08-20) and fixed by this line; a private /tmp is also
+# strictly better isolation than adding /tmp to ReadWritePaths would be, since
+# nothing outside this service can see or tamper with what it writes there.
+# Applies well beyond the browser — any dependency reaching for a temp file
+# (and the `claude` CLI subprocess is one) needs somewhere writable.
+PrivateTmp=yes
 ReadWritePaths=__INSTALL_DIR__/.wa-session __INSTALL_DIR__/.anya-workspaces __INSTALL_DIR__/.anya-claude-config
 NoNewPrivileges=true
 

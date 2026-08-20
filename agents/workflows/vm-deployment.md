@@ -65,6 +65,33 @@ that mentions Anya. All three are gitignored (they're runtime state, correctly a
 clone), and the app can't create them itself because `/opt/anya` is read-only by the time it runs.
 `provision-vm.sh` creates them; found on the first real run of this runbook, 2026-08-19.
 
+## The browser primitive
+
+`ANYA_BROWSER_ENABLED=true` is the one switch in `.env` that changes what the *host* needs, not
+just what Anya will do with a turn. Three things, all verified against a real box on 2026-08-20:
+
+- **`PrivateTmp=yes` is mandatory**, and it's in `deploy/anya.service` for this reason.
+  `ProtectSystem=strict` leaves `/tmp` read-only along with everything else, and Playwright's first
+  act on `launchPersistentContext` is an artifacts `mkdtemp` under `/tmp` — so without it the very
+  first browser tool call fails with `EROFS: read-only file system, mkdtemp
+  '/tmp/playwright-artifacts-…'` before Chromium is even spawned. Nothing about that error mentions
+  the browser, `/tmp`, or systemd hardening in a way that points at the cause.
+- **Provisioning installs Chromium in two steps, not one.** `playwright install --with-deps` cannot
+  work here: the deps half needs root (apt), and the browser half must *not* be root, because
+  Playwright caches browsers under the invoking user's `$HOME`. A root-owned cache in
+  `/root/.cache/ms-playwright` is unreadable to the service, which fails at runtime rather than at
+  provisioning time. Budget ~650 MB of disk for the two Chromium builds plus ffmpeg, on top of the
+  apt deps.
+- **Flipping this on an already-provisioned box means re-running provisioning**, not just
+  restarting the service — the browser isn't there until the script installs it.
+
+Resource-wise it is cheaper than it looks: measured under the real unit's cgroup with four pages
+open, peak was **234 MB**, comfortably inside `MemoryMax=1536M`. The `headless: true` path uses
+Playwright's `chrome-headless-shell`, and `NoNewPrivileges=true` did not block its sandbox. Note the
+per-scope browser profile lives *inside* that scope's workspace and counts against
+`ANYA_WORKSPACE_QUOTA_BYTES` (500 MB by default) — a long-lived profile is a real claim on that
+budget.
+
 ## The Claude CLI
 
 Anya's main conversation runs through the `claude` binary whenever a real subscription is usable

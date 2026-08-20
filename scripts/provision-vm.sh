@@ -252,9 +252,28 @@ fi
 #    matches config/index.ts's own "not configured means the tool doesn't
 #    exist this turn" posture; installing an unused browser binary on every
 #    box regardless would be real disk/bandwidth spent on nothing.
+#    Split into two invocations, deliberately, because the single
+#    `--with-deps` form cannot work here (verified on a real box 2026-08-20):
+#
+#      - `--with-deps` installs OS packages with apt, so it needs root. Run as
+#        $DEPLOY_USER it gets as far as "Switching to root user to install
+#        dependencies..." and then dies on `sudo: a password is required`,
+#        since a --system service account is deliberately not in sudoers.
+#      - The browser download itself must NOT be root, because Playwright
+#        caches browsers under the *invoking* user's $HOME
+#        (~/.cache/ms-playwright). A root-owned copy in /root/.cache is
+#        unreadable to the service, so the launch would fail at runtime with a
+#        missing-executable error long after provisioning reported success.
+#
+#    So: deps as root, browser as the service user. Reading the cached browser
+#    back at runtime is fine even though ProtectSystem=strict leaves that path
+#    read-only — execution only needs read, and a headless launch under the
+#    real unit's sandbox was verified end to end.
 if grep -qE '^ANYA_BROWSER_ENABLED=true' "$INSTALL_DIR/.env" 2>/dev/null; then
-  echo "==> ANYA_BROWSER_ENABLED=true — installing Playwright's Chromium"
-  sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && npx playwright install --with-deps chromium"
+  echo "==> ANYA_BROWSER_ENABLED=true — installing Playwright's Chromium OS deps (root)"
+  ( cd "$INSTALL_DIR" && npx --yes playwright install-deps chromium )
+  echo "==> Downloading Chromium as '$DEPLOY_USER' (Playwright caches per-\$HOME)"
+  sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && npx --yes playwright install chromium"
 else
   echo "==> Browser primitive not enabled — skipping Chromium install"
 fi
