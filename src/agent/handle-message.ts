@@ -36,6 +36,11 @@ import {
 } from "../transport/index.js";
 import type { MessageVolumeTracker } from "./message-volume.js";
 import type { ChatMessageQueue } from "./message-queue.js";
+import {
+  mergeBatchMessages,
+  type BatchGroup,
+  type MessageBatcher,
+} from "./message-batch.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
 import { loadOpenConfirmation } from "./confirmation.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
@@ -101,6 +106,11 @@ export interface MessageHandlerDeps {
    * `configuredGroupJid: null` used to carry. */
   readonly configuredGroups: ReadonlyMap<string, ChapterGroup>;
   readonly configuredOrganiserDmJid: Jid | null;
+  /** `config.whatsapp.creatorJids`, resolved to real `Jid`s at boot — real,
+   * elevated authority, deliberately separate from the DB's own
+   * presentation-only `organizations.creatorContacts`. Empty means nobody
+   * configured one. */
+  readonly configuredCreatorJids: ReadonlySet<Jid>;
   readonly pipedream: PipedreamConfig | null;
   readonly mintPipedreamToken: RunTurnDeps["mintPipedreamToken"];
   readonly mcpAccountSource: RunTurnDeps["mcpAccountSource"];
@@ -125,6 +135,13 @@ export interface MessageHandlerDeps {
    * the composition root (`createChatMessageQueue()`), same lifetime as
    * `volumeTracker`. */
   readonly messageQueue: ChatMessageQueue;
+  /** `message-batch.ts` — debounces rapid same-sender bubbles into one
+   * merged turn instead of one per bubble. Constructed once at the
+   * composition root with its own `onIdleFlush` closure wired to re-enter
+   * `messageQueue` (a natural-timeout flush happens outside any already-
+   * running queue task, so it must still go through the queue to serialize
+   * against other concurrent activity in the same chat). */
+  readonly messageBatcher: MessageBatcher;
   /**
    * Separate from `volumeTracker`, and separate on purpose. That one counts a
    * *group's* traffic to decide whether the paid relevance classifier is worth
@@ -145,6 +162,8 @@ export interface MessageHandlerDeps {
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
+  readonly checkClaudePermissionMode?: RunTurnDeps["checkClaudePermissionMode"];
+  readonly whatsappSessionDir: RunTurnDeps["whatsappSessionDir"];
   readonly brokerEncryptionKey: RunTurnDeps["brokerEncryptionKey"];
   readonly chapterTimezone: RunTurnDeps["chapterTimezone"];
   readonly usageMonthlyCapUsd: RunTurnDeps["usageMonthlyCapUsd"];
@@ -250,6 +269,67 @@ export function handleIncomingMessage(
 
     await captureAttachment(deps, message, sourceMessageId);
 
+    // `message-batch.ts` decides whether this bubble joins a pending batch
+    // (nothing to do right now — its eventual flush arrives later via
+    // `onIdleFlush`, itself routed back through `messageQueue`) or must be
+    // processed as one or more turn-groups immediately, in order — see
+    // `MessageBatcher.submit`'s own doc comment for what each return shape
+    // means. Never re-entrant with a timer-driven flush: both paths only
+    // ever call `processTurnForBatch` from inside a `messageQueue` task.
+    const groups = deps.messageBatcher.submit(deps.clock, {
+      message,
+      sourceMessageId,
+    });
+    for (const batchGroup of groups) {
+      await processTurnForBatch(deps, batchGroup);
+    }
+  }).catch((err: unknown) => {
+    deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
+  });
+}
+
+/**
+ * The actual "does Anya react, and how" pipeline — one merged turn per
+ * `BatchGroup` (usually one bubble, sometimes several debounced together by
+ * `message-batch.ts`). Every reference to `message` below is the group's
+ * merged synthetic message (`mergeBatchMessages`); `sourceMessageId` is the
+ * *last* bubble's own recorded row id, used for extraction attribution and
+ * `runTurn`'s own bookkeeping.
+ *
+ * `recordedMessageIds` is every bubble's row id, and is a different thing
+ * from `sourceMessageId` on purpose (found in code review, 2026-08-19, two
+ * confirmed bugs sharing one root cause). Batching records **N** rows in
+ * `messages` — `handleIncomingMessage` calls `recordInboundMessage` per raw
+ * bubble, before this function ever runs — and then fires exactly **one**
+ * turn for them. Anything downstream that reasons about "the rows this turn
+ * just added" therefore has to know about all N, not only the last one, or
+ * it silently miscounts by however many bubbles the person happened to send:
+ *
+ * - the open-confirmation check below counts rows since the confirmation was
+ *   raised, and a `<= 1` bound reads a two-bubble "yes" / "go ahead" as *two*
+ *   later messages, i.e. "they moved on", dropping a real approval;
+ * - `createSameSenderContinuationRule` excludes the current message from its
+ *   own "what was the last row in this chat" query, and excluding only the
+ *   last bubble leaves the *first* bubble sitting there as most-recent — a
+ *   human row, never Anya — so the rule could never fire for a merged batch
+ *   at all.
+ *
+ * Both are the same mistake: `1 message = 1 turn` stopped being true when
+ * batching shipped, and these two call sites were not updated with it.
+ */
+export async function processTurnForBatch(
+  deps: MessageHandlerDeps,
+  entries: BatchGroup,
+): Promise<void> {
+  const message = mergeBatchMessages(entries);
+  const sourceMessageId = entries[entries.length - 1]!.sourceMessageId;
+  // `null` for a deduplicated redelivery, which records no row — so this is
+  // genuinely "rows this batch added", not simply `entries.length`.
+  const recordedMessageIds = entries
+    .map((e) => e.sourceMessageId)
+    .filter((id): id is string => id !== null);
+
+  {
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
     // resolution. Anya only ever reacts within a configured group or the
     // pre-configured organiser DM — anything else gets silence, matching an
@@ -263,6 +343,27 @@ export function handleIncomingMessage(
       !message.isGroup &&
       deps.configuredOrganiserDmJid !== null &&
       message.chatId === deps.configuredOrganiserDmJid;
+    // Real, elevated authority (config/index.ts's `creatorJids` doc comment
+    // has the full mechanism) — a DM check, same shape as the organiser DM
+    // above, deliberately independent of `isFromCreatorContact` below
+    // (the existing, unchanged, presentation-only DB honorific).
+    // `chatId === senderJid` as well as `!isGroup` (added 2026-08-19, code
+    // review). Both are a DM check and in a real WhatsApp DM the two JIDs are
+    // the same value, so this changes no reachable behaviour today — it closes
+    // an asymmetry that was genuinely the wrong way round. `resolveAccess`
+    // grants the full `CAPABILITY_KEYS` set on this flag but then resolves the
+    // capabilities *for* `contactJid: message.senderJid`, so `chatId` alone
+    // decided the bypass while `senderJid` decided who received it. The
+    // presentation-only `isFromCreatorContact` immediately below — which grants
+    // nothing but an honorific — already guarded that the two agree, meaning the
+    // cosmetic check was strictly stricter than the one with real authority
+    // behind it. Whether a transport could ever surface a DM whose room and
+    // sender disagree (LID addressing renders the same human two ways) is not
+    // something this file should have to be sure about to stay safe.
+    const isFromCreatorJid =
+      !message.isGroup &&
+      message.chatId === message.senderJid &&
+      deps.configuredCreatorJids.has(message.chatId);
 
     // A "Creator" contact (`organizations.creatorContacts`) gets the same
     // DM admission and mention-free treatment as the organiser DM.
@@ -291,11 +392,12 @@ export function handleIncomingMessage(
     // DM her on their next message, the same rule `scope/visible.ts` applies to
     // reading a group's memories. An unknown number gets silence rather than a
     // refusal — a stranger should learn nothing about whether this deployment
-    // exists. Skipped outright (no DB round trip) when the organiser/creator
-    // checks above already admitted this sender.
+    // exists. Skipped outright (no DB round trip) when the organiser/creator-JID/
+    // creator-contact checks above already admitted this sender.
     const isFromKnownMemberDm =
       !message.isGroup &&
       !isFromOrganiserDm &&
+      !isFromCreatorJid &&
       !isFromCreatorContact &&
       message.chatId === message.senderJid &&
       (await loadGroupMemberships(deps.db, message.senderJid)).size > 0;
@@ -321,6 +423,7 @@ export function handleIncomingMessage(
     if (
       !isFromConfiguredGroup &&
       !isFromOrganiserDm &&
+      !isFromCreatorJid &&
       !isFromCreatorContact &&
       !isFromKnownMemberDm
     ) {
@@ -343,7 +446,12 @@ export function handleIncomingMessage(
     // messaging her repeatedly, and going over it is said out loud rather than
     // met with silence — being ignored by a bot you were just talking to reads
     // as broken.
-    if (isFromOrganiserDm || isFromCreatorContact || isFromKnownMemberDm) {
+    if (
+      isFromOrganiserDm ||
+      isFromCreatorJid ||
+      isFromCreatorContact ||
+      isFromKnownMemberDm
+    ) {
       const recentDms = deps.dmVolumeTracker.recordAndCount(
         deps.clock,
         message.chatId,
@@ -401,7 +509,22 @@ export function handleIncomingMessage(
     //
     // The intent was always "their next message is the answer", which is a
     // position in the conversation rather than a duration — so it is counted.
-    // The current message is already recorded by the time this runs, hence `<= 1`.
+    //
+    // The bound is `recordedMessageIds.length`, not a literal `1` (fixed
+    // 2026-08-19, code review — see this function's own header for the shared
+    // root cause). Every bubble of this turn is already recorded by the time
+    // this runs, so a batched reply legitimately contributes more than one
+    // row: someone answering a group confirmation with "yes" and "go ahead"
+    // a second apart lands two rows, one merged turn, and the old `<= 1`
+    // scored that as "they sent two messages since, so they've moved on" —
+    // dropping a real approval on the floor and, in a group with no mention
+    // and the soft rules off by default, replying nothing at all. Comparing
+    // against the rows *this turn itself* added restores the original
+    // "their next message is the answer" meaning, one bubble or four.
+    //
+    // `max(1, …)` because a deduplicated redelivery records no row: the
+    // count would then be 0 and the person's genuine reply must still count
+    // as their next message rather than being scored as no message at all.
     const open =
       message.text === null
         ? null
@@ -418,7 +541,7 @@ export function handleIncomingMessage(
         message.chatId,
         message.senderJid,
         open.createdAt,
-      )) <= 1;
+      )) <= Math.max(1, recordedMessageIds.length);
     if (awaitingReply) {
       deps.log.debug(
         { chatId: message.chatId, senderJid: message.senderJid },
@@ -426,13 +549,13 @@ export function handleIncomingMessage(
       );
     }
 
-    // None of the three mention-free DM paths (organiser, Creator, known
-    // group member) run the group rule pipeline — a DM is a two-party chat
-    // with nobody else to address, so there's no "tag her explicitly"
-    // convention to begin with. A group message runs the full pipeline (ADR
-    // 0013), whose first rule (`mentionOrCommandRule`) always wins outright
-    // at zero cost, same as today, before any later, more expensive rule
-    // gets a turn.
+    // None of the four mention-free DM paths (organiser, creator JID, Creator
+    // contact, known group member) run the group rule pipeline — a DM is a
+    // two-party chat with nobody else to address, so there's no "tag her
+    // explicitly" convention to begin with. A group message runs the full
+    // pipeline (ADR 0013), whose first rule (`mentionOrCommandRule`) always
+    // wins outright at zero cost, same as today, before any later, more
+    // expensive rule gets a turn.
     let triggered: boolean;
     if (isFromConfiguredGroup) {
       const recentMessageCount = deps.volumeTracker.recordAndCount(
@@ -442,7 +565,7 @@ export function handleIncomingMessage(
       const verdict = await evaluateTriggers(deps.groupTriggerRules, {
         message,
         recentMessageCount,
-        recordedMessageId: sourceMessageId,
+        recordedMessageIds,
       });
       if (verdict.triggered) {
         deps.log.debug(
@@ -463,6 +586,7 @@ export function handleIncomingMessage(
     } else {
       triggered =
         isFromOrganiserDm ||
+        isFromCreatorJid ||
         isFromCreatorContact ||
         isFromKnownMemberDm ||
         isTriggered(message);
@@ -493,8 +617,13 @@ export function handleIncomingMessage(
     // worse than today's silence, not better. Fire-and-forget: `markRead`
     // never throws (see the port's own doc comment), and a missing tick is
     // cosmetic, never worth delaying or failing this turn over.
+    //
+    // Every bubble in `entries` gets its own tick, not just the merged
+    // `message` above — `message` shares the *last* bubble's own read-
+    // receipt key (`mergeBatchMessages`), so ticking only it would leave
+    // every earlier bubble in a debounced batch looking permanently unread.
     if (deps.transport.capabilities.readReceipts) {
-      void deps.transport.markRead(message);
+      for (const e of entries) void deps.transport.markRead(e.message);
     }
 
     // No domainId for the organiser DM (org-wide trust, ADR access.ts) or an
@@ -507,6 +636,7 @@ export function handleIncomingMessage(
       deps.db,
       {
         isFromOrganiserDm,
+        isFromCreatorJid,
         organization: deps.organization,
         contactJid: message.senderJid,
         ...(group?.domainId ? { domainId: group.domainId } : {}),
@@ -536,6 +666,8 @@ export function handleIncomingMessage(
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
         claudeConfigDir: deps.claudeConfigDir,
+        checkClaudePermissionMode: deps.checkClaudePermissionMode,
+        whatsappSessionDir: deps.whatsappSessionDir,
         brokerEncryptionKey: deps.brokerEncryptionKey,
         chapterTimezone: deps.chapterTimezone,
         usageMonthlyCapUsd: deps.usageMonthlyCapUsd,
@@ -551,6 +683,7 @@ export function handleIncomingMessage(
         image: message.image,
         voiceNote: message.voiceNote,
         capabilities,
+        isCreator: isFromCreatorJid,
         group,
         providerMessageId: message.id,
         sourceMessageId,
@@ -617,7 +750,19 @@ export function handleIncomingMessage(
             ]
           : [retractionNote.trim()];
 
-    if (segments.length > 0) {
+    // Blank segments dropped before the length check, not after (added
+    // 2026-08-20, code review). `segments.length > 0` alone was satisfied by
+    // `[""]`, which then went all the way through `chunkMessage("") -> [""]`
+    // to a real `transport.send(chatId, "")` — an empty WhatsApp message.
+    // Traced end to end rather than assumed, and reachable in practice:
+    // `extractBubbleMarkers("[[together]][[/together]]")` returns exactly
+    // `[""]`, and a reply that is nothing but markers/whitespace lands there
+    // too. `extractBubbleMarkers` deliberately keeps its own "never return
+    // fewer than one entry" contract (callers depend on it), so the filter
+    // belongs here, at the one place that actually turns a segment into a
+    // send, rather than by weakening that contract for everyone.
+    const sendableSegments = segments.filter((s) => s.trim().length > 0);
+    if (sendableSegments.length > 0) {
       const sleep = deps.sleep ?? defaultSleep;
       let isFirstSend = true;
       // Plan 0005 Phase 8 — nested: each bubble (a `[[break]]`-delimited
@@ -630,7 +775,7 @@ export function handleIncomingMessage(
       // of text this exists to avoid. A failed chunk stops everything still
       // queued — a gap in the middle of a multi-part reply reads as broken,
       // not as "still coming".
-      sendLoop: for (const bubble of segments) {
+      sendLoop: for (const bubble of sendableSegments) {
         for (const chunk of chunkMessage(bubble)) {
           if (!isFirstSend) {
             // Paced regardless of whether this boundary came from
@@ -732,9 +877,7 @@ export function handleIncomingMessage(
         }
       }
     }
-  }).catch((err: unknown) => {
-    deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
-  });
+  }
 }
 
 /**

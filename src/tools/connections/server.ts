@@ -175,9 +175,17 @@ export async function startConnectionsToolServer(
     {
       description:
         'Starts connecting a third-party app (e.g. "gmail", "notion") through Pipedream. ' +
-        "Sends a private connect link to the requester's own WhatsApp DM — never posted here, " +
-        "even if this conversation is a DM already. The new connection starts visible to nobody " +
-        "but the person who connected it; use set_connection_scope afterwards to widen it.",
+        "Always sends the link through this tool's own delivery, never inline in your own reply " +
+        "text — the link is capability-bearing and must never appear in anything you compose " +
+        "yourself, even if this conversation is already the requester's own DM and the link would " +
+        "technically land in this same chat either way. Phrase your own confirmation to match " +
+        "reality, not a fixed script — and don't guess this from how the conversation feels: the " +
+        "chat-context note earlier in your prompt always states plainly whether you're in a " +
+        'private DM or a named group. If it says a private DM, say the link is coming right here ' +
+        '(never "to your DM", which reads as somewhere else when it isn\'t). If it names a group, ' +
+        "describe it as going to their own DM instead — there, it genuinely is a different " +
+        "destination. The new connection starts visible to nobody but the person who connected " +
+        "it; use set_connection_scope afterwards to widen it.",
       inputSchema: {
         appSlug: z
           .string()
@@ -214,7 +222,7 @@ export async function startConnectionsToolServer(
         const link = `${connectToken.connectLinkUrl}&app=${encodeURIComponent(appSlug)}`;
         await input.whatsapp.send(
           callerJid,
-          `Here's your Pipedream connect link for "${appSlug}" — it's just for you, so please don't ` +
+          `Here's your connect link for "${appSlug}" — it's just for you, so please don't ` +
             `forward it. Open it and sign in to authorize:\n${link}\n\nIt expires around ${connectToken.expiresAt.toLocaleString()}.`,
         );
         log.info(

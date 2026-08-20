@@ -55,13 +55,14 @@ const member1 = toJid("919876500203@s.whatsapp.net");
 const member2 = toJid("919876500204@s.whatsapp.net");
 const web3GroupJid = toJid("120363000000000201@g.us");
 
-async function startServerAs(callerJid: Jid) {
+async function startServerAs(callerJid: Jid, callerIsCreator = false) {
   const server = await startRolesToolServer({
     db: handle.db,
     callerJid,
     organizationId,
     defaultCountry: "IN",
     log: testLog,
+    callerIsCreator,
   });
   const client = new Client({ name: "roles-gate-test", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));
@@ -304,6 +305,47 @@ describe("the rank ladder — strictly below, never equal (R8/R9)", () => {
       expect(textOf(result)).toMatch(/can't assign it|couldn't find/i);
       const grants = await activeGrantsFor(member2, domainLeadTierId);
       expect(grants).toHaveLength(0);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("a creator bypasses the rank check entirely — even granting top_lead, which the equivalent non-creator call above denies", async () => {
+    // `web3Lead` has no `role_grants` row that outranks `top_lead`, so this
+    // is the exact same call the first test in this block denies — the only
+    // difference is `callerIsCreator: true`. Demonstrates the bootstrapping
+    // case a creator exists to solve: nobody, including the organiser DM,
+    // holds a real rank to grant the very first tier from otherwise.
+    await handle.db
+      .insert(directoryProfiles)
+      .values({
+        organizationId,
+        contactJid: member2,
+        displayName: "Web3 Member Two",
+        sourceSystem: "test",
+      })
+      .onConflictDoUpdate({
+        target: [
+          directoryProfiles.organizationId,
+          directoryProfiles.contactJid,
+        ],
+        set: { displayName: "Web3 Member Two" },
+      });
+
+    const { server, client } = await startServerAs(web3Lead, true);
+    try {
+      const result = await client.callTool({
+        name: "grant_role",
+        arguments: {
+          roleSlug: "top_lead",
+          target: { kind: "person", name: "Web3 Member Two" },
+          reason: "live test — creator bypass",
+        },
+      });
+      expect(textOf(result)).toContain("Done");
+      const grants = await activeGrantsFor(member2, topLeadTierId);
+      expect(grants).toHaveLength(1);
     } finally {
       await client.close();
       await server.close();

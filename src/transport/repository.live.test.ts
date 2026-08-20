@@ -307,7 +307,7 @@ describe("isContinuationOfAnyaReply (live)", () => {
         continuationChatId,
         senderJid,
         since,
-        followUpId,
+        followUpId === null ? [] : [followUpId],
       ),
     ).resolves.toBe(true);
   });
@@ -346,7 +346,7 @@ describe("isContinuationOfAnyaReply (live)", () => {
         continuationChatId,
         otherSenderJid,
         since,
-        differentPersonId,
+        differentPersonId === null ? [] : [differentPersonId],
       ),
     ).resolves.toBe(false);
   });
@@ -382,19 +382,19 @@ describe("isContinuationOfAnyaReply (live)", () => {
         continuationChatId,
         senderJid,
         sinceInTheFuture,
-        followUpId,
+        followUpId === null ? [] : [followUpId],
       ),
     ).resolves.toBe(false);
   });
 
-  it("is false unconditionally when excludeMessageId is null — a deduplicated redelivery has nothing to exclude", async () => {
+  it("is false unconditionally when excludeMessageIds is empty — a deduplicated redelivery has nothing to exclude", async () => {
     await expect(
       isContinuationOfAnyaReply(
         handle.db,
         continuationChatId,
         senderJid,
         new Date(0),
-        null,
+        [],
       ),
     ).resolves.toBe(false);
   });
@@ -440,7 +440,7 @@ describe("isContinuationOfAnyaReply (live)", () => {
         continuationChatId,
         senderJid,
         since,
-        followUpId,
+        followUpId === null ? [] : [followUpId],
       ),
     ).resolves.toBe(false);
   });

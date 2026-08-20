@@ -95,7 +95,7 @@ describe("isEntitled — group scope is per group (plan 0001, D1/S3/S8)", () => 
 });
 
 describe("isEntitled — organisers scope", () => {
-  it("is visible to an event_admin holder", () => {
+  it("is visible to an organiser_scope holder", () => {
     expect(
       isEntitled(asker({ isOrganiser: true }), { kind: "organisers" }),
     ).toBe(true);

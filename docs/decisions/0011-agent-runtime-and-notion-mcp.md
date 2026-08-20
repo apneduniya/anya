@@ -6,6 +6,18 @@
   (`tools/pipedream/`), not a dedicated `src/tools/notion/` server or `NOTION_TOKEN`. The
   three-layer capability model (§3) and the confirmation gate (§5) are unaffected and still the
   live design.
+- **2026-08-19 addendum, §5's gate:** found and closed a real gap in the mechanism this section
+  describes, not a rewrite of the design. §5's whole premise is that Claude Code's own
+  `--permission-prompt-tool`/`canUseTool` round-trip is what lets `pending_confirmations` exist at
+  all — but verified directly against the raw stream-json protocol that this round-trip **never
+  happens** for a write-classified tool call (`Bash` and a real MCP tool alike, zero
+  `control_request` frames, not merely answered wrong) whenever the Claude Code identity a session
+  authenticates as has either of two real "auto mode" mechanisms configured
+  (`permissions.defaultMode`, or a separate `autoMode.environment` block). `agent/rocky/index.ts`'s
+  `resolveDefaultProvider` now refuses the `claude-cli` provider outright at boot when this is
+  detected — see AGENTS.md's `src/agent/` bullet and `docs/plans/0005-primitives-scheduler-and-
+  cloud.md` Phase 4 for the full investigation, live verification, and rejected alternative
+  (overriding the setting from a lower-precedence source, which does not work).
 - **Date:** 2026-08-11
 
 ## Context

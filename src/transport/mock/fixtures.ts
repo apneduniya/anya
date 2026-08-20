@@ -80,50 +80,47 @@ export const MOCK_ORGANIZATION_PROFILE: OrganizationProfile = {
     { slug: "web3", name: "Web3", category: "tech" },
     { slug: "design", name: "Design", category: "non-tech" },
   ],
+  // `rank` (added 2026-08-16, code review on PR flatten-capabilities-and-rank
+  // — see `organization-profile.ts`'s own `rank` doc comment for the
+  // mechanism): none of these four tiers grant `manage_roles` today, so
+  // nothing about the mock's current behavior changes — but without these
+  // values, a `pnpm mock:whatsapp` session used to hand-verify chat-driven
+  // role management (adding `manage_roles` to a tier here, the obvious way
+  // to exercise `tools/roles/server.ts` end to end) would silently inherit
+  // the exact "every tier rank=100, manage_roles inert" bug this same PR
+  // fixed for the real `chapter.ts` profile.
+  // ADR 0019 (2026-08-18) removed 6 dead capability keys — ask_status,
+  // ask_own_memory, ask_insight_summary, ask_insight_full, notion_write,
+  // publish_social — that this mock profile used to grant every tier, none
+  // of which gated anything real. Each tier below keeps only what it held
+  // that survived the removal.
   roleTiers: [
     {
       slug: "top_lead",
       name: "Top Lead",
+      rank: 10,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-        publish_social: true,
-        event_admin: true,
+        organiser_scope: true,
         memory_promote: true,
       },
     },
     {
       slug: "domain_lead",
       name: "Domain Lead",
-      capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-      },
+      rank: 20,
+      capabilities: {},
     },
     {
       slug: "core",
       name: "Core Member",
-      capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        notion_write: true,
-      },
+      rank: 30,
+      capabilities: {},
     },
     {
       slug: "member",
       name: "Member",
-      capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-      },
+      rank: 40,
+      capabilities: {},
     },
   ],
 };

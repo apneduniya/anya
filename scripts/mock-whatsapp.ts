@@ -42,6 +42,7 @@
 import { createInterface } from "node:readline/promises";
 import {
   handleIncomingMessage,
+  processTurnForBatch,
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
 import { handleDeletedMessage } from "../src/agent/handle-delete.js";
@@ -55,6 +56,7 @@ import { mintAccessToken } from "../src/tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { createChatMessageQueue } from "../src/agent/message-queue.js";
+import { createMessageBatcher } from "../src/agent/message-batch.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
 import {
   createR2AttachmentStore,
@@ -261,7 +263,23 @@ async function main(): Promise<void> {
       )
     : null;
 
-  const messageHandlerDeps: MessageHandlerDeps = {
+  const messageQueue = createChatMessageQueue();
+  // Same forward-reference pattern src/index.ts uses — see its own comment.
+  let messageHandlerDeps: MessageHandlerDeps;
+  const messageBatcher = createMessageBatcher(
+    config.messageBatching.debounceMs,
+    config.messageBatching.maxWaitMs,
+    (group) => {
+      const chatId = group[group.length - 1]!.message.chatId;
+      void messageQueue
+        .enqueue(chatId, () => processTurnForBatch(messageHandlerDeps, group))
+        .catch((err: unknown) => {
+          log.error({ err, chatId }, "agent turn failed (batched flush)");
+        });
+    },
+  );
+
+  messageHandlerDeps = {
     db,
     clock: systemClock,
     log,
@@ -271,6 +289,11 @@ async function main(): Promise<void> {
     organization,
     configuredGroups,
     configuredOrganiserDmJid: organiserDm.jid,
+    // No mock fixture for a creator JID today — the organiser DM already
+    // exercises the "unconditional full capability set" path this REPL
+    // needs, and the creator-specific rank-immunity path is covered by
+    // tools/roles/server.live.test.ts instead.
+    configuredCreatorJids: new Set(),
     pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
     mcpAccountSource,
@@ -287,7 +310,8 @@ async function main(): Promise<void> {
     },
     groupTriggerRules,
     volumeTracker,
-    messageQueue: createChatMessageQueue(),
+    messageQueue,
+    messageBatcher,
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.
@@ -299,6 +323,7 @@ async function main(): Promise<void> {
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
+    whatsappSessionDir: config.whatsapp.sessionDir,
     brokerEncryptionKey: config.broker.encryptionKey,
     chapterTimezone: config.chapterTimezone,
     usageMonthlyCapUsd: config.usage.monthlyCapUsd,
