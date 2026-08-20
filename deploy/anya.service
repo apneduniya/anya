@@ -9,6 +9,20 @@ Description=Anya (GDG chapter WhatsApp agent)
 After=network-online.target
 Wants=network-online.target
 
+# StartLimit* belong in [Unit], not [Service]. They were in [Service] until
+# 2026-08-20, where systemd silently ignored them ("Unknown key name
+# 'StartLimitIntervalSec' in section 'Service'", visible only under
+# `systemd-analyze verify`) and applied its own defaults instead —
+# DefaultStartLimitIntervalSec=10s. Combined with RestartSec=10 below, that
+# made the intended behaviour unreachable in the worst possible direction:
+# restarts spaced 10s apart can never reach 5 within a 10s window, so a unit
+# that could not start at all (a bad .env being the obvious case) would have
+# retried forever instead of going to a failed state. That is precisely the
+# outcome the comment on RestartSec exists to rule out, and precisely what
+# vm-deployment.md's verification step tells the operator to look for.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
 [Service]
 Type=simple
 User=__DEPLOY_USER__
@@ -33,8 +47,6 @@ Environment=DISABLE_AUTOUPDATER=1
 # (e.g. a bad .env) as "still starting up" forever in `systemctl status`.
 Restart=on-failure
 RestartSec=10
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 # The WhatsApp auth session (.wa-session/, ADR 0007) is the *only* state that
 # doesn't already live off-box (Postgres external, R2 external) — see
