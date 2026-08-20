@@ -246,6 +246,34 @@ describe("extractBubbleMarkers", () => {
       expect(bubbles).toEqual(["x P0 P1-SECRET"]);
     });
 
+    /**
+     * Third review round, 2026-08-20. The seam-tidy started life as a global
+     * `[ \t]{2,}` collapse that ran on every restored piece whether or not
+     * anything had been stripped from it — so it reflowed data it had no
+     * business touching, and hit hardest exactly the payload the persona
+     * tells the model to wrap in `[[together]]`.
+     */
+    it("preserves column alignment inside [[together]] with no marker to strip", () => {
+      const bubbles = extractBubbleMarkers(
+        "[[together]]*Venue*     | Aditya  | 2026-09-01 | open\n*Swag*      | Sara    | 2026-09-05 | open[[/together]]",
+      );
+      // The global collapse returned "*Venue* | Aditya | ..." — alignment gone.
+      expect(bubbles[0]).toContain("*Venue*     | Aditya  |");
+      expect(bubbles[0]).toContain("*Swag*      | Sara    |");
+    });
+
+    it("preserves indentation inside [[together]]", () => {
+      expect(
+        extractBubbleMarkers("[[together]]function f() {\n    return 1;\n}[[/together]]"),
+      ).toEqual(["function f() {\n    return 1;\n}"]);
+    });
+
+    it("leaves double spaces alone in ordinary prose that had no marker", () => {
+      expect(extractBubbleMarkers("Done.  Next: 1,200  attendees")).toEqual([
+        "Done.  Next: 1,200  attendees",
+      ]);
+    });
+
     it("tidies the gap a stripped marker leaves, rather than shipping a double space", () => {
       expect(extractBubbleMarkers("someone typed [[together]] in chat")).toEqual(
         ["someone typed in chat"],

@@ -47,8 +47,11 @@
  * `[[together]]...[[/together]]` wrapper is the escape hatch for the rare
  * case something must **not** be split (matching Poke's own list/email
  * exception) — WhatsApp markup already discourages real bulleted lists in
- * chat replies (`style.all`), so this is expected to be rarely needed, but
- * it exists rather than leaving no way out. A verbatim multi-line block
+ * chat replies (`style.all`), so this began as an expected-rare escape
+ * hatch — no longer true as of 2026-08-20: `style.chat` now actively tells
+ * the model to wrap any real data payload in it, so this is a routine path
+ * and its whitespace/alignment fidelity matters (see
+ * `RESIDUAL_TOGETHER_SEAM` for a regression that broke exactly that). A verbatim multi-line block
  * (an address, a quoted block) still needs the model to actually reach for
  * this wrapper — see `buildBubbleInstruction()`'s own doc comment for the
  * honest limits of that as a soft, prompted instruction rather than a hard
@@ -100,16 +103,42 @@ const PLACEHOLDER_PATTERN = /@@BUBBLE_TOGETHER_(\d+)@@/g;
  * nothing removed the residue. A test even pinned the leak as intended
  * behaviour — corrected in the same pass.
  */
-const RESIDUAL_TOGETHER_PATTERN = /\[\[\/?together\]\]/gi;
 
 /**
- * Tidies the gap a removed token leaves mid-sentence — `"typed  in chat"`
- * (double space) back to `"typed in chat"`. Spaces and tabs only, never
- * newlines: a newline is a bubble boundary here, so collapsing one would
- * silently merge two bubbles the model asked for.
+ * A residual marker plus **only the horizontal whitespace immediately
+ * touching it**, so removing the marker closes its own seam and nothing
+ * else. Collapses to a single space when there was whitespace on either
+ * side (`"typed [[together]] in chat"` → `"typed in chat"`) and to nothing
+ * when there wasn't (`"a[[together]]b"` → `"ab"`), which is what a reader
+ * would have seen if the marker had never been written.
+ *
+ * **This replaced a global `[ \t]{2,}` collapse, which was a real
+ * data-integrity regression** (found in the third review round of this
+ * code, fixed 2026-08-20). That version ran on *every* restored piece
+ * regardless of whether anything had been stripped from it, so it rewrote
+ * whitespace it had no business touching — and it landed hardest on exactly
+ * the payload the persona now tells the model to protect. Reproduced:
+ * `"*Venue*     | Aditya  | 2026-09-01 | open"` inside a `[[together]]`
+ * block came back single-spaced, column alignment gone, with no marker
+ * anywhere in the input; a wrapped code block lost its four-space indent to
+ * one. That breaks core rule 2 (values survive verbatim) and directly
+ * contradicts `buildBubbleInstruction()`'s own promise never to "reword or
+ * re-line anything inside that wrapper". Tidying a seam never needed to be
+ * a licence to reflow the whole bubble.
  */
-function collapseResidualGaps(text: string): string {
-  return text.replace(/[ \t]{2,}/g, " ");
+const RESIDUAL_TOGETHER_SEAM = /([ \t]*)\[\[\/?together\]\]([ \t]*)/gi;
+
+/** Same seam treatment for a legacy `[[break]]` removed from *inside* a
+ * protected span, where it is stripped rather than honoured as a boundary
+ * (the span is explicitly one message). Without this the strip left a
+ * three-space scar — `"keep [[break]] together"` → `"keep   together"` —
+ * which the old global collapse used to hide. */
+const LEGACY_BREAK_SEAM = /([ \t]*)\[\[break\]\]([ \t]*)/gi;
+
+/** Shared replacer for both seam patterns: one space if the marker sat
+ * between whitespace, nothing if it was flush against the text. */
+function closeSeam(_match: string, before: string, after: string): string {
+  return before.length > 0 || after.length > 0 ? " " : "";
 }
 
 /**
@@ -203,7 +232,7 @@ function protectTogetherSpans(text: string): {
     working += text.slice(cursor, openIndex);
     const inner = text
       .slice(openIndex + TOGETHER_OPEN.length, closeIndex)
-      .replace(LEGACY_BREAK_PATTERN, " ")
+      .replace(LEGACY_BREAK_SEAM, closeSeam)
       .trim();
     const index = pieces.push(inner) - 1;
     working += PLACEHOLDER(index);
@@ -288,7 +317,7 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
         return protectedPieces[Number(indexStr)] ?? "";
       })
       // Anything malformed or nested that protection left literal — see
-      // `RESIDUAL_TOGETHER_PATTERN`.
+      // `RESIDUAL_TOGETHER_SEAM`.
       //
       // **This strips the token everywhere, including out of content that
       // was already restored from inside a protected span.** An earlier
@@ -306,10 +335,11 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
       // human can see it — is the strictly worse failure. What is genuinely
       // lost is narrow: someone (or Anya, quoting them) writing a marker's
       // literal text as ordinary prose, which is rare and which no reader
-      // would miss. `collapseResidualGaps` below tidies the double space
-      // this leaves behind so the sentence still reads normally.
-      .replace(RESIDUAL_TOGETHER_PATTERN, "");
-    return collapseResidualGaps(stripped);
+      // would miss. `RESIDUAL_TOGETHER_SEAM` closes the gap the removal
+      // leaves — and *only* that gap; see its own doc comment for the
+      // global-collapse regression this replaced.
+      .replace(RESIDUAL_TOGETHER_SEAM, closeSeam);
+    return stripped;
   }
 
   const pieces = normalized

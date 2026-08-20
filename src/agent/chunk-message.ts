@@ -95,26 +95,67 @@ export function chunkMessage(
  * a line boundary is the right seam.
  *
  * Takes the **latest** of the line break and the sentence end rather than
- * ranking one above the other: both are real boundaries, and preferring
- * whichever sits further into the window keeps chunks full instead of
- * spending the cap on a needlessly early break. */
+ * ranking one above the other: both are real boundaries, so whichever sits
+ * further into the window is the better seam.
+ *
+ * **But a structural break is only preferred while it isn't wasteful**
+ * (added 2026-08-20, third review round — the version without this check
+ * shipped a doc comment claiming it "keeps chunks full", which was simply
+ * false). A single early newline could otherwise win over a much later word
+ * break and burn most of the message: measured, `"Full list:\n"` followed by
+ * a 7,988-character unbroken line produced a first chunk of literally
+ * `"(1/4) Full list:"` — 16 characters where ~4,000 were available — and
+ * turned 3 sends into 4. The old space-preferring code did not have that
+ * problem; only the naive fix did.
+ *
+ * `MIN_STRUCTURAL_FILL` is the balance point between the two real failure
+ * modes, and both matter: break too early and a message is wasted (above);
+ * break at a *space* inside a data row and one record is severed across two
+ * messages, which core rule 2 forbids. So a line/sentence boundary wins
+ * whenever it fills at least this much of the window — which it comfortably
+ * does for genuine line-structured data, where rows are short relative to
+ * the 4,096-character cap and the last newline lands near the end — and a
+ * word break is only consulted when the structural option would waste most
+ * of the message. */
+const MIN_STRUCTURAL_FILL = 0.5;
+
 function findBreakPoint(text: string, maxChars: number): number {
   const window = text.slice(0, maxChars);
+  const threshold = maxChars * MIN_STRUCTURAL_FILL;
 
   const paragraphBreak = window.lastIndexOf("\n\n");
-  if (paragraphBreak > 0) return paragraphBreak + 2;
-
   const lineBreak = window.lastIndexOf("\n");
   const sentenceBreak = lastSentenceEnd(window);
-  const structuralBreak = Math.max(
+  const wordBreak = window.lastIndexOf(" ");
+
+  // Structural seams, in one bucket: none of them ever severs a line or a
+  // sentence, so the latest of them is the best structural option.
+  const structural = Math.max(
+    paragraphBreak > 0 ? paragraphBreak + 2 : -1,
     lineBreak > 0 ? lineBreak + 1 : -1,
     sentenceBreak > 0 ? sentenceBreak : -1,
   );
-  if (structuralBreak > 0) return structuralBreak;
+  if (structural >= threshold) return structural;
 
-  const wordBreak = window.lastIndexOf(" ");
-  if (wordBreak > 0) return wordBreak + 1;
+  // Structural is absent or would waste most of the message. A space is
+  // allowed to win now — it only severs a line, and a line this long is
+  // prose or an unbroken blob, not a data row (a row short enough to matter
+  // would have put a newline near the end of the window and been taken
+  // above).
+  const spaced = Math.max(structural, wordBreak > 0 ? wordBreak + 1 : -1);
+  if (spaced >= threshold) return spaced;
 
+  // Everything in range is early enough that honouring it wastes over half
+  // the message, and what follows is a single unbroken run with nowhere
+  // better to cut. A hard cut at the cap is the least-bad option: it fills
+  // the message, and severing an unbreakable blob costs nothing a reader
+  // would notice — where breaking at, say, character 11 of 4,096 both
+  // wastes the send *and* still severs the blob one chunk later.
+  //
+  // This is the branch the naive version got wrong: it returned `spaced`
+  // unconditionally, which turned `"Full list:\n"` + a 7,988-character
+  // unbroken line into a first message of `"(1/4) Full list:"` and one
+  // extra send. Returning the cap yields 3 full sends instead.
   return maxChars;
 }
 

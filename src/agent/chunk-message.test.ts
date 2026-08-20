@@ -106,6 +106,31 @@ describe("chunkMessage", () => {
     }
   });
 
+  /**
+   * Third review round, 2026-08-20. The first version of the newline fix
+   * returned the best early break unconditionally, so a lone newline near
+   * the start could beat a far-away word break and burn most of a message.
+   */
+  it("does not waste a message on an early newline when the rest is one unbroken run", () => {
+    const text = `Full list:\n${"A".repeat(7988)}`;
+    const chunks = chunkMessage(text);
+    // The naive fix produced 4 chunks whose first was literally
+    // "(1/4) Full list:" — 16 characters where ~4,000 were available.
+    expect(chunks).toHaveLength(3);
+    expect(chunks[0]!.length).toBeGreaterThan(3000);
+    // And nothing is lost by hard-cutting the blob.
+    expect(chunks.map((c) => c.replace(/^\(\d+\/\d+\) /, "")).join("")).toBe(
+      text,
+    );
+  });
+
+  it("never emits an empty chunk, even for leading whitespace before an unbroken run", () => {
+    const chunks = chunkMessage(` \n${"A".repeat(300)}`, 100);
+    for (const chunk of chunks) {
+      expect(chunk.replace(/^\(\d+\/\d+\) /, "").trim()).not.toBe("");
+    }
+  });
+
   it("still prefers a later sentence end over an earlier line break, so chunks stay full", () => {
     // Both candidates in range; the sentence end sits further into the
     // window, so it must win — the fix takes the max of the two rather than
