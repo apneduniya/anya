@@ -94,7 +94,10 @@ describe("resolveWithinWorkspace", () => {
     // wrongly allow this, since "/tmp/base/private:owner-evil" starts with
     // "/tmp/base/private:owner" as a bare string.
     const sibling = "/tmp/base/private:owner-evil/file.txt";
-    const result = resolveWithinWorkspace(root, "../private:owner-evil/file.txt");
+    const result = resolveWithinWorkspace(
+      root,
+      "../private:owner-evil/file.txt",
+    );
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected rejection");
     // Confirm the sibling path is genuinely outside root, not a fluke of this test.

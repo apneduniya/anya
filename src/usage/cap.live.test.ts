@@ -23,7 +23,10 @@ beforeAll(async () => {
   handle = connect(config.databaseUrl);
   const [org] = await handle.db
     .insert(organizations)
-    .values({ slug: `usage-cap-live-test-${randomUUID()}`, name: "Usage Cap Live Test" })
+    .values({
+      slug: `usage-cap-live-test-${randomUUID()}`,
+      name: "Usage Cap Live Test",
+    })
     .returning();
   if (!org) throw new Error("expected an inserted organization");
   organizationId = org.id;
@@ -33,7 +36,9 @@ afterAll(async () => {
   await handle.db
     .delete(usageRecords)
     .where(eq(usageRecords.organizationId, organizationId));
-  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
   await handle.close();
 });
 
@@ -53,7 +58,12 @@ describe("checkUsageCap (live)", () => {
       undefined,
       0.8,
     );
-    expect(check).toEqual({ blocked: false, warn: false, spentUsd: 0, capUsd: null });
+    expect(check).toEqual({
+      blocked: false,
+      warn: false,
+      spentUsd: 0,
+      capUsd: null,
+    });
   });
 
   it("real recorded spend under the warn threshold blocks nothing and warns nothing", async () => {
@@ -114,7 +124,10 @@ describe("checkUsageCap (live)", () => {
   it("spend from a different organization never counts toward this one's total", async () => {
     const [otherOrg] = await handle.db
       .insert(organizations)
-      .values({ slug: `usage-cap-other-org-${randomUUID()}`, name: "Other Org" })
+      .values({
+        slug: `usage-cap-other-org-${randomUUID()}`,
+        name: "Other Org",
+      })
       .returning();
     if (!otherOrg) throw new Error("expected an inserted organization");
     try {
@@ -135,8 +148,12 @@ describe("checkUsageCap (live)", () => {
       // This org's own total should still be ~1080, nowhere near 5000+.
       expect(check.spentUsd).toBeLessThan(2000);
     } finally {
-      await handle.db.delete(usageRecords).where(eq(usageRecords.organizationId, otherOrg.id));
-      await handle.db.delete(organizations).where(eq(organizations.id, otherOrg.id));
+      await handle.db
+        .delete(usageRecords)
+        .where(eq(usageRecords.organizationId, otherOrg.id));
+      await handle.db
+        .delete(organizations)
+        .where(eq(organizations.id, otherOrg.id));
     }
   });
 });

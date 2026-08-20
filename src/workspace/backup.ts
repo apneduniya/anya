@@ -97,9 +97,14 @@ export async function buildWorkspaceSnapshot(
   const entries: SnapshotEntry[] = [];
   for (const relativePath of files) {
     const data = await fs.readFile(path.join(root, relativePath));
-    entries.push({ path: relativePath, contentBase64: data.toString("base64") });
+    entries.push({
+      path: relativePath,
+      contentBase64: data.toString("base64"),
+    });
   }
-  const snapshot = await gzipAsync(Buffer.from(JSON.stringify(entries), "utf8"));
+  const snapshot = await gzipAsync(
+    Buffer.from(JSON.stringify(entries), "utf8"),
+  );
   log?.info(
     { fileCount: files.length, gzippedBytes: snapshot.length },
     "workspace: snapshot built",
@@ -149,7 +154,10 @@ export async function restoreWorkspaceSnapshot(
   }
   const entries = parsed.data;
 
-  const resolved: { readonly absolutePath: string; readonly entry: SnapshotEntry }[] = [];
+  const resolved: {
+    readonly absolutePath: string;
+    readonly entry: SnapshotEntry;
+  }[] = [];
   for (const entry of entries) {
     const validation = resolveWithinWorkspace(root, entry.path);
     if (!validation.ok) {
@@ -166,10 +174,10 @@ export async function restoreWorkspaceSnapshot(
 
   for (const { absolutePath, entry } of resolved) {
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, Buffer.from(entry.contentBase64, "base64"));
+    await fs.writeFile(
+      absolutePath,
+      Buffer.from(entry.contentBase64, "base64"),
+    );
   }
-  log?.info(
-    { fileCount: resolved.length },
-    "workspace: snapshot restored",
-  );
+  log?.info({ fileCount: resolved.length }, "workspace: snapshot restored");
 }

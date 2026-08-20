@@ -418,10 +418,15 @@ describe("handleIncomingMessage", () => {
       // here), and a 300ms debounce lost that race about half the time —
       // flushing bubble 1 alone and testing nothing. 3s is far above any
       // plausible round trip while still bounded by `maxWaitMs`.
-      const deps = baseDeps(transport, factory, {}, {
-        debounceMs: 3000,
-        maxWaitMs: 15_000,
-      });
+      const deps = baseDeps(
+        transport,
+        factory,
+        {},
+        {
+          debounceMs: 3000,
+          maxWaitMs: 15_000,
+        },
+      );
       handleIncomingMessage(
         deps,
         groupMessage({ text: "yes", isMentioned: false, isCommand: false }),
@@ -881,9 +886,7 @@ describe("handleIncomingMessage", () => {
       const [row] = await handle.db
         .select({ body: messages.body, kind: messages.kind })
         .from(messages)
-        .where(
-          eq(messages.body, "please add the venue change to the agenda"),
-        );
+        .where(eq(messages.body, "please add the venue change to the agenda"));
       expect(row?.kind).toBe("audio");
       expect(row?.body).toBe("please add the venue change to the agenda");
     });

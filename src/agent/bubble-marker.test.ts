@@ -264,7 +264,9 @@ describe("extractBubbleMarkers", () => {
 
     it("preserves indentation inside [[together]]", () => {
       expect(
-        extractBubbleMarkers("[[together]]function f() {\n    return 1;\n}[[/together]]"),
+        extractBubbleMarkers(
+          "[[together]]function f() {\n    return 1;\n}[[/together]]",
+        ),
       ).toEqual(["function f() {\n    return 1;\n}"]);
     });
 
@@ -275,9 +277,9 @@ describe("extractBubbleMarkers", () => {
     });
 
     it("tidies the gap a stripped marker leaves, rather than shipping a double space", () => {
-      expect(extractBubbleMarkers("someone typed [[together]] in chat")).toEqual(
-        ["someone typed in chat"],
-      );
+      expect(
+        extractBubbleMarkers("someone typed [[together]] in chat"),
+      ).toEqual(["someone typed in chat"]);
     });
 
     it("keeps surrounding words when a stray placeholder-shaped token is dropped", () => {

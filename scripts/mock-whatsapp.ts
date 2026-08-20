@@ -531,7 +531,9 @@ async function main(): Promise<void> {
           }).catch((err: unknown) => {
             process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
           });
-          process.stdout.write("Tick done — check automation_runs / list_automations.\n");
+          process.stdout.write(
+            "Tick done — check automation_runs / list_automations.\n",
+          );
           break;
         }
         case "chat": {

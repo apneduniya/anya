@@ -128,8 +128,7 @@ describe("a blanked variable means 'use the default', never a degenerate value",
     ],
     [
       "ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD",
-      (c: ReturnType<typeof loadConfig>) =>
-        c.continuation.replyToAnyaThreshold,
+      (c: ReturnType<typeof loadConfig>) => c.continuation.replyToAnyaThreshold,
       65,
     ],
     [
@@ -198,7 +197,10 @@ describe("a blanked variable means 'use the default', never a degenerate value",
 
   it("rejects a reply-to-Anya threshold of 0, same 'always on by accident' trap as relevance.threshold", () => {
     expect(() =>
-      loadConfig({ ...minimal, ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD: "0" }),
+      loadConfig({
+        ...minimal,
+        ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD: "0",
+      }),
     ).toThrow(/replyToAnyaThreshold/);
   });
 });
@@ -227,8 +229,8 @@ describe("multiBubble config defaults", () => {
 
   it("accepts 0 as a legitimate value (disables pacing, not a mistake)", () => {
     expect(
-      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0" })
-        .multiBubble.delayMultiplier,
+      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0" }).multiBubble
+        .delayMultiplier,
     ).toBe(0);
   });
 

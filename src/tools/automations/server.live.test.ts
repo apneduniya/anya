@@ -52,7 +52,10 @@ async function startServerAs(
     log: testLog,
     scheduleWaker,
   });
-  const client = new Client({ name: "automations-gate-test", version: "1.0.0" });
+  const client = new Client({
+    name: "automations-gate-test",
+    version: "1.0.0",
+  });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));
   await client.connect(
     transport as unknown as Parameters<typeof client.connect>[0],
@@ -89,7 +92,9 @@ afterAll(async () => {
   await handle.db
     .delete(chapterGroups)
     .where(eq(chapterGroups.organizationId, organizationId));
-  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, [alice, bob]));
   await handle.close();
 });
@@ -119,7 +124,9 @@ describe("create_automation", () => {
       );
     expect(row?.ownerJid).toBe(alice);
     expect(row?.triggerKind).toBe("schedule");
-    expect(row?.shareTargets).toEqual([{ kind: "group", groupJid: designGroupJid }]);
+    expect(row?.shareTargets).toEqual([
+      { kind: "group", groupJid: designGroupJid },
+    ]);
   });
 
   it("refuses an invalid cron expression, creating nothing", async () => {
@@ -418,7 +425,8 @@ describe("revoke_automation", () => {
           eq(automations.label, "Personal reminder"),
         ),
       );
-    if (!row) throw new Error("expected the personal reminder automation to exist");
+    if (!row)
+      throw new Error("expected the personal reminder automation to exist");
 
     const result = await asBob.client.callTool({
       name: "revoke_automation",
@@ -450,7 +458,9 @@ describe("revoke_automation", () => {
       name: "revoke_automation",
       arguments: { automationId: row.id },
     });
-    expect(textOf(result).toLowerCase()).toContain("couldn't find an active automation");
+    expect(textOf(result).toLowerCase()).toContain(
+      "couldn't find an active automation",
+    );
 
     const [after] = await handle.db
       .select()

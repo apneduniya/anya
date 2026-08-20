@@ -266,7 +266,10 @@ export async function listShellEligibleCredentials(
   const eligible: ShellEligibleCredential[] = [];
   for (const r of rows) {
     if (r.allowedHosts && r.allowedHosts.length > 0) {
-      eligible.push({ accountName: r.accountName, allowedHosts: r.allowedHosts });
+      eligible.push({
+        accountName: r.accountName,
+        allowedHosts: r.allowedHosts,
+      });
     }
   }
   return eligible;

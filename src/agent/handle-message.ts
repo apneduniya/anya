@@ -259,39 +259,41 @@ export function handleIncomingMessage(
   // context read possibly missing the others' in-flight writes, and
   // replies that could arrive out of order. Different chats still run
   // fully concurrently — this only orders messages *within* one chat.
-  void deps.messageQueue.enqueue(message.chatId, async () => {
-    const sourceMessageId = await recordInboundMessage(
-      deps.db,
-      deps.clock,
-      message,
-      deps.sourceVendor,
-    ).catch((err: unknown) => {
-      deps.log.error(
-        { err, chatId: message.chatId },
-        "failed to record inbound message",
-      );
-      return null;
-    });
+  void deps.messageQueue
+    .enqueue(message.chatId, async () => {
+      const sourceMessageId = await recordInboundMessage(
+        deps.db,
+        deps.clock,
+        message,
+        deps.sourceVendor,
+      ).catch((err: unknown) => {
+        deps.log.error(
+          { err, chatId: message.chatId },
+          "failed to record inbound message",
+        );
+        return null;
+      });
 
-    await captureAttachment(deps, message, sourceMessageId);
+      await captureAttachment(deps, message, sourceMessageId);
 
-    // `message-batch.ts` decides whether this bubble joins a pending batch
-    // (nothing to do right now — its eventual flush arrives later via
-    // `onIdleFlush`, itself routed back through `messageQueue`) or must be
-    // processed as one or more turn-groups immediately, in order — see
-    // `MessageBatcher.submit`'s own doc comment for what each return shape
-    // means. Never re-entrant with a timer-driven flush: both paths only
-    // ever call `processTurnForBatch` from inside a `messageQueue` task.
-    const groups = deps.messageBatcher.submit(deps.clock, {
-      message,
-      sourceMessageId,
+      // `message-batch.ts` decides whether this bubble joins a pending batch
+      // (nothing to do right now — its eventual flush arrives later via
+      // `onIdleFlush`, itself routed back through `messageQueue`) or must be
+      // processed as one or more turn-groups immediately, in order — see
+      // `MessageBatcher.submit`'s own doc comment for what each return shape
+      // means. Never re-entrant with a timer-driven flush: both paths only
+      // ever call `processTurnForBatch` from inside a `messageQueue` task.
+      const groups = deps.messageBatcher.submit(deps.clock, {
+        message,
+        sourceMessageId,
+      });
+      for (const batchGroup of groups) {
+        await processTurnForBatch(deps, batchGroup);
+      }
+    })
+    .catch((err: unknown) => {
+      deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
     });
-    for (const batchGroup of groups) {
-      await processTurnForBatch(deps, batchGroup);
-    }
-  }).catch((err: unknown) => {
-    deps.log.error({ err, chatId: message.chatId }, "agent turn failed");
-  });
 }
 
 /**
@@ -412,8 +414,7 @@ export async function processTurnForBatch(
     const isFromCreatorContact =
       !message.isGroup &&
       message.chatId === message.senderJid &&
-      (deps.organization?.creatorContacts.includes(message.senderJid) ??
-        false);
+      (deps.organization?.creatorContacts.includes(message.senderJid) ?? false);
 
     // Any member of a configured group may DM her, not just the organiser.
     //

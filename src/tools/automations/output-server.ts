@@ -27,7 +27,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
-import { ANYA_CONTACT_JID, recordOutboundMessage } from "../../transport/repository.js";
+import {
+  ANYA_CONTACT_JID,
+  recordOutboundMessage,
+} from "../../transport/repository.js";
 import { insertMemory } from "../../memory/repository.js";
 import type { Logger } from "../../lib/logger.js";
 import type { Jid, WhatsAppTransport } from "../../transport/types.js";
@@ -99,7 +102,11 @@ export async function startAutomationOutputServer(
       });
       input.createdMemoryIds.push(row.id);
       input.log.info(
-        { ownerJid: input.ownerJid, memoryId: row.id, sourceMessageId: input.sourceMessageId },
+        {
+          ownerJid: input.ownerJid,
+          memoryId: row.id,
+          sourceMessageId: input.sourceMessageId,
+        },
         "automation_output: create_document recorded a new document",
       );
       return {

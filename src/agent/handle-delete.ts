@@ -14,7 +14,10 @@
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
-import { findMessageByProviderId, type InboundDelete } from "../transport/index.js";
+import {
+  findMessageByProviderId,
+  type InboundDelete,
+} from "../transport/index.js";
 import {
   findSelfAuthoredMemoriesBySourceMessage,
   forgetMemory,

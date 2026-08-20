@@ -248,7 +248,7 @@ export async function assembleContext(
     directoryProfileBlock,
     creatorNoteBlock,
     chatContextBlock: buildChatContextBlock(group),
-      capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
+    capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
     recentHistoryBlock,
     memoryBlock,
     orgIdentityBlock,
@@ -460,7 +460,7 @@ function buildCapabilitySummaryBlock(
     `- see organiser-only notes and files, beyond your own: ${yn("organiser_scope")}`,
     `- run a real shell command: ${yn("use_shell")}`,
     "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list — they depend entirely on which apps this specific person has connected (visible to you as actual mounted tools this turn, if any). Never say yes or no to those from general knowledge of your own job; if no tool for it is mounted, you don't have it right now, and if one is mounted, you do, regardless of anything above.",
-    'Never describe yourself as able to do something marked "no" above, even though it\'s true for other people — say plainly you don\'t have it for them here, rather than reciting your general job description as if it always applies to whoever you\'re talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]',
+    "Never describe yourself as able to do something marked \"no\" above, even though it's true for other people — say plainly you don't have it for them here, rather than reciting your general job description as if it always applies to whoever you're talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]",
   ].join("\n");
 }
 

@@ -33,7 +33,10 @@
  */
 import { Cron } from "croner";
 import type { Db } from "../db/index.js";
-import { runAutomationTurn, type AutomationTurnDeps } from "../agent/automation-turn.js";
+import {
+  runAutomationTurn,
+  type AutomationTurnDeps,
+} from "../agent/automation-turn.js";
 import {
   claimEvent,
   claimOnceRun,
@@ -228,7 +231,8 @@ export const automationsTickSource: TickSource = {
               automation.id,
               automation.lastRunAt,
             ),
-          fire: () => runOneFiring(deps, automation, null, "Scheduled run", null),
+          fire: () =>
+            runOneFiring(deps, automation, null, "Scheduled run", null),
         });
         continue;
       }

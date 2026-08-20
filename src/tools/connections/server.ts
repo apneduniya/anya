@@ -181,7 +181,7 @@ export async function startConnectionsToolServer(
         "technically land in this same chat either way. Phrase your own confirmation to match " +
         "reality, not a fixed script — and don't guess this from how the conversation feels: the " +
         "chat-context note earlier in your prompt always states plainly whether you're in a " +
-        'private DM or a named group. If it says a private DM, say the link is coming right here ' +
+        "private DM or a named group. If it says a private DM, say the link is coming right here " +
         '(never "to your DM", which reads as somewhere else when it isn\'t). If it names a group, ' +
         "describe it as going to their own DM instead — there, it genuinely is a different " +
         "destination. The new connection starts visible to nobody but the person who connected " +
@@ -251,16 +251,18 @@ export async function startConnectionsToolServer(
         // The row exists but nobody was ever told about it — debris from a
         // step that didn't complete, not history worth keeping (see
         // `deleteConnection`'s own doc comment).
-        await deleteConnection(db, connection.id).catch((cleanupErr: unknown) => {
-          // Best-effort: the original failure is what the model needs to
-          // hear about; a cleanup failure on top of it changes nothing the
-          // person can act on, but it's still worth a log line so the
-          // orphaned row doesn't go unexplained.
-          log.error(
-            { err: cleanupErr, connectionId: connection.id },
-            "connections: connect_app's rollback delete also failed — a connection row may be orphaned",
-          );
-        });
+        await deleteConnection(db, connection.id).catch(
+          (cleanupErr: unknown) => {
+            // Best-effort: the original failure is what the model needs to
+            // hear about; a cleanup failure on top of it changes nothing the
+            // person can act on, but it's still worth a log line so the
+            // orphaned row doesn't go unexplained.
+            log.error(
+              { err: cleanupErr, connectionId: connection.id },
+              "connections: connect_app's rollback delete also failed — a connection row may be orphaned",
+            );
+          },
+        );
         return {
           content: [
             {
@@ -287,7 +289,10 @@ export async function startConnectionsToolServer(
       if (visible.length === 0) {
         return {
           content: [
-            { type: "text", text: "You don't have any connected apps right now." },
+            {
+              type: "text",
+              text: "You don't have any connected apps right now.",
+            },
           ],
         };
       }
@@ -367,7 +372,11 @@ export async function startConnectionsToolServer(
       const widen = canWidenConnectionScope({ groupJids }, resolved.scope);
       if (!widen.allowed) {
         log.warn(
-          { senderJid: callerJid, connectionId, scopeKind: resolved.scope.kind },
+          {
+            senderJid: callerJid,
+            connectionId,
+            scopeKind: resolved.scope.kind,
+          },
           "connections: set_connection_scope refused to widen into a group the caller isn't a member of",
         );
         return {

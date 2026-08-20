@@ -7,9 +7,9 @@ describe("touchesReservedProfilePath", () => {
   });
 
   it("matches a nested path inside the reserved directory", () => {
-    expect(touchesReservedProfilePath(`${RESERVED_DIR_NAME}/Default/Cookies`)).toBe(
-      true,
-    );
+    expect(
+      touchesReservedProfilePath(`${RESERVED_DIR_NAME}/Default/Cookies`),
+    ).toBe(true);
   });
 
   it("is not fooled by a leading './' segment — the real bypass this fix closes", () => {
@@ -30,8 +30,8 @@ describe("touchesReservedProfilePath", () => {
   });
 
   it("does not match a path that merely starts with the same characters", () => {
-    expect(touchesReservedProfilePath(`${RESERVED_DIR_NAME}-not-really/x`)).toBe(
-      false,
-    );
+    expect(
+      touchesReservedProfilePath(`${RESERVED_DIR_NAME}-not-really/x`),
+    ).toBe(false);
   });
 });

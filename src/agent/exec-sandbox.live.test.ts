@@ -79,7 +79,11 @@ describe("resolveExecSandbox (live)", () => {
       sandbox: {
         enabled: boolean;
         credentials: {
-          envVars: { name: string; mode: string; injectHosts: readonly string[] }[];
+          envVars: {
+            name: string;
+            mode: string;
+            injectHosts: readonly string[];
+          }[];
         };
       };
     };
@@ -121,7 +125,12 @@ describe("resolveExecSandbox (live)", () => {
       createdByJid: owner,
       allowedHosts: ["revoked.example.com"],
     });
-    await revokeCredential(handle.db, clockAt(new Date()), scope, "revoked-account");
+    await revokeCredential(
+      handle.db,
+      clockAt(new Date()),
+      scope,
+      "revoked-account",
+    );
 
     const result = await resolveExecSandbox(
       log,
@@ -131,7 +140,9 @@ describe("resolveExecSandbox (live)", () => {
       TEST_PATHS,
     );
     const settings = result.settings as {
-      sandbox: { credentials: { envVars: { injectHosts: readonly string[] }[] } };
+      sandbox: {
+        credentials: { envVars: { injectHosts: readonly string[] }[] };
+      };
     };
     const anyRevokedHost = settings.sandbox.credentials.envVars.some((v) =>
       v.injectHosts.includes("revoked.example.com"),
@@ -140,7 +151,13 @@ describe("resolveExecSandbox (live)", () => {
   });
 
   it("an unconfigured broker (empty encryption key) still returns a real, enabled sandbox with no real credential to mask", async () => {
-    const result = await resolveExecSandbox(log, handle.db, "", scope, TEST_PATHS);
+    const result = await resolveExecSandbox(
+      log,
+      handle.db,
+      "",
+      scope,
+      TEST_PATHS,
+    );
     // `env` is never literally empty any more — it always carries the
     // ambient-secret-stripping entries below — so this checks for the
     // absence of any real (string-valued) credential rather than a zero
@@ -161,7 +178,13 @@ describe("resolveExecSandbox (live)", () => {
       allowedHosts: ["api.example.com"],
     });
 
-    const result = await resolveExecSandbox(log, handle.db, ENCRYPTION_KEY, scope, TEST_PATHS);
+    const result = await resolveExecSandbox(
+      log,
+      handle.db,
+      ENCRYPTION_KEY,
+      scope,
+      TEST_PATHS,
+    );
 
     // Every one of this app's own real secret env vars must be explicitly
     // `undefined` in the returned env — this is what suppresses the CLI
@@ -203,20 +226,14 @@ describe("resolveExecSandbox (live)", () => {
       .filter((f) => f.mode === "deny")
       .map((f) => f.path);
 
-    expect(deniedPaths.some((p) => p.endsWith("custom-workspaces"))).toBe(
-      true,
-    );
-    expect(deniedPaths.some((p) => p.endsWith("custom-wa-session"))).toBe(
-      true,
-    );
+    expect(deniedPaths.some((p) => p.endsWith("custom-workspaces"))).toBe(true);
+    expect(deniedPaths.some((p) => p.endsWith("custom-wa-session"))).toBe(true);
     expect(deniedPaths).toContain("/absolute/custom-claude-config");
     // The stale default literals from before this fix must NOT appear —
     // proving the deny list tracks the real configured value, not a
     // hardcoded ".anya-workspaces"/".wa-session" that would silently
     // protect nothing once either is reconfigured.
-    expect(deniedPaths.some((p) => p.endsWith(".anya-workspaces"))).toBe(
-      false,
-    );
+    expect(deniedPaths.some((p) => p.endsWith(".anya-workspaces"))).toBe(false);
     expect(deniedPaths.some((p) => p.endsWith(".wa-session"))).toBe(false);
   });
 

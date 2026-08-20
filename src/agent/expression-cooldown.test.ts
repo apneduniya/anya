@@ -77,7 +77,9 @@ describe("computeExpressionBudget", () => {
   // generic per-emoji cooldown is what catches it, not a fourth hardcoded
   // pattern naming that one character specifically.
   it("puts any emoji used in a recent reply on cooldown, not just the two named flourishes", () => {
-    const budget = computeExpressionBudget([text("want it as a note instead? 👀")]);
+    const budget = computeExpressionBudget([
+      text("want it as a note instead? 👀"),
+    ]);
     expect(budget.recentlyUsedEmoji).toContain("👀");
   });
 
@@ -90,9 +92,7 @@ describe("computeExpressionBudget", () => {
     expect(budget.recentlyUsedEmoji).toContain("👀");
     expect(budget.recentlyUsedEmoji).toContain("🔥");
     // A repeated character across the window is still one cooldown entry.
-    expect(
-      budget.recentlyUsedEmoji.filter((e) => e === "👀"),
-    ).toHaveLength(1);
+    expect(budget.recentlyUsedEmoji.filter((e) => e === "👀")).toHaveLength(1);
   });
 
   it("does not put an emoji on cooldown once it has aged out of the window", () => {
@@ -264,7 +264,8 @@ describe("capEmojiDensity", () => {
 
   it("keeps the first N emoji and drops the rest", () => {
     const result = capEmojiDensity("Yay 🎉 so happy 😄 amazing 🥳 wow 🌟", 2);
-    const emojiCount = [...result.matchAll(/\p{Extended_Pictographic}/gu)].length;
+    const emojiCount = [...result.matchAll(/\p{Extended_Pictographic}/gu)]
+      .length;
     expect(emojiCount).toBe(2);
     expect(result).toContain("🎉");
     expect(result).toContain("😄");

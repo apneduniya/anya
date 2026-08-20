@@ -364,7 +364,10 @@ export async function claimEvent(
     .update(automationEvents)
     .set({ processedAt: clock() })
     .where(
-      and(eq(automationEvents.id, eventId), isNull(automationEvents.processedAt)),
+      and(
+        eq(automationEvents.id, eventId),
+        isNull(automationEvents.processedAt),
+      ),
     )
     .returning({ id: automationEvents.id });
   return rows.length > 0;

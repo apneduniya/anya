@@ -80,7 +80,10 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
     await fs.writeFile(path.join(sourceDir, "captured.txt"), "captured");
     const snapshot = await buildWorkspaceSnapshot(sourceDir);
 
-    await fs.writeFile(path.join(restoreDir, "untouched.txt"), "leave me alone");
+    await fs.writeFile(
+      path.join(restoreDir, "untouched.txt"),
+      "leave me alone",
+    );
     await restoreWorkspaceSnapshot(restoreDir, snapshot);
 
     const untouched = await fs.readFile(
@@ -119,24 +122,32 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
       },
     ]);
 
-    await expect(restoreWorkspaceSnapshot(restoreDir, snapshot)).rejects.toThrow(
-      /does not resolve inside the workspace root/,
-    );
+    await expect(
+      restoreWorkspaceSnapshot(restoreDir, snapshot),
+    ).rejects.toThrow(/does not resolve inside the workspace root/);
 
-    const escapedPath = path.join(path.dirname(restoreDir), "outside-victim.txt");
+    const escapedPath = path.join(
+      path.dirname(restoreDir),
+      "outside-victim.txt",
+    );
     await expect(fs.access(escapedPath)).rejects.toThrow();
   });
 
   it("refuses the whole restore (nothing written) when only one of several entries escapes the root", async () => {
     const snapshot = await craftSnapshot([
-      { path: "legit.txt", contentBase64: Buffer.from("fine").toString("base64") },
+      {
+        path: "legit.txt",
+        contentBase64: Buffer.from("fine").toString("base64"),
+      },
       {
         path: "../../etc/escape-attempt.txt",
         contentBase64: Buffer.from("bad").toString("base64"),
       },
     ]);
 
-    await expect(restoreWorkspaceSnapshot(restoreDir, snapshot)).rejects.toThrow();
+    await expect(
+      restoreWorkspaceSnapshot(restoreDir, snapshot),
+    ).rejects.toThrow();
     const entries = await fs.readdir(restoreDir);
     expect(entries).toEqual([]);
   });
@@ -145,8 +156,8 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
     const malformed = await gzipAsync(
       Buffer.from(JSON.stringify([{ notAPath: 123 }]), "utf8"),
     );
-    await expect(restoreWorkspaceSnapshot(restoreDir, malformed)).rejects.toThrow(
-      /did not match the expected shape/,
-    );
+    await expect(
+      restoreWorkspaceSnapshot(restoreDir, malformed),
+    ).rejects.toThrow(/did not match the expected shape/);
   });
 });

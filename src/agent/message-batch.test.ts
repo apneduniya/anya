@@ -12,16 +12,18 @@ function fixedClock(at: number): Clock {
   return () => new Date(at);
 }
 
-function entry(overrides: {
-  text?: string | null;
-  chatId?: string;
-  senderJid?: string;
-  isMentioned?: boolean;
-  isCommand?: boolean;
-  mentionedJids?: string[];
-  image?: InboundImage | null;
-  repliedTo?: RepliedToAccessor | null;
-} = {}): BatchedMessage {
+function entry(
+  overrides: {
+    text?: string | null;
+    chatId?: string;
+    senderJid?: string;
+    isMentioned?: boolean;
+    isCommand?: boolean;
+    mentionedJids?: string[];
+    image?: InboundImage | null;
+    repliedTo?: RepliedToAccessor | null;
+  } = {},
+): BatchedMessage {
   const message = {
     id: "provider-id",
     chatId: toJid(overrides.chatId ?? "919000000001@s.whatsapp.net"),
@@ -139,7 +141,10 @@ describe("createMessageBatcher", () => {
     const batcher = createMessageBatcher(1000, 5000, onIdleFlush);
     const withImage = entry({
       text: null,
-      image: { mimeType: "image/jpeg", download: async () => new Uint8Array() } as never,
+      image: {
+        mimeType: "image/jpeg",
+        download: async () => new Uint8Array(),
+      } as never,
     });
     const groups = batcher.submit(fixedClock(0), withImage);
     expect(groups).toEqual([[withImage]]);
@@ -152,7 +157,10 @@ describe("createMessageBatcher", () => {
     batcher.submit(fixedClock(0), textEntry);
     const imageEntry = entry({
       text: null,
-      image: { mimeType: "image/jpeg", download: async () => new Uint8Array() } as never,
+      image: {
+        mimeType: "image/jpeg",
+        download: async () => new Uint8Array(),
+      } as never,
     });
     const groups = batcher.submit(fixedClock(10), imageEntry);
     expect(groups).toEqual([[textEntry], [imageEntry]]);
@@ -170,10 +178,14 @@ describe("createMessageBatcher", () => {
 });
 
 describe("mergeBatchMessages", () => {
-  function repliesToAnya(text: string | null = "an Anya reply"): RepliedToAccessor {
+  function repliesToAnya(
+    text: string | null = "an Anya reply",
+  ): RepliedToAccessor {
     return async () => ({ isFromMe: true, text });
   }
-  function repliesToSomeoneElse(text: string | null = "someone else's message"): RepliedToAccessor {
+  function repliesToSomeoneElse(
+    text: string | null = "someone else's message",
+  ): RepliedToAccessor {
     return async () => ({ isFromMe: false, text });
   }
 
@@ -278,10 +290,7 @@ describe("mergeBatchMessages", () => {
       text: "@rahul check this out",
       mentionedJids: ["919000000009@s.whatsapp.net"],
     });
-    const merged = mergeBatchMessages([
-      repliedToAnyaCleanly,
-      unrelatedMention,
-    ]);
+    const merged = mergeBatchMessages([repliedToAnyaCleanly, unrelatedMention]);
     expect(merged.mentionedJids).toEqual([]);
   });
 

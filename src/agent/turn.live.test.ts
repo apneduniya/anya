@@ -275,10 +275,7 @@ describe("runTurn", () => {
 
     const result = await runTurn(baseDeps(factory), turnInput(jids.cleanReply));
 
-    expect(result.replySegments).toEqual([
-      "First thought.",
-      "Second thought.",
-    ]);
+    expect(result.replySegments).toEqual(["First thought.", "Second thought."]);
     expect(result.replyText).toBe("First thought.\n\nSecond thought.");
   });
 

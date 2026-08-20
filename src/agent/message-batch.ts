@@ -123,7 +123,11 @@ function batchKey(chatId: Jid, senderJid: Jid): string {
  * before this module existed.
  */
 function bypassesBatching(message: InboundMessage): boolean {
-  return message.image !== null || message.voiceNote !== null || message.text === null;
+  return (
+    message.image !== null ||
+    message.voiceNote !== null ||
+    message.text === null
+  );
 }
 
 interface PendingBatch {

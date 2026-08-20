@@ -88,12 +88,7 @@ beforeAll(async () => {
   handle = connect(config.databaseUrl);
   await handle.db
     .insert(contacts)
-    .values([
-      { jid: sender },
-      { jid: arjun },
-      { jid: priyaA },
-      { jid: priyaB },
-    ])
+    .values([{ jid: sender }, { jid: arjun }, { jid: priyaA }, { jid: priyaB }])
     .onConflictDoNothing({ target: contacts.jid });
 
   const [org] = await handle.db

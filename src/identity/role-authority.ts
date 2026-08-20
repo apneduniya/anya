@@ -68,7 +68,8 @@ export async function loadBestRankForDomain(
       ),
     );
 
-  const bestRank = rows.length === 0 ? null : Math.min(...rows.map((r) => r.rank));
+  const bestRank =
+    rows.length === 0 ? null : Math.min(...rows.map((r) => r.rank));
   log?.debug(
     { organizationId, actorJid, targetDomainId, bestRank },
     "role-authority: resolved actor's best rank for this domain",
