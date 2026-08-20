@@ -40,6 +40,10 @@ own — this skill is the workflow that ties them together.
    already applies to every group-scope browser action. Ask in plain,
    everyday language ("want me to go check their site?"), never mentioning
    "scope" or "classification."
+
+   In a DM it's narrower but not nothing: only the actions that *change*
+   something need confirming, and `save_page_text` is one of them (it writes
+   a file). So expect to be asked there too — just not for a plain read.
 5. **Don't paste research findings about a real person into the group chat
    verbatim.** A summary of what a public page says is fine to save privately
    in the workspace; whether and how much of it gets said out loud in a group

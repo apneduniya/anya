@@ -70,31 +70,52 @@ describe("sliceWithContinuation", () => {
   });
 
   /**
-   * The property that actually matters, and the one the live test could not
-   * prove: following the reported offsets reassembles the original exactly.
-   * A regression reporting `start + maxChars` unclamped, or `end + 1`,
-   * passes a "can I reach the last line" assertion while silently dropping
-   * or duplicating content — so assert the bytes.
+   * The property that actually matters: a reader that follows *the offset the
+   * note advertises* — which is all a model has — reassembles the original
+   * exactly.
+   *
+   * The distinction is the whole point, and an earlier version of this test
+   * got it wrong: it computed the next offset as `offset + body.length`, from
+   * the measured slice, rather than parsing the `fromChar:` value out of the
+   * note. That version never read the advertised offset at all, so a
+   * regression advertising `end + 1` — a one-character gap per slice, real
+   * data loss — passed it unchanged. Review caught that; it is recorded here
+   * because the same shortcut is the natural way to write this test.
    */
-  it("pages through a long text gaplessly, reassembling it byte for byte", () => {
+  it("pages through a long text gaplessly using only the advertised offsets", () => {
     const original = marker(1_037); // deliberately not a multiple of the cap
     let reassembled = "";
     let offset = 0;
+    let sawEnd = false;
     for (let i = 0; i < 100; i += 1) {
       const out = sliceWithContinuation(original, offset, page);
       const noteAt = out.lastIndexOf("\n\n[showing characters ");
       const body = noteAt === -1 ? out : out.slice(0, noteAt);
       reassembled += body;
-      if (noteAt === -1 || out.includes("this is the end of the page.")) break;
-      const next = /of \d+\. \d+ left/.test(out) ? offset + body.length : -1;
+      // The advertised range must match the slice actually handed over —
+      // checked on every slice including the last, which is why this runs
+      // before the loop can break.
+      if (noteAt !== -1) {
+        expect(out).toContain(
+          `characters ${offset}-${offset + body.length} of ${original.length}`,
+        );
+      }
+      if (noteAt === -1 || out.includes("this is the end of the page.")) {
+        sawEnd = noteAt !== -1;
+        break;
+      }
+      // Parsed, never computed: this is the number a model would pass back.
+      const advertised = /call read_page again with fromChar: (\d+)/.exec(out);
+      if (!advertised?.[1]) {
+        throw new Error(
+          `slice advertised no continuation offset: ${out.slice(-120)}`,
+        );
+      }
+      const next = Number(advertised[1]);
       expect(next).toBeGreaterThan(offset);
-      // The reported offset and the actual body length must agree — this is
-      // the assertion that catches an off-by-one in the note itself.
-      expect(out).toContain(
-        `characters ${offset}-${offset + body.length} of ${original.length}`,
-      );
       offset = next;
     }
+    expect(sawEnd).toBe(true);
     expect(reassembled).toBe(original);
   });
 });

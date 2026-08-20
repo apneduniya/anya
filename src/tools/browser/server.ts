@@ -235,6 +235,24 @@ function pageSlice(text: string, fromChar: number): string {
   });
 }
 
+/**
+ * A page read, ready to hand to the model: the title as a one-line header,
+ * then the slice.
+ *
+ * The header is emitted **only for a slice that starts at 0**, and that is a
+ * correctness requirement rather than tidiness. `pageSlice`'s offsets index
+ * the page text alone, so putting the title on every slice splices it into
+ * the middle of whatever a reader following those offsets reassembles —
+ * `read_page`'s own description tells the model to keep calling with
+ * `fromChar` "to keep reading", which is an instruction to concatenate.
+ * Caught in review after this file's live test hit it twice and worked around
+ * it in the test rather than here; the workaround was the tell.
+ */
+function pageRead(title: string, text: string, fromChar: number): string {
+  const slice = pageSlice(text, fromChar);
+  return fromChar > 0 ? slice : `${title}\n\n${slice}`;
+}
+
 /** Never throws on a page with no readable body (a blank tab, a PDF viewer,
  * a page mid-navigation) — an empty read is a normal result here, not a
  * failure worth surfacing as one. */
@@ -339,8 +357,9 @@ export async function startBrowserToolServer(
       description:
         "Opens a URL in this conversation's own browser — a real, persistent browser profile " +
         "(cookies, logins, and history carry over between turns, the same as a person's own " +
-        "browser). Returns the page's title and visible text. Use read_page afterwards if you " +
-        "need the text again without navigating.",
+        "browser). Returns the page's title and its text — for a long page, the first slice of " +
+        "it, with a note saying how to read the rest. Use read_page afterwards to continue " +
+        "through a long page (its fromChar offset) or to re-read without navigating.",
       inputSchema: {
         url: z.string().min(1).describe("The URL to open, including https://."),
       },
@@ -381,7 +400,7 @@ export async function startBrowserToolServer(
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
-        content: [{ type: "text", text: `${title}\n\n${pageSlice(text, 0)}` }],
+        content: [{ type: "text", text: pageRead(title, text, 0) }],
       };
     },
   );
@@ -429,7 +448,7 @@ export async function startBrowserToolServer(
         content: [
           {
             type: "text",
-            text: `${title}\n\n${pageSlice(text, fromChar ?? 0)}`,
+            text: pageRead(title, text, fromChar ?? 0),
           },
         ],
       };
@@ -581,8 +600,10 @@ export async function startBrowserToolServer(
     "scroll" satisfies (typeof BROWSER_TOOL_NAMES)[number],
     {
       description:
-        "Scrolls the currently open page. direction is 'down', 'up', 'top', or 'bottom'. Use this " +
-        "to reach content below the fold that read_page's current view didn't show.",
+        "Scrolls the currently open page. direction is 'down', 'up', 'top', or 'bottom'. This is " +
+        "NOT how you read past a size limit — read_page already returns the page's full text " +
+        "regardless of scroll position, so use its fromChar offset for that. Scroll when a page " +
+        "only loads more content as you go, or to bring an element into view before clicking it.",
       inputSchema: {
         direction: z
           .enum(["down", "up", "top", "bottom"])
@@ -613,7 +634,7 @@ export async function startBrowserToolServer(
         content: [
           {
             type: "text",
-            text: `Scrolled ${direction}. Visible text now:\n\n${pageSlice(text, 0)}`,
+            text: `Scrolled ${direction}. The page reads as follows — unchanged from before unless this page loads content as you scroll, which is normal:\n\n${pageSlice(text, 0)}`,
           },
         ],
       };
@@ -727,7 +748,7 @@ export async function startBrowserToolServer(
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
-        content: [{ type: "text", text: `${title}\n\n${pageSlice(text, 0)}` }],
+        content: [{ type: "text", text: pageRead(title, text, 0) }],
       };
     },
   );
@@ -806,7 +827,7 @@ export async function startBrowserToolServer(
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
-        content: [{ type: "text", text: `${title}\n\n${pageSlice(text, 0)}` }],
+        content: [{ type: "text", text: pageRead(title, text, 0) }],
       };
     },
   );
@@ -1044,8 +1065,8 @@ export async function startBrowserToolServer(
       },
     },
     async ({ workspacePath }) => {
-      // Same guard, same ordering, and for the same reason as `upload_file`
-      // (registered further down this file): `store.put` knows nothing about the reserved browser-profile
+      // Same guard, same ordering, and for the same reason as
+      // `upload_file`, which is registered further down this file: `store.put` knows nothing about the reserved browser-profile
       // subdirectory, so without this a path like
       // `.browser-profile/Default/Cookies` would let this tool *overwrite*
       // the live session's own cookie store — the write-side mirror of the

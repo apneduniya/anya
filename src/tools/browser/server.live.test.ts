@@ -741,23 +741,22 @@ describe("startBrowserToolServer (live)", () => {
       // "the second slice happens to be the last one" (this page takes
       // several). A bounded loop, so a broken offset fails the test instead
       // of hanging it.
-      // Both the title header and the slice footer have to come off before
-      // slices are joined. `read_page` returns `${title}\n\n${slice}`, so
-      // the title is repeated on *every* slice and the offsets index the
-      // page text alone — join the raw results and you splice a title and a
-      // footer into the middle of whatever line straddles the boundary,
-      // which looks exactly like data loss. Learned the hard way: the
-      // gaplessness check below failed on "line 238" twice before this was
-      // right, and the code under test was correct both times.
+      // Only the slice footer has to come off now. The title header used to
+      // need stripping too — it was emitted on *every* slice while the
+      // offsets indexed the page text alone, so joining slices spliced it
+      // mid-document. That was fixed in the product (`pageRead` emits the
+      // header only at offset 0) after review pointed out that working
+      // around it here was hiding a real defect, so this helper deliberately
+      // no longer strips it: if the header ever comes back on a continuation
+      // slice, the reassembly check below fails, which is what should happen.
       const bodyOf = (slice: string): string => {
-        const footerAt = slice.lastIndexOf("\n\n[showing characters ");
-        const withoutFooter =
-          footerAt === -1 ? slice : slice.slice(0, footerAt);
-        return withoutFooter.startsWith("Long Doc\n\n")
-          ? withoutFooter.slice("Long Doc\n\n".length)
-          : withoutFooter;
+        const at = slice.lastIndexOf("\n\n[showing characters ");
+        return at === -1 ? slice : slice.slice(0, at);
       };
-      let collected = bodyOf(first);
+      const firstBody = bodyOf(first);
+      const titleHeader = "Long Doc\n\n";
+      expect(firstBody.startsWith(titleHeader)).toBe(true);
+      let collected = firstBody.slice(titleHeader.length);
       let offset = 6000;
       let sawEnd = false;
       for (let i = 0; i < 20; i += 1) {
@@ -785,14 +784,24 @@ describe("startBrowserToolServer (live)", () => {
       // Content only the later slices could hold.
       expect(collected).toContain("line 400 of four hundred");
       expect(collected).toContain("THE-VERY-END");
-      // And nothing was lost *between* slices, which is the real contract —
-      // reaching the last line proves only that paging terminates. A
-      // regression reporting an offset one past the true end would drop a
-      // character per slice and still satisfy every assertion above, so
-      // check that all 400 numbered lines actually survived the round trip.
-      for (let n = 1; n <= 400; n += 1) {
-        expect(collected).toContain(`line ${n} of four hundred`);
-      }
+      // And nothing was lost *between* slices, which is the real contract:
+      // reaching the last line only proves paging terminates. Checked
+      // byte-for-byte against the same page captured whole, rather than by
+      // probing for numbered lines — a one-character drop at a boundary
+      // lands inside a line's padding most of the time, so the per-line
+      // check review flagged would have missed it roughly half the time.
+      await client.callTool({
+        name: "save_page_text",
+        arguments: { workspacePath: "captured/paged.txt" },
+      });
+      const store = openWorkspaceStore(baseDir, 50 * 1024 * 1024, {
+        kind: "private",
+        ownerJid: owner,
+      });
+      const whole =
+        (await store.get("captured/paged.txt"))?.toString("utf8") ?? "";
+      expect(whole.startsWith(titleHeader)).toBe(true);
+      expect(collected).toBe(whole.slice(titleHeader.length));
     } finally {
       await client.close();
       await server.close();

@@ -5,16 +5,22 @@
  * This exists because both `tools/browser/server.ts` and
  * `tools/workspace/server.ts` cap the text they return to the model, and
  * both previously capped it into a *dead end*: the overflow was replaced
- * with a `[truncated — N more characters not shown]` note and no tool could
- * reach those N characters. The note said how much was missing but gave no
- * way to ask for it, which is what made it a trap rather than a limit — a
+ * with a `[truncated — N more characters not shown]` note that no ordinary
+ * reading tool could get past. (On the browser side `evaluate_js` could, via
+ * `document.body.innerText.slice(...)`, but it sits behind the strictest gate
+ * in that file; nothing reached a workspace file's tail at all.) The note
+ * said how much was missing but gave no way to ask for it, which is what made
+ * it a trap rather than a limit — a
  * model holding the first 6,000 characters of a 19,000-character transcript,
  * with nothing telling it so, reports the fragment as the whole thing.
  *
  * The cap itself is not the problem and stays: a tool result becomes model
  * context, and pasting a 200 KB document whole would crowd out the rest of
- * the turn. What changes is that the remainder is now reachable, and that
- * every slice says so.
+ * the turn. What changes is that the remainder is now reachable, and that any
+ * slice with a remainder left says so. (Text short enough to fit in one slice
+ * comes back completely bare — see this file's own function doc below. Saying
+ * "every slice" here would repeat exactly the overclaim this file's callers
+ * had to correct.)
  *
  * Shared rather than duplicated because the two callers got the *same*
  * treatment for the same reason, and the failure the browser half fixed
@@ -34,8 +40,12 @@ export interface SliceDescription {
   /**
    * The sentence telling the reader how to get the next slice, given the
    * offset it starts at. A full sentence rather than a tool name, because
-   * each caller has genuinely different advice to give (a page can change
-   * under you between reads; a file cannot).
+   * each caller has genuinely different advice to give: a live page is
+   * re-read on every call and so can change under you between reads, whereas
+   * a file changes only if something writes to it. That is a difference in
+   * likelihood, not an absolute — a *shared* group-scope workspace can be
+   * written from another chat's concurrent turn, since `agent/message-queue.
+   * ts` orders same-chat turns only.
    */
   continueAdvice(nextOffset: number): string;
 }

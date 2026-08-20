@@ -405,6 +405,13 @@ export async function startWorkspaceToolServer(
             ],
           };
         }
+        if (text.length === 0) {
+          // Otherwise this returns an empty tool result, which reads as a
+          // failure rather than as a fact about the file. `save_page_text`
+          // was hardened against the same shape in the same pass; this is
+          // its read-side twin.
+          return { content: [{ type: "text", text: "That file is empty." }] };
+        }
         return {
           content: [{ type: "text", text: fileSlice(text, fromChar ?? 0) }],
         };
