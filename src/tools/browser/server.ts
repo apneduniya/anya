@@ -10,7 +10,8 @@
  * (plan 0005 Phase 5) — `navigate`, `read_page`, `click`, `type_text`,
  * `screenshot`, `scroll`, `press_key`, `wait_for`, `go_back`, `go_forward`,
  * `select_option`, `hover`, `list_tabs`, `new_tab`, `switch_tab`,
- * `close_tab`, `upload_file`, `evaluate_js`, `clear_browser_session`. Same
+ * `close_tab`, `save_page_text`, `upload_file`, `evaluate_js`,
+ * `clear_browser_session`. Same
  * closed-over-identity discipline as every other self-authored server here
  * (`tools/memory/server.ts`'s header note on why that isn't optional), with
  * one real architectural difference from the rest: this is the one
@@ -37,6 +38,21 @@
  * filesystem workspace (`workspace/store.ts`'s `WorkspaceStore.get`),
  * never a bare host path — the same "no tool reaches outside its own
  * scope" rule as every other primitive here.
+ *
+ * **Third pass, 2026-08-20 — `save_page_text`, and it closes a real
+ * functional hole rather than adding a nicety.** Every text-returning tool
+ * here caps its result at `MAX_PAGE_CHARS`, which was previously a dead end:
+ * anything past the cap was unreachable by any tool, so "read that page and
+ * tell me what it says" silently degraded to "read the first 6,000
+ * characters" with the model given no signal it held a fragment. Found while
+ * evaluating a real request (pulling meeting notes off a hosted notes app) —
+ * the first page actually tried rendered 9,212 characters, so the cap bit on
+ * an ordinary page, immediately. `read_page` now takes `fromChar` and every
+ * slice reports the page's true total, and `save_page_text` writes the whole
+ * text into the scope's own workspace file where `tools/workspace/` can work
+ * through it without any of it crossing a tool result. Classified `"write"`
+ * (it writes a file) by the classifier's own fail-safe default, which is the
+ * correct answer here rather than an accident of omission.
  *
  * **No cross-scope selector, unlike `tools/workspace/server.ts`.** A turn
  * only ever reaches its own *ambient* profile (`workspace/scope.ts`'s
@@ -106,6 +122,7 @@ export const BROWSER_TOOL_NAMES = [
   "new_tab",
   "switch_tab",
   "close_tab",
+  "save_page_text",
   "upload_file",
   "evaluate_js",
   "clear_browser_session",
@@ -139,11 +156,60 @@ function hostnameOnly(url: string): string | null {
   }
 }
 
+/**
+ * How much page text one tool result may carry. Deliberately still a cap —
+ * a tool result becomes model context, and a 200 KB page pasted whole would
+ * blow the turn's budget and crowd out everything else.
+ *
+ * What changed on 2026-08-20 is what happens to the *rest*. This used to be
+ * a dead end: text past the cap was replaced with a "[truncated]" note and
+ * there was no way to reach it from any tool, so "read that page and tell me
+ * what it says" silently became "read the first 6,000 characters" — and the
+ * model, having no signal it was working from a fragment, reported the
+ * fragment as the whole. Measured while evaluating a real request (pulling
+ * meeting notes off a hosted notes app): the very first page tried rendered
+ * 9,212 characters, so the cap bit immediately on an entirely ordinary page.
+ *
+ * Two ways out now, both additive:
+ * - `read_page` takes `fromChar`, so the model can page through a long
+ *   document deliberately, and every result states the total length and
+ *   exactly which slice it is.
+ * - `save_page_text` writes the *whole* text to this scope's own workspace
+ *   file, where `read_file` and the rest of `tools/workspace/` can work on
+ *   it without any of it passing through a tool result at all.
+ */
 const MAX_PAGE_CHARS = 6_000;
 
+/**
+ * Plain size cap for output that is *not* page text — an `evaluate_js`
+ * result or an error message. Deliberately not `pageSlice`: that one tells
+ * the reader to continue with `read_page`'s `fromChar` or reach for
+ * `save_page_text`, and neither is meaningful advice for a script's return
+ * value. There is no pagination story for these because there is no
+ * underlying document to page through.
+ */
 function truncated(text: string): string {
   if (text.length <= MAX_PAGE_CHARS) return text;
   return `${text.slice(0, MAX_PAGE_CHARS)}\n\n[truncated — ${text.length - MAX_PAGE_CHARS} more characters not shown]`;
+}
+
+/**
+ * One slice of page text, always self-describing. The model is told the
+ * total size and its own offset rather than left to infer either — the old
+ * "[truncated — N more characters]" note said how much was missing but gave
+ * no way to ask for it, which is the part that made it a trap.
+ */
+function pageSlice(text: string, fromChar: number): string {
+  const total = text.length;
+  const start = Math.min(Math.max(fromChar, 0), total);
+  const slice = text.slice(start, start + MAX_PAGE_CHARS);
+  const end = start + slice.length;
+  if (total <= MAX_PAGE_CHARS && start === 0) return text;
+  const more =
+    end < total
+      ? `\n\n[showing characters ${start}-${end} of ${total}. ${total - end} left — call read_page again with fromChar: ${end}, or use save_page_text to write the whole page to a workspace file instead.]`
+      : `\n\n[showing characters ${start}-${end} of ${total} — this is the end of the page.]`;
+  return `${slice}${more}`;
 }
 
 /** Never throws on a page with no readable body (a blank tab, a PDF viewer,
@@ -194,7 +260,8 @@ export async function startBrowserToolServer(
   let activeTabIndex = 0;
 
   async function ensureContext(): Promise<
-    { readonly ok: true; readonly context: BrowserContext } | { readonly ok: false; readonly message: string }
+    | { readonly ok: true; readonly context: BrowserContext }
+    | { readonly ok: false; readonly message: string }
   > {
     if (context) return { ok: true, context };
     try {
@@ -238,7 +305,10 @@ export async function startBrowserToolServer(
     return "This workspace is at its storage limit, so browsing is paused here. Something would need to be removed (or clear_browser_session run) first.";
   }
 
-  const mcp = new McpServer({ name: BROWSER_MCP_SERVER_NAME, version: "1.0.0" });
+  const mcp = new McpServer({
+    name: BROWSER_MCP_SERVER_NAME,
+    version: "1.0.0",
+  });
 
   mcp.registerTool(
     "navigate" satisfies (typeof BROWSER_TOOL_NAMES)[number],
@@ -254,14 +324,19 @@ export async function startBrowserToolServer(
     },
     async ({ url }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
 
       const opened = await ensureContext();
-      if (!opened.ok) return { content: [{ type: "text", text: opened.message }] };
+      if (!opened.ok)
+        return { content: [{ type: "text", text: opened.message }] };
 
       const page = await currentPage(opened.context);
       try {
-        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+        await page.goto(url, {
+          waitUntil: "domcontentloaded",
+          timeout: 15_000,
+        });
       } catch (err: unknown) {
         log.debug(
           { err, senderJid: callerJid, hostname: hostnameOnly(url) },
@@ -283,7 +358,7 @@ export async function startBrowserToolServer(
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
-        content: [{ type: "text", text: `${title}\n\n${truncated(text)}` }],
+        content: [{ type: "text", text: `${title}\n\n${pageSlice(text, 0)}` }],
       };
     },
   );
@@ -293,10 +368,25 @@ export async function startBrowserToolServer(
     {
       description:
         "Reads the title and visible text of the page currently open in this conversation's " +
-        "browser, without navigating anywhere. Use navigate first if nothing has been opened yet.",
-      inputSchema: {},
+        "browser, without navigating anywhere. Use navigate first if nothing has been opened yet. " +
+        "Long pages come back one slice at a time: every result says how many characters the page " +
+        "has in total and which slice you got, so call this again with fromChar set to where the " +
+        "last slice ended to keep reading. If you need the whole thing rather than a look at part " +
+        "of it, save_page_text writes it to a file instead — better for anything you intend to " +
+        "quote or work through in full.",
+      inputSchema: {
+        fromChar: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe(
+            "Character offset to start reading from. Omit for the start of the page. Use the end " +
+              "offset the previous result reported to continue where you left off.",
+          ),
+      },
     },
-    async () => {
+    async ({ fromChar }) => {
       if (!context) {
         return {
           content: [
@@ -311,7 +401,12 @@ export async function startBrowserToolServer(
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
-        content: [{ type: "text", text: `${title}\n\n${truncated(text)}` }],
+        content: [
+          {
+            type: "text",
+            text: `${title}\n\n${pageSlice(text, fromChar ?? 0)}`,
+          },
+        ],
       };
     },
   );
@@ -327,12 +422,15 @@ export async function startBrowserToolServer(
         selector: z
           .string()
           .min(1)
-          .describe('A CSS selector or a Playwright text selector, e.g. text="Sign in".'),
+          .describe(
+            'A CSS selector or a Playwright text selector, e.g. text="Sign in".',
+          ),
       },
     },
     async ({ selector }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
           content: [
@@ -368,13 +466,17 @@ export async function startBrowserToolServer(
         "Types text into an input field on the currently open page. selector is a Playwright-style " +
         "CSS selector for the field. Call read_page first to see what's on the page.",
       inputSchema: {
-        selector: z.string().min(1).describe("A CSS selector for the input field."),
+        selector: z
+          .string()
+          .min(1)
+          .describe("A CSS selector for the input field."),
         text: z.string().describe("The text to type into it."),
       },
     },
     async ({ selector, text }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
           content: [
@@ -431,13 +533,20 @@ export async function startBrowserToolServer(
         );
         return {
           content: [
-            { type: "text", text: "Couldn't capture a screenshot of the current page." },
+            {
+              type: "text",
+              text: "Couldn't capture a screenshot of the current page.",
+            },
           ],
         };
       }
       return {
         content: [
-          { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+          {
+            type: "image",
+            data: png.toString("base64"),
+            mimeType: "image/png",
+          },
         ],
       };
     },
@@ -466,15 +575,20 @@ export async function startBrowserToolServer(
       const page = await currentPage(context);
       await page.evaluate((dir) => {
         if (dir === "top") window.scrollTo(0, 0);
-        else if (dir === "bottom") window.scrollTo(0, document.body.scrollHeight);
-        else window.scrollBy(0, dir === "down" ? window.innerHeight : -window.innerHeight);
+        else if (dir === "bottom")
+          window.scrollTo(0, document.body.scrollHeight);
+        else
+          window.scrollBy(
+            0,
+            dir === "down" ? window.innerHeight : -window.innerHeight,
+          );
       }, direction);
       const text = await readVisibleText(page);
       return {
         content: [
           {
             type: "text",
-            text: `Scrolled ${direction}. Visible text now:\n\n${truncated(text)}`,
+            text: `Scrolled ${direction}. Visible text now:\n\n${pageSlice(text, 0)}`,
           },
         ],
       };
@@ -489,12 +603,16 @@ export async function startBrowserToolServer(
         "search box after type_text, or 'Escape' to close a dialog. Use Playwright's own key " +
         'names (e.g. "Enter", "Tab", "Escape", "ArrowDown").',
       inputSchema: {
-        key: z.string().min(1).describe('The key name, e.g. "Enter", "Tab", "Escape".'),
+        key: z
+          .string()
+          .min(1)
+          .describe('The key name, e.g. "Enter", "Tab", "Escape".'),
       },
     },
     async ({ key }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
           content: [
@@ -511,7 +629,9 @@ export async function startBrowserToolServer(
           "browser: press_key rejected an unrecognised key name",
         );
         return {
-          content: [{ type: "text", text: `"${key}" isn't a recognised key name.` }],
+          content: [
+            { type: "text", text: `"${key}" isn't a recognised key name.` },
+          ],
         };
       }
       return { content: [{ type: "text", text: `Done — pressed ${key}.` }] };
@@ -582,7 +702,7 @@ export async function startBrowserToolServer(
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
-        content: [{ type: "text", text: `${title}\n\n${truncated(text)}` }],
+        content: [{ type: "text", text: `${title}\n\n${pageSlice(text, 0)}` }],
       };
     },
   );
@@ -595,13 +715,19 @@ export async function startBrowserToolServer(
         "is a Playwright-style CSS selector for the dropdown; value is the option's value or " +
         "visible label. Call read_page first to see what's on the page.",
       inputSchema: {
-        selector: z.string().min(1).describe("A CSS selector for the <select> element."),
-        value: z.string().describe("The option's value or visible text to select."),
+        selector: z
+          .string()
+          .min(1)
+          .describe("A CSS selector for the <select> element."),
+        value: z
+          .string()
+          .describe("The option's value or visible text to select."),
       },
     },
     async ({ selector, value }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
           content: [
@@ -611,9 +737,9 @@ export async function startBrowserToolServer(
       }
       const page = await currentPage(context);
       try {
-        await page.selectOption(selector, { label: value }).catch(() =>
-          page.selectOption(selector, value),
-        );
+        await page
+          .selectOption(selector, { label: value })
+          .catch(() => page.selectOption(selector, value));
       } catch (err: unknown) {
         log.debug(
           { err, senderJid: callerJid },
@@ -628,7 +754,9 @@ export async function startBrowserToolServer(
           ],
         };
       }
-      return { content: [{ type: "text", text: `Done — selected "${value}".` }] };
+      return {
+        content: [{ type: "text", text: `Done — selected "${value}".` }],
+      };
     },
   );
 
@@ -653,7 +781,7 @@ export async function startBrowserToolServer(
       const title = await page.title();
       const text = await readVisibleText(page);
       return {
-        content: [{ type: "text", text: `${title}\n\n${truncated(text)}` }],
+        content: [{ type: "text", text: `${title}\n\n${pageSlice(text, 0)}` }],
       };
     },
   );
@@ -665,7 +793,10 @@ export async function startBrowserToolServer(
         "Hovers the mouse over an element on the currently open page, without clicking — use this " +
         "for hover-triggered menus or tooltips. Call read_page first to see what's on the page.",
       inputSchema: {
-        selector: z.string().min(1).describe("A CSS selector or a Playwright text selector."),
+        selector: z
+          .string()
+          .min(1)
+          .describe("A CSS selector or a Playwright text selector."),
       },
     },
     async ({ selector }) => {
@@ -731,20 +862,28 @@ export async function startBrowserToolServer(
         "Opens a new tab in this conversation's browser, optionally navigating it to a URL right " +
         "away, and makes it the active tab other tools act on.",
       inputSchema: {
-        url: z.string().optional().describe("A URL to open in the new tab, if any."),
+        url: z
+          .string()
+          .optional()
+          .describe("A URL to open in the new tab, if any."),
       },
     },
     async ({ url }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
       const opened = await ensureContext();
-      if (!opened.ok) return { content: [{ type: "text", text: opened.message }] };
+      if (!opened.ok)
+        return { content: [{ type: "text", text: opened.message }] };
 
       const page = await opened.context.newPage();
       activeTabIndex = opened.context.pages().length - 1;
       if (url) {
         try {
-          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+          await page.goto(url, {
+            waitUntil: "domcontentloaded",
+            timeout: 15_000,
+          });
         } catch (err: unknown) {
           log.debug(
             { err, senderJid: callerJid, hostname: hostnameOnly(url) },
@@ -768,7 +907,9 @@ export async function startBrowserToolServer(
         content: [
           {
             type: "text",
-            text: `Done — opened tab ${activeTabIndex}${url ? ` at ${url}` : ""}, now active.`,
+            text: `Done — opened tab ${activeTabIndex}${
+              url ? ` at ${url}` : ""
+            }, now active.`,
           },
         ],
       };
@@ -782,19 +923,28 @@ export async function startBrowserToolServer(
         "Makes a specific already-open tab the active one other tools act on. Use list_tabs first " +
         "to see the index of each open tab.",
       inputSchema: {
-        index: z.number().int().min(0).describe("The tab's index, from list_tabs."),
+        index: z
+          .number()
+          .int()
+          .min(0)
+          .describe("The tab's index, from list_tabs."),
       },
     },
     async ({ index }) => {
       if (!context || !context.pages()[index]) {
         return {
           content: [
-            { type: "text", text: "There's no open tab at that index — check list_tabs." },
+            {
+              type: "text",
+              text: "There's no open tab at that index — check list_tabs.",
+            },
           ],
         };
       }
       activeTabIndex = index;
-      return { content: [{ type: "text", text: `Done — switched to tab ${index}.` }] };
+      return {
+        content: [{ type: "text", text: `Done — switched to tab ${index}.` }],
+      };
     },
   );
 
@@ -805,14 +955,21 @@ export async function startBrowserToolServer(
         "Closes a specific open tab. Use list_tabs first to see the index of each open tab. If " +
         "the active tab is closed, another open tab (or a fresh blank one) becomes active.",
       inputSchema: {
-        index: z.number().int().min(0).describe("The tab's index, from list_tabs."),
+        index: z
+          .number()
+          .int()
+          .min(0)
+          .describe("The tab's index, from list_tabs."),
       },
     },
     async ({ index }) => {
       if (!context || !context.pages()[index]) {
         return {
           content: [
-            { type: "text", text: "There's no open tab at that index — check list_tabs." },
+            {
+              type: "text",
+              text: "There's no open tab at that index — check list_tabs.",
+            },
           ],
         };
       }
@@ -834,7 +991,111 @@ export async function startBrowserToolServer(
       if (activeTabIndex >= newLength) {
         activeTabIndex = Math.max(newLength - 1, 0);
       }
-      return { content: [{ type: "text", text: `Done — closed tab ${index}.` }] };
+      return {
+        content: [{ type: "text", text: `Done — closed tab ${index}.` }],
+      };
+    },
+  );
+
+  mcp.registerTool(
+    "save_page_text" satisfies (typeof BROWSER_TOOL_NAMES)[number],
+    {
+      description:
+        "Writes the FULL visible text of the currently open page to a file in this " +
+        "conversation's own workspace, and returns only a short confirmation plus the first few " +
+        "lines. Use this instead of read_page whenever you need the whole page rather than a look " +
+        "at part of it — a long article, a full transcript, a set of notes you intend to quote. " +
+        "Afterwards the workspace tools (read_file, list_files) can work through it in pieces, and " +
+        "nothing is lost to a size limit. Copy values out of the saved file exactly; never retype " +
+        "them from memory.",
+      inputSchema: {
+        workspacePath: z
+          .string()
+          .min(1)
+          .describe(
+            "Where to write it inside this conversation's own workspace, e.g. " +
+              '"notes/standup-2026-08-20.txt". Not a path on any real computer.',
+          ),
+      },
+    },
+    async ({ workspacePath }) => {
+      // Same guard, same ordering, and for the same reason as `upload_file`
+      // above: `store.put` knows nothing about the reserved browser-profile
+      // subdirectory, so without this a path like
+      // `.browser-profile/Default/Cookies` would let this tool *overwrite*
+      // the live session's own cookie store — the write-side mirror of the
+      // read-side hole review caught there. Checked before quota and before
+      // the context check, so a reserved path never reaches the store.
+      if (touchesReservedProfilePath(workspacePath)) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "That path isn't part of this workspace's files.",
+            },
+          ],
+        };
+      }
+      const quotaRefusal = await refuseIfOverQuota();
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (!context) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Nothing is open in this workspace's browser yet — use navigate first.",
+            },
+          ],
+        };
+      }
+      const page = await currentPage(context);
+      const title = await page.title();
+      const text = await readVisibleText(page);
+      if (text.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "That page has no readable text to save — nothing was written.",
+            },
+          ],
+        };
+      }
+      const body = `${title}\n\n${text}`;
+      try {
+        await store.put(workspacePath, Buffer.from(body, "utf8"));
+      } catch (err: unknown) {
+        log.warn(
+          { err, senderJid: callerJid, chars: body.length },
+          "browser: save_page_text could not write to this workspace",
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Couldn't save the page to this workspace — nothing was written.",
+            },
+          ],
+        };
+      }
+      log.info(
+        { senderJid: callerJid, chars: body.length },
+        "browser: saved full page text to the workspace",
+      );
+      const preview = body.slice(0, 400);
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Saved the full page (${body.length} characters) to "${workspacePath}" in this ` +
+              `conversation's workspace. It starts:\n\n${preview}${
+                body.length > preview.length ? "\n\n[…rest is in the file]" : ""
+              }`,
+          },
+        ],
+      };
     },
   );
 
@@ -846,11 +1107,16 @@ export async function startBrowserToolServer(
         "write_file/list_files) into a file-input field on the currently open page. workspacePath " +
         "is a path within this conversation's own workspace, not a path on any real computer.",
       inputSchema: {
-        selector: z.string().min(1).describe("A CSS selector for the file-input element."),
+        selector: z
+          .string()
+          .min(1)
+          .describe("A CSS selector for the file-input element."),
         workspacePath: z
           .string()
           .min(1)
-          .describe("The file's path within this conversation's own workspace."),
+          .describe(
+            "The file's path within this conversation's own workspace.",
+          ),
       },
     },
     async ({ selector, workspacePath }) => {
@@ -866,12 +1132,16 @@ export async function startBrowserToolServer(
       if (touchesReservedProfilePath(workspacePath)) {
         return {
           content: [
-            { type: "text", text: "That path isn't part of this workspace's files." },
+            {
+              type: "text",
+              text: "That path isn't part of this workspace's files.",
+            },
           ],
         };
       }
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal)
+        return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
           content: [
@@ -889,14 +1159,20 @@ export async function startBrowserToolServer(
         );
         return {
           content: [
-            { type: "text", text: "That path isn't valid for this workspace, so nothing was uploaded." },
+            {
+              type: "text",
+              text: "That path isn't valid for this workspace, so nothing was uploaded.",
+            },
           ],
         };
       }
       if (data === null) {
         return {
           content: [
-            { type: "text", text: "There's no file at that path in this workspace." },
+            {
+              type: "text",
+              text: "There's no file at that path in this workspace.",
+            },
           ],
         };
       }
@@ -926,7 +1202,9 @@ export async function startBrowserToolServer(
         { senderJid: callerJid, bytes: data.length },
         "browser: upload_file uploaded a file into a page input",
       );
-      return { content: [{ type: "text", text: `Done — uploaded ${fileName}.` }] };
+      return {
+        content: [{ type: "text", text: `Done — uploaded ${fileName}.` }],
+      };
     },
   );
 
@@ -937,9 +1215,12 @@ export async function startBrowserToolServer(
         "Runs a JavaScript expression in the currently open page and returns its result. Only use " +
         "this when nothing else here can do what's needed — it can do anything the other tools " +
         "can and more, so it always needs confirmation first, in every scope. Example: " +
-        '"document.querySelectorAll(\'a\').length".',
+        "\"document.querySelectorAll('a').length\".",
       inputSchema: {
-        code: z.string().min(1).describe("A JavaScript expression to evaluate on the page."),
+        code: z
+          .string()
+          .min(1)
+          .describe("A JavaScript expression to evaluate on the page."),
       },
     },
     async ({ code }) => {
@@ -961,7 +1242,9 @@ export async function startBrowserToolServer(
           "browser: evaluate_js threw while running the caller's script",
         );
         return {
-          content: [{ type: "text", text: `That failed to run: ${truncated(message)}` }],
+          content: [
+            { type: "text", text: `That failed to run: ${truncated(message)}` },
+          ],
         };
       }
       log.info(
@@ -969,7 +1252,9 @@ export async function startBrowserToolServer(
         "browser: evaluate_js ran — the one unconditionally-gated primitive here",
       );
       const rendered =
-        typeof result === "string" ? result : JSON.stringify(result) ?? String(result);
+        typeof result === "string"
+          ? result
+          : (JSON.stringify(result) ?? String(result));
       return { content: [{ type: "text", text: truncated(rendered) }] };
     },
   );

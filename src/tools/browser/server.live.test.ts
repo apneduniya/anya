@@ -59,7 +59,10 @@ function asker(jid: Jid, overrides: Partial<Omit<Asker, "jid">> = {}): Asker {
 /** A page that sets a cookie on first visit and reports "returning" on every
  * later visit from the same profile — the one real, controllable signal
  * that a persistent Chromium context actually persisted something. */
-function startCookiePage(): Promise<{ readonly url: string; close(): Promise<void> }> {
+function startCookiePage(): Promise<{
+  readonly url: string;
+  close(): Promise<void>;
+}> {
   const server: HttpServer = createServer((req, res) => {
     const cookieHeader = req.headers.cookie ?? "";
     const seen = cookieHeader.includes("visited=1");
@@ -74,7 +77,9 @@ function startCookiePage(): Promise<{ readonly url: string; close(): Promise<voi
     );
     res.setHeader("Content-Type", "text/html");
     res.end(
-      `<!doctype html><html><body>${seen ? "returning visitor" : "first visit"}</body></html>`,
+      `<!doctype html><html><body>${
+        seen ? "returning visitor" : "first visit"
+      }</body></html>`,
     );
   });
   return new Promise((resolve, reject) => {
@@ -97,7 +102,40 @@ function startCookiePage(): Promise<{ readonly url: string; close(): Promise<voi
  * a link — exercises `scroll`/`select_option`/`press_key`/`wait_for`/
  * `go_back`/`screenshot` against real, controllable DOM, not a third-party
  * site whose markup could change out from under this test. */
-function startFormPage(): Promise<{ readonly url: string; close(): Promise<void> }> {
+/** A deliberately long page — comfortably past `MAX_PAGE_CHARS` (6,000) — so
+ * the pagination and full-save paths are exercised against a real render
+ * rather than a mock. Numbered lines make it trivial to assert that the tail
+ * of the document actually survived. */
+function startLongPage(): Promise<{
+  readonly url: string;
+  close(): Promise<void>;
+}> {
+  const lines = Array.from(
+    { length: 400 },
+    (_, i) => `<p>line ${i + 1} of four hundred, padding padding padding</p>`,
+  ).join("");
+  const server: HttpServer = createServer((_req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end(
+      `<!doctype html><html><head><title>Long Doc</title></head><body>${lines}<p>THE-VERY-END</p></body></html>`,
+    );
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      resolve({
+        url: `http://127.0.0.1:${port}/`,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+function startFormPage(): Promise<{
+  readonly url: string;
+  close(): Promise<void>;
+}> {
   const server: HttpServer = createServer((req, res) => {
     res.setHeader("Content-Type", "text/html");
     if (req.url === "/page2") {
@@ -256,7 +294,9 @@ describe("startBrowserToolServer (live)", () => {
         arguments: {},
       });
       const imageContent = (
-        screenshot as { content: Array<{ type: string; data?: string; mimeType?: string }> }
+        screenshot as {
+          content: Array<{ type: string; data?: string; mimeType?: string }>;
+        }
       ).content;
       expect(imageContent[0]?.type).toBe("image");
       expect(imageContent[0]?.mimeType).toBe("image/png");
@@ -266,7 +306,10 @@ describe("startBrowserToolServer (live)", () => {
         name: "navigate",
         arguments: { url: `${formPage.url}page2` },
       });
-      const wentBack = await client.callTool({ name: "go_back", arguments: {} });
+      const wentBack = await client.callTool({
+        name: "go_back",
+        arguments: {},
+      });
       expect(textOf(wentBack)).toContain("bottom marker reached");
     } finally {
       await client.close();
@@ -365,7 +408,10 @@ describe("startBrowserToolServer (live)", () => {
         arguments: { url: `${formPage.url}page2` },
       });
       await client.callTool({ name: "go_back", arguments: {} });
-      const forward = await client.callTool({ name: "go_forward", arguments: {} });
+      const forward = await client.callTool({
+        name: "go_forward",
+        arguments: {},
+      });
       expect(textOf(forward)).toContain("second page");
     } finally {
       await client.close();
@@ -416,7 +462,9 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: ".browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(uploaded)).toContain("isn't part of this workspace's files");
+      expect(textOf(uploaded)).toContain(
+        "isn't part of this workspace's files",
+      );
 
       // The page's own file input must never have received anything —
       // confirms the refusal happened *before* `page.setInputFiles`, not
@@ -437,7 +485,9 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: "./.browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(bypassAttempt1)).toContain("isn't part of this workspace's files");
+      expect(textOf(bypassAttempt1)).toContain(
+        "isn't part of this workspace's files",
+      );
 
       const bypassAttempt2 = await client.callTool({
         name: "upload_file",
@@ -446,7 +496,9 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: "x/../.browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(bypassAttempt2)).toContain("isn't part of this workspace's files");
+      expect(textOf(bypassAttempt2)).toContain(
+        "isn't part of this workspace's files",
+      );
     } finally {
       await client.close();
       await server.close();
@@ -649,4 +701,147 @@ describe("startBrowserToolServer (live)", () => {
     expect(server).not.toBeNull();
     await server?.close();
   });
+
+  /**
+   * Added 2026-08-20. Page text past `MAX_PAGE_CHARS` used to be
+   * unreachable by any tool: the overflow was replaced with a "[truncated]"
+   * note and there was no way to ask for the rest, so a long page silently
+   * became its first 6,000 characters with the model given no signal it held
+   * a fragment. Found on a real request (meeting notes on a hosted app) —
+   * the first page tried rendered 9,212 characters, so this bit immediately.
+   */
+  it("pages through a long document with fromChar, reporting the true total each time", async () => {
+    const page = await startLongPage();
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      const first = textOf(
+        await client.callTool({
+          name: "navigate",
+          arguments: { url: page.url },
+        }),
+      );
+      // Genuinely longer than one slice, and it says so with a real total.
+      expect(first).toMatch(/showing characters 0-6000 of \d{4,}/);
+      expect(first).toContain("fromChar: 6000");
+      // The tail is NOT in the first slice — that is the whole problem.
+      expect(first).not.toContain("THE-VERY-END");
+
+      // Page all the way through, following the offsets the tool itself
+      // reports — the real contract is "you can always reach the end", not
+      // "the second slice happens to be the last one" (this page takes
+      // several). A bounded loop, so a broken offset fails the test instead
+      // of hanging it.
+      let collected = first;
+      let offset = 6000;
+      for (let i = 0; i < 20; i += 1) {
+        const next = textOf(
+          await client.callTool({
+            name: "read_page",
+            arguments: { fromChar: offset },
+          }),
+        );
+        collected += next;
+        if (next.includes("this is the end of the page")) break;
+        const m = /showing characters \d+-(\d+) of/.exec(next);
+        if (!m?.[1])
+          throw new Error(`no continuation offset in: ${next.slice(-160)}`);
+        const parsed = Number(m[1]);
+        expect(parsed).toBeGreaterThan(offset); // must always advance
+        offset = parsed;
+      }
+      // Content only the later slices could hold.
+      expect(collected).toContain("line 400 of four hundred");
+      expect(collected).toContain("THE-VERY-END");
+      expect(collected).toContain("this is the end of the page");
+    } finally {
+      await client.close();
+      await server.close();
+      await page.close();
+    }
+  }, 40_000);
+
+  it("save_page_text writes the whole page to the workspace, untruncated", async () => {
+    const page = await startLongPage();
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({ name: "navigate", arguments: { url: page.url } });
+      const saved = textOf(
+        await client.callTool({
+          name: "save_page_text",
+          arguments: { workspacePath: "captured/long.txt" },
+        }),
+      );
+      expect(saved).toContain("captured/long.txt");
+
+      // Read it back through the workspace store — the real proof the tail
+      // survived, rather than trusting the confirmation message.
+      const store = openWorkspaceStore(baseDir, 50 * 1024 * 1024, {
+        kind: "private",
+        ownerJid: owner,
+      });
+      const body =
+        (await store.get("captured/long.txt"))?.toString("utf8") ?? "";
+      expect(body.length).toBeGreaterThan(6_000);
+      expect(body).toContain("line 1 of four hundred");
+      expect(body).toContain("line 400 of four hundred");
+      expect(body).toContain("THE-VERY-END");
+      expect(body).not.toContain("[truncated");
+    } finally {
+      await client.close();
+      await server.close();
+      await page.close();
+    }
+  }, 40_000);
+
+  it("save_page_text refuses a path reaching into the reserved browser-profile directory", async () => {
+    const page = await startLongPage();
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({ name: "navigate", arguments: { url: page.url } });
+      // The write-side mirror of the hole review already caught on
+      // upload_file's read side: without this guard, save_page_text could
+      // overwrite the live session's own cookie store.
+      const refused = textOf(
+        await client.callTool({
+          name: "save_page_text",
+          arguments: { workspacePath: ".browser-profile/Default/Cookies" },
+        }),
+      );
+      expect(refused).toContain("isn't part of this workspace's files");
+    } finally {
+      await client.close();
+      await server.close();
+      await page.close();
+    }
+  }, 40_000);
 });
