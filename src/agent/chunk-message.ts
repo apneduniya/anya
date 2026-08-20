@@ -74,18 +74,43 @@ export function chunkMessage(
 }
 
 /** Finds the best index at or before `maxChars` to break at, preferring
- * (in order) a paragraph break, a sentence-ending punctuation followed by
- * whitespace, then a plain whitespace run — falling back to a hard cut at
+ * (in order) a paragraph break, then the latest of a single line break or a
+ * sentence end, then a plain whitespace run — falling back to a hard cut at
  * `maxChars` only when none of those exist in range at all (an unbroken
- * blob longer than one whole chunk). */
+ * blob longer than one whole chunk).
+ *
+ * **A single `\n` became a candidate on 2026-08-20**, and for data integrity
+ * rather than tidiness. It was never one before: the order was paragraph →
+ * sentence → space, so a block whose lines carry no sentence punctuation —
+ * exactly what a task list or a metrics table looks like
+ * (`"lunch (rice, dal, bhindi): 450 cal | 16g prot | 650mg sod"`) — got cut
+ * at the last *space*, i.e. mid-row, splitting one record across two
+ * WhatsApp messages. Core rule 2 requires dates, owners, IDs and numbers
+ * survive verbatim; half a row in each of two bubbles does not.
+ *
+ * That was mostly unreachable while bubbles were single-line, and became
+ * reachable the moment `bubble-marker.ts` started producing genuinely
+ * multi-line bubbles — a `[[together]]`-wrapped block, or an overflow merge
+ * (which now joins with `\n`). Both are line-structured by construction, so
+ * a line boundary is the right seam.
+ *
+ * Takes the **latest** of the line break and the sentence end rather than
+ * ranking one above the other: both are real boundaries, and preferring
+ * whichever sits further into the window keeps chunks full instead of
+ * spending the cap on a needlessly early break. */
 function findBreakPoint(text: string, maxChars: number): number {
   const window = text.slice(0, maxChars);
 
   const paragraphBreak = window.lastIndexOf("\n\n");
   if (paragraphBreak > 0) return paragraphBreak + 2;
 
+  const lineBreak = window.lastIndexOf("\n");
   const sentenceBreak = lastSentenceEnd(window);
-  if (sentenceBreak > 0) return sentenceBreak;
+  const structuralBreak = Math.max(
+    lineBreak > 0 ? lineBreak + 1 : -1,
+    sentenceBreak > 0 ? sentenceBreak : -1,
+  );
+  if (structuralBreak > 0) return structuralBreak;
 
   const wordBreak = window.lastIndexOf(" ");
   if (wordBreak > 0) return wordBreak + 1;

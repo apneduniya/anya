@@ -76,4 +76,42 @@ describe("chunkMessage", () => {
     const original = text.replace(/\s+/g, " ").trim();
     expect(reassembled).toBe(original);
   });
+
+  /**
+   * Added 2026-08-20. A single `\n` was not a break candidate (the order was
+   * paragraph → sentence → space), so a line-structured block whose rows
+   * carry no sentence punctuation — a task list, a metrics table, exactly
+   * what gets asked for when someone wants "all the data" — was cut at the
+   * last *space*, i.e. mid-row, splitting one record across two WhatsApp
+   * messages. Core rule 2 requires the values survive verbatim.
+   *
+   * Verified this test bites: with the fix reverted, 4 rows break, including
+   * a due date severed as `"... | due"` / `"2026-09-00 | status open"`.
+   */
+  it("splits a long line-structured data block at line boundaries, never mid-row", () => {
+    const row = (i: number) =>
+      `task ${i}: venue confirmation | owner Aditya | due 2026-09-0${i % 9} | status open`;
+    const block = Array.from({ length: 120 }, (_, i) => row(i + 1)).join("\n");
+
+    const chunks = chunkMessage(block);
+    expect(chunks.length).toBeGreaterThan(1);
+
+    for (const chunk of chunks) {
+      const body = chunk.replace(/^\(\d+\/\d+\) /, "");
+      for (const line of body.split("\n")) {
+        if (line.trim() === "") continue;
+        // Every surviving line must still be a whole record.
+        expect(line.trim()).toMatch(/^task \d+: .* \| status open$/);
+      }
+    }
+  });
+
+  it("still prefers a later sentence end over an earlier line break, so chunks stay full", () => {
+    // Both candidates in range; the sentence end sits further into the
+    // window, so it must win — the fix takes the max of the two rather than
+    // ranking newlines above sentences unconditionally.
+    const text = "alpha\nbravo. charlie delta echo foxtrot golf hotel india";
+    const [first] = chunkMessage(text, 30);
+    expect(first).toContain("bravo.");
+  });
 });
