@@ -249,20 +249,38 @@ function pageSlice(text: string, fromChar: number): string {
  * it in the test rather than here; the workaround was the tell.
  *
  * An empty slice is reported rather than returned bare. Dropping the header
- * for a continuation slice meant a page with no readable text — `blank tab,
- * PDF viewer, mid-navigation`, all named as normal by `readVisibleText`
- * below — came back from `read_page(fromChar: 6000)` as a completely empty
- * tool result: no title, no note, no error. That happens for real when a
- * page redirects or route-swaps between two slices of the same paging loop.
- * It is the same empty-result dead end `save_page_text` and workspace
- * `read_file` each already guard against, so it gets the same treatment.
+ * for a continuation slice meant a page with no readable text — a blank tab,
+ * a PDF viewer, a page mid-navigation, all named as normal by
+ * `readVisibleText` below — came back from `read_page(fromChar: 6000)` as a
+ * completely empty tool result: no title, no note, no error. That happens for
+ * real when a page redirects or route-swaps between two slices of the same
+ * paging loop. It is the same empty-result dead end `save_page_text` and
+ * workspace `read_file` each already guard against, so it gets the same
+ * treatment.
+ *
+ * The **title still comes through** on such a page, which the first version
+ * of that guard got wrong by returning a bare sentence. `navigate`,
+ * `go_back` and `go_forward` all read at offset 0, and all three promise the
+ * page's title — so a titled page with an empty body (an unhydrated SPA
+ * shell, a PDF viewer) silently stopped saying where the model had landed.
+ * `go_back`/`go_forward` are the sharp end: unlike `navigate` there is no URL
+ * the model supplied itself to fall back on.
+ *
+ * An empty slice can only mean empty *text* — never a legitimate end-of-page
+ * offset — because `sliceWithContinuation` returns bare only on its
+ * `total <= maxChars && start === 0` path, and every other path appends a
+ * note. So a page whose length is an exact multiple of the cap still reports
+ * "this is the end of the page" rather than this message. Verified by
+ * measurement, since the opposite would be a plausible and silent regression.
  */
 function pageRead(title: string, text: string, fromChar: number): string {
   const slice = pageSlice(text, fromChar);
   if (slice.length === 0) {
-    return fromChar > 0
-      ? "There's no page text at that offset — the page may have changed since the last read. Try reading it again from the beginning."
-      : "That page has no readable text right now.";
+    if (fromChar > 0) {
+      return "There's no page text at that offset — the page may have changed since the last read. Try reading it again from the beginning.";
+    }
+    const note = "That page has no readable text right now.";
+    return title.length > 0 ? `${title}\n\n${note}` : note;
   }
   return fromChar > 0 ? slice : `${title}\n\n${slice}`;
 }
@@ -424,7 +442,8 @@ export async function startBrowserToolServer(
     {
       description:
         "Reads the text of the page currently open in this conversation's browser, without " +
-        "navigating anywhere (the title comes with the first slice only). Use navigate first if nothing has been opened yet. " +
+        "navigating anywhere (the title comes with the first slice only). Use navigate " +
+        "first if nothing has been opened yet. " +
         "A page short enough to fit comes back whole. A longer one comes back one slice at a " +
         "time, and those slices say how many characters the page has in total and which slice " +
         "you got, so call this again with fromChar set to where the last slice ended to keep " +

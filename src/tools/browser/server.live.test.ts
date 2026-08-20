@@ -977,6 +977,23 @@ describe("startBrowserToolServer (live)", () => {
       expect(atStart.trim().length).toBeGreaterThan(0);
       expect(atStart).toContain("no readable text");
 
+      // A titled page with an empty body must still say where we are. The
+      // first version of the empty-slice guard returned a bare sentence,
+      // which silently dropped the title from navigate/go_back/go_forward —
+      // all three promise it, and go_back/go_forward have no URL of their
+      // own for the model to fall back on. An unhydrated SPA shell or a PDF
+      // viewer is exactly this shape.
+      const titled = textOf(
+        await client.callTool({
+          name: "navigate",
+          arguments: {
+            url: "data:text/html,<html><head><title>Q3 Board Report</title></head><body></body></html>",
+          },
+        }),
+      );
+      expect(titled).toContain("Q3 Board Report");
+      expect(titled).toContain("no readable text");
+
       const partway = textOf(
         await client.callTool({
           name: "read_page",
