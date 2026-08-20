@@ -159,8 +159,8 @@ fi
 chown "$DEPLOY_USER":"$DEPLOY_USER" "$INSTALL_DIR/.env"
 chmod 600 "$INSTALL_DIR/.env"
 
-# 8. Local state directories, then a real check that the Claude config one
-#    holds a login.
+# 8. Local state directories. Whether the Claude config one actually holds a
+#    login is checked at the very end, in step 12.
 #
 #    deploy/anya.service runs under ProtectSystem=strict with three
 #    ReadWritePaths, and systemd refuses to start a unit whose ReadWritePaths
@@ -185,7 +185,61 @@ for state_dir in .wa-session .anya-workspaces .anya-claude-config; do
   chmod 700 "$INSTALL_DIR/$state_dir"
 done
 
-#    The Claude config directory specifically also needs a *login* in it.
+# 9. Real Chromium for the browser primitive, only if it's actually enabled —
+#    matches config/index.ts's own "not configured means the tool doesn't
+#    exist this turn" posture; installing an unused browser binary on every
+#    box regardless would be real disk/bandwidth spent on nothing.
+#    Split into two invocations, deliberately, because the single
+#    `--with-deps` form cannot work here (verified on a real box 2026-08-20):
+#
+#      - `--with-deps` installs OS packages with apt, so it needs root. Run as
+#        $DEPLOY_USER it gets as far as "Switching to root user to install
+#        dependencies..." and then dies on `sudo: a password is required`,
+#        since a --system service account is deliberately not in sudoers.
+#      - The browser download itself must NOT be root, because Playwright
+#        caches browsers under the *invoking* user's $HOME
+#        (~/.cache/ms-playwright). A root-owned copy in /root/.cache is
+#        unreadable to the service, so the launch would fail at runtime with a
+#        missing-executable error long after provisioning reported success.
+#
+#    So: deps as root, browser as the service user. Reading the cached browser
+#    back at runtime is fine even though ProtectSystem=strict leaves that path
+#    read-only — execution only needs read, and a headless launch under the
+#    real unit's sandbox was verified end to end.
+if grep -qE '^ANYA_BROWSER_ENABLED=true' "$INSTALL_DIR/.env" 2>/dev/null; then
+  echo "==> ANYA_BROWSER_ENABLED=true — installing Playwright's Chromium OS deps (root)"
+  ( cd "$INSTALL_DIR" && npx --yes playwright install-deps chromium )
+  echo "==> Downloading Chromium as '$DEPLOY_USER' (Playwright caches per-\$HOME)"
+  sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && npx --yes playwright install chromium"
+else
+  echo "==> Browser primitive not enabled — skipping Chromium install"
+fi
+
+# 10. Run pending migrations against the external Postgres (Neon) — ADR 0004
+#    constraint 1: nothing irreplaceable lives on this instance, Postgres is
+#    the one thing that already isn't.
+echo "==> Running database migrations"
+sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && pnpm db:migrate"
+
+# 11. systemd units. deploy/*.service and deploy/*.timer in the repo are the
+#    source of truth; copying them on every provisioning run keeps the
+#    installed units from silently drifting from what's checked in.
+echo "==> Installing systemd units"
+for unit in anya.service anya-health-check.service anya-health-check.timer; do
+  cp "$INSTALL_DIR/deploy/$unit" "/etc/systemd/system/$unit"
+  sed -i "s|__INSTALL_DIR__|$INSTALL_DIR|g; s|__DEPLOY_USER__|$DEPLOY_USER|g" "/etc/systemd/system/$unit"
+done
+systemctl daemon-reload
+systemctl enable anya.service anya-health-check.timer
+
+# 12. Readiness gate: the Claude config directory needs a *login* in it.
+#
+#    Deliberately last, after every mechanical step above has completed. This
+#    is the one thing provisioning cannot do for the operator, so blocking the
+#    apt/npm/migration/systemd work behind it would mean an interactive detour
+#    in the middle of an otherwise unattended run, and a second full pass
+#    afterwards. Enabled-but-not-started units are harmless in the meantime.
+#
 #    ANYA_CLAUDE_CONFIG_DIR is documented as optional in .env.example,
 #    but on THIS deployment shape it is effectively mandatory: deploy/anya.service
 #    runs under ProtectSystem=strict, which leaves the whole filesystem
@@ -247,53 +301,6 @@ else
   echo "    ProtectSystem=strict makes read-only at runtime. Set it to"
   echo "    $INSTALL_DIR/.anya-claude-config (already in the unit's ReadWritePaths)."
 fi
-
-# 9. Real Chromium for the browser primitive, only if it's actually enabled —
-#    matches config/index.ts's own "not configured means the tool doesn't
-#    exist this turn" posture; installing an unused browser binary on every
-#    box regardless would be real disk/bandwidth spent on nothing.
-#    Split into two invocations, deliberately, because the single
-#    `--with-deps` form cannot work here (verified on a real box 2026-08-20):
-#
-#      - `--with-deps` installs OS packages with apt, so it needs root. Run as
-#        $DEPLOY_USER it gets as far as "Switching to root user to install
-#        dependencies..." and then dies on `sudo: a password is required`,
-#        since a --system service account is deliberately not in sudoers.
-#      - The browser download itself must NOT be root, because Playwright
-#        caches browsers under the *invoking* user's $HOME
-#        (~/.cache/ms-playwright). A root-owned copy in /root/.cache is
-#        unreadable to the service, so the launch would fail at runtime with a
-#        missing-executable error long after provisioning reported success.
-#
-#    So: deps as root, browser as the service user. Reading the cached browser
-#    back at runtime is fine even though ProtectSystem=strict leaves that path
-#    read-only — execution only needs read, and a headless launch under the
-#    real unit's sandbox was verified end to end.
-if grep -qE '^ANYA_BROWSER_ENABLED=true' "$INSTALL_DIR/.env" 2>/dev/null; then
-  echo "==> ANYA_BROWSER_ENABLED=true — installing Playwright's Chromium OS deps (root)"
-  ( cd "$INSTALL_DIR" && npx --yes playwright install-deps chromium )
-  echo "==> Downloading Chromium as '$DEPLOY_USER' (Playwright caches per-\$HOME)"
-  sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && npx --yes playwright install chromium"
-else
-  echo "==> Browser primitive not enabled — skipping Chromium install"
-fi
-
-# 10. Run pending migrations against the external Postgres (Neon) — ADR 0004
-#    constraint 1: nothing irreplaceable lives on this instance, Postgres is
-#    the one thing that already isn't.
-echo "==> Running database migrations"
-sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && pnpm db:migrate"
-
-# 11. systemd units. deploy/*.service and deploy/*.timer in the repo are the
-#    source of truth; copying them on every provisioning run keeps the
-#    installed units from silently drifting from what's checked in.
-echo "==> Installing systemd units"
-for unit in anya.service anya-health-check.service anya-health-check.timer; do
-  cp "$INSTALL_DIR/deploy/$unit" "/etc/systemd/system/$unit"
-  sed -i "s|__INSTALL_DIR__|$INSTALL_DIR|g; s|__DEPLOY_USER__|$DEPLOY_USER|g" "/etc/systemd/system/$unit"
-done
-systemctl daemon-reload
-systemctl enable anya.service anya-health-check.timer
 
 cat <<EOF
 
