@@ -155,6 +155,20 @@ currently believed about the SENDER, never about anyone else, so there is nothin
 
 Do NOT extract routine chat, greetings, questions, or anything not meant to be a durable statement.
 
+Do NOT extract casual banter, jokes, memes, boasts, exaggeration, or crude/insulting remarks, even when \
+phrased as a flat, confident-sounding statement. A message can read as grammatically identical to a genuine \
+self-report ("I am the strongest person here") while actually being a joke, a meme reference, or friends \
+ribbing each other — group chat, especially in informal mixed-language slang, is full of this. Confidence \
+scoring alone is not the guard here: something can read as unambiguous banter and still deserve confidence \
+0 candidates (i.e. nothing extracted at all), not a low-confidence extraction. Ask yourself: would a person \
+reading this out of context, told "this is a durable fact about the sender," find it plausible as sincere \
+self-description, or does it read like something said for humor, shock value, or bravado among friends? \
+When it's the latter, extract nothing. This applies just as much to a third-party candidate: a message that \
+names someone only to joke about, insult, or rib them is NOT a sincere claim about that person and must not \
+be extracted, even though it names them explicitly — a third-party candidate requires the message to be \
+sincerely informational (a role, responsibility, ownership of something, or a plain fact), not banter aimed \
+at them.
+
 Do NOT extract anything from an INSTRUCTION addressed to the assistant. Messages like "forget that", \
 "delete that record", "share that with the design group", "what do you know about me" are commands \
 about the assistant's records, not the sender describing themselves. In particular, **a request to \
@@ -263,6 +277,39 @@ function defaultScope(
 }
 
 /**
+ * A caption-less media message rendered as literal placeholder text, rather
+ * than the empty string a live `InboundMessage.text` would carry (`kind ===
+ * "image"` etc. with no caption is `null`, so `body` becomes `""` and the
+ * empty-text guard above already catches it). A bulk import that reads a
+ * WhatsApp *text export* sees the literal words "image omitted"/"sticker
+ * omitted"/etc. instead — real, non-empty text with zero actual content.
+ *
+ * Confirmed live (2026-08-20, GDG chapter historical import): fed one of
+ * these, the classifier did not correctly extract nothing — it produced a
+ * specific, confident fabricated fact ("I am 56 inch ka seena", a stock
+ * meme phrase) that matched something already sitting in its own
+ * "currently believed" context for that sender, from *two different*
+ * placeholder messages independently. Whatever caused that particular
+ * anchoring, the fix that matters is upstream of it: a message with no real
+ * content has nothing to extract, and must never reach the classifier at
+ * all — same posture as the empty-string case one line above.
+ */
+const CONTENTLESS_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  "image omitted",
+  "video omitted",
+  "audio omitted",
+  "sticker omitted",
+  "document omitted",
+  "gif omitted",
+  "contact card omitted",
+  "<media omitted>",
+]);
+
+function isContentlessPlaceholder(text: string): boolean {
+  return CONTENTLESS_PLACEHOLDERS.has(text.trim().toLowerCase());
+}
+
+/**
  * Fire this after a turn, never before or in place of replying — extraction
  * is explicitly "not latency-sensitive" (memory.md) and must never delay or
  * risk the actual reply. Callers should treat every failure mode here as
@@ -276,6 +323,7 @@ export async function extractMemoriesFromTurn(
 ): Promise<ExtractionOutcome> {
   if (config.apiKey.length === 0) return NOTHING_EXTRACTED;
   if (input.messageText.trim().length === 0) return NOTHING_EXTRACTED;
+  if (isContentlessPlaceholder(input.messageText)) return NOTHING_EXTRACTED;
   // Most recent first, capped — see SUPERSEDE_CANDIDATE_LIMIT. `getOwnRecord`
   // already returns newest-first, so slicing keeps the rows most likely to be
   // contradicted by something said today.

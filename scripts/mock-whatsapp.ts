@@ -33,11 +33,15 @@
  * for a disposable local testing tool; running this alongside a real `pnpm
  * dev`/production instance against the same database is fine.
  *
- * The mock cast, group, and the organiser-DM-bypass test subject are all
- * fixed fixture data (`src/transport/mock/fixtures.ts`) — this script
- * ignores `WHATSAPP_GROUP_JID`/`ANYA_ORGANISER_DM_JID` from your real `.env`
- * entirely, since those would be real WhatsApp JIDs meaningless in the
- * mock's own fake JID space.
+ * Uses real data whenever a real organization is already seeded
+ * (`ORGANIZATION_SLUG`/the one organizations row `getOrganization` finds):
+ * real `directory_profiles` people, real `chapter_groups`/`group_participants`
+ * membership, and `ANYA_ORGANISER_DM_JID` from your real `.env` for the
+ * organiser-DM test subject (`src/transport/mock/real-cast.ts`) — so testing
+ * never has to juggle a separate fake cast alongside real production data.
+ * Only falls back to the fixed fixture cast (`src/transport/mock/
+ * fixtures.ts`, the fabricated "anya-mock" org) when no real organization
+ * exists yet — a fresh deployment with nothing seeded.
  */
 import { createInterface } from "node:readline/promises";
 import {
@@ -74,6 +78,8 @@ import {
 import { createLogger, systemClock } from "../src/lib/index.js";
 import { ANYA_CONTACT_JID } from "../src/transport/repository.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
+import type { MockContact, MockGroup } from "../src/transport/mock/index.js";
+import { loadRealContacts, loadRealGroups } from "../src/transport/mock/real-cast.js";
 import type { Jid } from "../src/transport/jid.js";
 import {
   mockContacts,
@@ -177,27 +183,63 @@ async function main(): Promise<void> {
     void close().finally(() => process.exit(130));
   });
 
-  process.stdout.write("Seeding mock environment (org, contacts, roles)...\n");
-  await seedMockEnvironment(db);
-  const organization = await getOrganization(db, "anya-mock");
-  if (!organization) throw new Error("mock organization seed did not take");
+  // Prefer a real, already-seeded organization over the fabricated
+  // "anya-mock" fixture whenever one exists — see real-cast.ts's header on
+  // why mixing the two once real data exists is worth avoiding entirely,
+  // not just labelling clearly.
+  process.stdout.write("Resolving mock environment...\n");
+  const existingOrganization = await getOrganization(db, config.organizationSlug);
 
-  const people = mockContacts();
-  const groups = mockGroups();
+  let organization: NonNullable<typeof existingOrganization>;
+  let people: readonly MockContact[];
+  let groups: readonly MockGroup[];
+
+  if (existingOrganization) {
+    process.stdout.write(
+      `Using real organization "${existingOrganization.slug}" — real contacts and groups, no fixture data.\n`,
+    );
+    organization = existingOrganization;
+    people = await loadRealContacts(db, organization.id);
+    groups = await loadRealGroups(db, organization.id);
+    if (people.length === 0) {
+      throw new Error(
+        `organization "${organization.slug}" has no directory_profiles rows yet — nothing to run this REPL against`,
+      );
+    }
+    if (groups.length < 2) {
+      throw new Error(
+        `this REPL expects at least two chapter_groups rows for "${organization.slug}" (found ${groups.length}) — seed a second group, or fall back to fixture mode by temporarily unsetting ORGANIZATION_SLUG in .env`,
+      );
+    }
+  } else {
+    process.stdout.write(
+      "No real organization configured — seeding the fixture mock environment instead...\n",
+    );
+    await seedMockEnvironment(db);
+    const seeded = await getOrganization(db, "anya-mock");
+    if (!seeded) throw new Error("mock organization seed did not take");
+    organization = seeded;
+    people = mockContacts();
+    groups = mockGroups();
+  }
+
   const group = groups[0];
   const group2 = groups[1];
-  if (!group || !group2) throw new Error("expected two mock groups");
+  if (!group || !group2) throw new Error("expected two groups");
   const transport = createMockTransport({
-    contacts: people,
+    contacts: [...people],
     groups: [...groups],
   });
   await transport.start();
 
-  // Aditya (last in the cast, per fixtures.ts's own design note) is the
-  // organiser-DM-bypass test subject: zero role_grants in-group, full
-  // capabilities in DM.
-  const organiserDm = people[people.length - 1];
-  if (!organiserDm) throw new Error("expected at least one mock person");
+  // Fixture mode: Aditya (last in the cast, per fixtures.ts's own design
+  // note) — zero role_grants, the organiser-DM-bypass test subject. Real-data
+  // mode: whoever the real ANYA_ORGANISER_DM_JID names, falling back to the
+  // first real person if that JID isn't in this organization's own roster.
+  const organiserDm = existingOrganization
+    ? (people.find((p) => p.jid === config.whatsapp.organiserDmJid) ?? people[0])
+    : people[people.length - 1];
+  if (!organiserDm) throw new Error("expected at least one person");
 
   // Production runs this on an interval from `src/index.ts`; this script
   // never did, and that turned out to matter. `group_participants` is what
@@ -294,6 +336,12 @@ async function main(): Promise<void> {
     // needs, and the creator-specific rank-immunity path is covered by
     // tools/roles/server.live.test.ts instead.
     configuredCreatorJids: new Set(),
+    // The `:tick` REPL command already gives full manual control over the
+    // scheduler for testing — the dynamic-wake optimization exists to serve
+    // an unattended background interval, which this script deliberately
+    // doesn't run (see this file's own header on why leadership isn't taken
+    // here either).
+    scheduleWaker: null,
     pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
     mcpAccountSource,
@@ -440,10 +488,8 @@ async function main(): Promise<void> {
           );
           break;
         case "chats":
-          process.stdout.write(`  g. ${group.name} (group, org-wide)\n`);
-          process.stdout.write(
-            `  g2. ${group2.name} (group, domain: design)\n`,
-          );
+          process.stdout.write(`  g. ${group.name}\n`);
+          process.stdout.write(`  g2. ${group2.name}\n`);
           process.stdout.write(`  d. DM with ${organiserDm.pushName}\n`);
           break;
         case "as": {
@@ -490,7 +536,7 @@ async function main(): Promise<void> {
             activeChatLabel = `DM with ${activePerson.pushName}`;
           } else {
             process.stdout.write(
-              "Usage: :chat g   (main group)  :chat g2   (Design Guild)  " +
+              `Usage: :chat g   (${group.name})  :chat g2   (${group2.name})  ` +
                 "or  :chat d   (DM as whoever you're acting as)\n",
             );
             break;

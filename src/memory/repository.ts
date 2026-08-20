@@ -350,6 +350,94 @@ export interface RecallResult {
 }
 
 /**
+ * The entitlement/room/rapport clauses `recallRelevantMemories` and
+ * `getRecordForSubject` both need, factored out once so the two read paths
+ * cannot silently drift apart from each other the way the pre-`scope/`
+ * hand-written copies did (see `scope/visible.ts`'s own header). Mirrors
+ * `scope/visible.ts`'s `isEntitled`/`roomAllows` exactly — that module is the
+ * pure, unit-tested statement of the rule; this is its SQL form.
+ */
+function buildVisibilityClauses(
+  asker: RecallAsker,
+  turn: TurnScope,
+): {
+  readonly entitlement: ReturnType<typeof or>;
+  readonly room: ReturnType<typeof or> | undefined;
+  readonly live: ReturnType<typeof and>;
+} {
+  const groupJids = [...asker.groupJids];
+  const entitlement = or(
+    and(eq(memories.scope, "private"), eq(memories.subjectJid, asker.askerJid)),
+    // An asker in no groups contributes no clause at all. `inArray` with an
+    // empty list is not portable across drivers, and "member of nothing"
+    // must deny rather than degrade into an always-true comparison.
+    groupJids.length > 0
+      ? and(
+          eq(memories.scope, "group"),
+          inArray(memories.scopeGroupJid, groupJids),
+        )
+      : undefined,
+    asker.isOrganiser
+      ? eq(memories.scope, "organisers")
+      : and(
+          eq(memories.scope, "organisers"),
+          eq(memories.subjectJid, asker.askerJid),
+        ),
+    // Grants WIDEN access, so this has to be part of the WHERE rather than a
+    // filter applied afterwards: a row the base scope excludes is never in the
+    // result set to be re-admitted (plan 0001 Phase 3).
+    grantedToAsker("memory", memories.id, {
+      jid: asker.askerJid,
+      groupJids: asker.groupJids,
+      roleTierIds: asker.roleTierIds,
+    }),
+  );
+
+  // In a group, the only rows that may be spoken are that same group's — or a
+  // row explicitly shared *into* this group by a grant. Deliberately
+  // independent of `entitlement` above: a member of two groups is entitled to
+  // both, and may still only hear one of them here.
+  const room =
+    turn.kind === "dm"
+      ? undefined
+      : or(
+          and(
+            eq(memories.scope, "group"),
+            eq(memories.scopeGroupJid, turn.groupJid),
+          ),
+          grantedIntoGroup("memory", memories.id, turn.groupJid),
+        );
+
+  // `rapport` rows are the most sensitive class, so without
+  // `ask_rapport_memory` you see only your own — *unless* one was explicitly
+  // granted to you.
+  const rapportGate = asker.hasRapportCapability
+    ? undefined
+    : or(
+        ne(memories.kind, "rapport"),
+        eq(memories.subjectJid, asker.askerJid),
+        grantedToAsker("memory", memories.id, {
+          jid: asker.askerJid,
+          groupJids: asker.groupJids,
+          roleTierIds: asker.roleTierIds,
+        }),
+      );
+
+  const live = and(
+    isNull(memories.validTo),
+    isNull(memories.forgottenReason),
+    // Explicit — see the identical comment this used to carry inline in
+    // `recallRelevantMemories`: `internal` is not excluded "by construction",
+    // since `grantedToAsker` matches on grant subject alone and never looks
+    // at `scope`.
+    ne(memories.scope, "internal"),
+    rapportGate,
+  );
+
+  return { entitlement, room, live };
+}
+
+/**
  * The recall path memory.md actually specifies: relevance (native Postgres
  * full-text, no vector store — "chapter-scale data does not need a vector
  * store on day one") then recency, capped at `RECALL_LIMIT`, excluding any
@@ -387,98 +475,7 @@ export async function recallRelevantMemories(
    */
   queryEmbedding: readonly number[] | null = null,
 ): Promise<RecallResult> {
-  // Branched in TypeScript rather than templating booleans into the SQL —
-  // every input here is known at call time, so there is no reason to make
-  // Postgres re-evaluate them per row, and it keeps each clause a plain,
-  // auditable drizzle condition instead of a hand-built literal.
-  const groupJids = [...asker.groupJids];
-  const entitlement = or(
-    and(eq(memories.scope, "private"), eq(memories.subjectJid, asker.askerJid)),
-    // An asker in no groups contributes no clause at all. `inArray` with an
-    // empty list is not portable across drivers, and "member of nothing"
-    // must deny rather than degrade into an always-true comparison.
-    groupJids.length > 0
-      ? and(
-          eq(memories.scope, "group"),
-          inArray(memories.scopeGroupJid, groupJids),
-        )
-      : undefined,
-    asker.isOrganiser
-      ? eq(memories.scope, "organisers")
-      : and(
-          eq(memories.scope, "organisers"),
-          eq(memories.subjectJid, asker.askerJid),
-        ),
-    // Grants WIDEN access, so this has to be part of the WHERE rather than a
-    // filter applied afterwards: a row the base scope excludes is never in the
-    // result set to be re-admitted (plan 0001 Phase 3).
-    grantedToAsker("memory", memories.id, {
-      jid: asker.askerJid,
-      groupJids: asker.groupJids,
-      roleTierIds: asker.roleTierIds,
-    }),
-  );
-
-  // In a group, the only rows that may be spoken are that same group's — or a
-  // row explicitly shared *into* this group by a grant. Deliberately
-  // independent of `entitlement` above: a member of two groups is entitled to
-  // both, and may still only hear one of them here.
-  //
-  // That second half is what makes §4.1's promote flow work at all: approving
-  // "share it here" writes a `group:<jid>` grant on a private row, and the next
-  // turn in that room has to be able to say it. Without this clause the grant
-  // would widen *who* may know the row while the room still forbade saying it,
-  // so the approved share would silently do nothing.
-  const room =
-    turn.kind === "dm"
-      ? undefined
-      : or(
-          and(
-            eq(memories.scope, "group"),
-            eq(memories.scopeGroupJid, turn.groupJid),
-          ),
-          grantedIntoGroup("memory", memories.id, turn.groupJid),
-        );
-
-  // `rapport` rows are the most sensitive class, so without
-  // `ask_rapport_memory` you see only your own — *unless* one was explicitly
-  // granted to you.
-  //
-  // That last exception is not a hole in the capability model, it is the same
-  // specificity argument the room check makes. A grant on a rapport row can
-  // only come from its own subject (rule 1) or a `share_scope` holder (rule 2),
-  // and rule 4 stops it being passed on further; a deliberate, per-row,
-  // authorised consent decision should not be overridden by a blanket
-  // class-level default. The alternative is worse in a specific way: the share
-  // would be accepted, recorded, and then silently never surface, which is the
-  // failure mode where a person believes they shared something and did not.
-  const rapportGate = asker.hasRapportCapability
-    ? undefined
-    : or(
-        ne(memories.kind, "rapport"),
-        eq(memories.subjectJid, asker.askerJid),
-        grantedToAsker("memory", memories.id, {
-          jid: asker.askerJid,
-          groupJids: asker.groupJids,
-          roleTierIds: asker.roleTierIds,
-        }),
-      );
-
-  const live = and(
-    isNull(memories.validTo),
-    isNull(memories.forgottenReason),
-    // Explicit, because the claim that `internal` is excluded "by construction"
-    // was not true. `grantedToAsker` is a branch of the entitlement clause and
-    // matches on grant subject alone — it never looks at `scope` — so one
-    // `scope_grants` row against an internal note would make it recallable and
-    // injectable, while `visible.ts` hard-refuses internal to everyone. The
-    // property was only holding because `shareMemory` happens to reject internal,
-    // i.e. it lived in a different module from the one asserting it. An
-    // Anya-only operational note must never reach a prompt as recalled context,
-    // whatever any grant says.
-    ne(memories.scope, "internal"),
-    rapportGate,
-  );
+  const { entitlement, room, live } = buildVisibilityClauses(asker, turn);
 
   const trimmed = queryText.trim();
   const vector = toVectorLiteral(queryEmbedding);
@@ -511,6 +508,54 @@ export async function recallRelevantMemories(
       live,
       entitlement,
       relevance,
+    ),
+  };
+}
+
+/**
+ * A fourth read path, deliberately — see this file's own header on why the
+ * other three were considered enough until now. Answers "what do you know
+ * about *this named person*" rather than "what's relevant to this query" —
+ * ordered by recency, never by text relevance, because the asker isn't
+ * searching for a topic, they're asking about a person.
+ *
+ * Closes a real, confirmed gap (2026-08-20): `recallRelevantMemories` matches
+ * the asker's own message text against memory *content*, but a memory's
+ * content rarely repeats its own subject's name ("Organizes hackathons...",
+ * never "Krish organizes hackathons..."), so asking about someone by name
+ * found nothing even when that person had real, populated memories — the
+ * classifier-facing tools (`whatdoyouknow`) are self-only by design and
+ * `search_chat_history` searches raw message text, not identity, so neither
+ * one could answer this either. Same visibility rules as
+ * `recallRelevantMemories`, reused via `buildVisibilityClauses` rather than
+ * re-derived, so this can never grant a third-party question access
+ * `recallRelevantMemories` itself would refuse.
+ */
+export async function getRecordForSubject(
+  db: Db,
+  asker: RecallAsker,
+  turn: TurnScope,
+  subjectJid: Jid,
+  limit = RECALL_LIMIT,
+): Promise<RecallResult> {
+  const { entitlement, room, live } = buildVisibilityClauses(asker, turn);
+  const visibleWhere = and(live, entitlement, room, eq(memories.subjectJid, subjectJid));
+
+  const rows = await db
+    .select()
+    .from(memories)
+    .where(visibleWhere)
+    .orderBy(desc(memories.observedAt))
+    .limit(limit);
+
+  return {
+    rows: rows.map((row) => toMemoryRow(row)),
+    roomBlockedCount: await countRoomBlocked(
+      db,
+      turn,
+      and(live, eq(memories.subjectJid, subjectJid)),
+      entitlement,
+      undefined,
     ),
   };
 }
