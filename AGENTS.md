@@ -691,7 +691,10 @@ Application layout — **built** vs *planned*:
   capability gate: self-inspection is a right, not a privilege (`agents/architecture/memory.md` —
   "if a person cannot inspect their own record, the record should not exist").
 - **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
-  `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
+  `messages`/`attachments` tables — a group message is visible only to an asker who is **currently a
+  member of that same group** (`archive/repository.ts`'s `visibilityFor`: `and(isGroup, inArray(
+  chatId, asker.groupJids))`, membership read fresh per turn, plus `scope_grants` widening); a DM
+  message is visible
   **only to its own participant, no exception** (`organiser_scope` — renamed from `event_admin`
   2026-08-18, ADR 0019 — does not widen this — an organiser-role
   DM bypass existed here once and was deliberately removed 2026-08-12 as "the largest privacy surface
@@ -699,7 +702,17 @@ Application layout — **built** vs *planned*:
   corrected 2026-08-16 after a capability audit caught the mismatch against `archive/repository.ts`'s
   own code), enforced regardless of the `ask_chat_history` capability (which gates whether the tool
   exists at all — every seed profile so far grants it to everyone, a profile convention, not a code
-  guarantee). `send_attachment` retrieves through `attachments/`'s `AttachmentStore` port and re-sends
+  guarantee). **The group half of that sentence was wrong until 2026-08-20** — it read "a group
+  message is visible to any asker", which was true only back when a deployment had exactly one group
+  and everyone in the org was in it (pre-ADR 0013's `chapter_groups`). It stopped being true the
+  moment a second group could exist, and stayed in this file for days after: `visibilityFor` has
+  always filtered on the asker's own live membership, so a member of one group has never been able to
+  search another group's messages. Found while tracing what listing a non-chapter group actually
+  grants (`identity/organizations/chapter.ts`'s own `groups` comment) — the same class of drift the
+  DM-bypass half of this sentence had already been corrected for on 2026-08-16, one clause away, and
+  a reminder that "visible to any asker" phrasing in this file is worth re-checking against
+  `visibilityFor` rather than trusted. `send_attachment` retrieves through `attachments/`'s
+  `AttachmentStore` port and re-sends
   via the injected `whatsapp` transport.
 - **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
   `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all
