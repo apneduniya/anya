@@ -157,15 +157,64 @@ const profile: OrganizationProfile = {
     },
   ],
 
-  // Deliberately omitted for now — leave WHATSAPP_GROUP_JID unset in .env,
-  // pair via QR, and watch the logs: the first message from your real group
-  // logs a "discovery mode" line with the real chatId. Add it here as a
-  // `groups` entry once you have it, then re-run `pnpm seed:org` — see
-  // agents/workflows/whatsapp-pairing.md's "Discovery mode" section.
+  // Both JIDs came from the discovery-mode log line (see
+  // agents/workflows/whatsapp-pairing.md), not guessed. Order here is
+  // meaningless — `getChapterGroups` keys by JID.
   //
-  // groups: [
-  //   { jid: "120363000000000001@g.us", label: "Main Chapter Group" },
-  // ],
+  // **This list is not "the chapter's groups", it is "every group Anya
+  // answers in for this organization"** — and those are deliberately not the
+  // same thing here (operator decision, 2026-08-19). `AKM` below is a
+  // personal group with no GDG connection at all; it is listed because Anya
+  // should be usable from it, which is exactly what a `chapter_groups` row
+  // grants.
+  //
+  // **Before adding another non-chapter group the same way**, four real
+  // consequences — all traced to their call sites in code review, not
+  // assumed. The first two are the ones that surprised the author of this
+  // comment, which is why they are written down:
+  //
+  // 1. **Listing a group is a one-way door for DM access.** Membership in
+  //    *any* group is what lets someone DM her at all
+  //    (`handle-message.ts`'s `isFromKnownMemberDm`) — and that check calls
+  //    `identity/sync.ts`'s `loadGroupMemberships`, which reads
+  //    `group_participants` **without intersecting `chapter_groups`**.
+  //    Deleting a line here therefore stops Anya answering *in* that group
+  //    but does **not** revoke DM access for its members: the participant
+  //    rows survive (`seed-profile.ts` converges `chapter_groups` only, and
+  //    `group_participants.groupJid` is deliberately not an FK to it), so
+  //    they keep reaching her in DM — with memory tools, `connect_app` and
+  //    `create_automation`, all mounted for everyone — until someone
+  //    hand-deletes those rows. Adding is reversible; the DM access it
+  //    grants is not.
+  // 2. **Everyone here bills the chapter's single org-wide budget.**
+  //    `usage/cap.ts`'s cap is per `organizationId`, month-to-date,
+  //    warn-then-block — there is no per-group or per-person pool. Personal
+  //    chatter in a non-chapter group can therefore exhaust the cap and
+  //    block Anya in the *chapter* group, mid-event.
+  // 3. **A listed group becomes a bulk-role-grant target by label.**
+  //    `roles-repository.ts`'s `resolveGroupTargetByLabel` scans every
+  //    `chapter_groups` row for the org, so anyone holding `manage_roles`
+  //    can say "give everyone in <label> core" and hit a non-chapter
+  //    group's members. Bounded by that capability and by rank, not by
+  //    whether the group is really part of the chapter.
+  // 4. **Ambient scope does not leak, but a deliberate share still can.** A
+  //    group-scoped memory or file stays pinned to its own group
+  //    (`scope/types.ts`'s `group:<jid>`, plan 0001's D1 fix), and
+  //    `visible.ts` bars `private`/`organisers` rows from every group — so
+  //    nothing crosses on its own. But someone who is in *both* groups
+  //    passes `scope/grants.ts`'s attenuation rule for both, and can
+  //    knowingly `share` across them or point an automation's `postTarget`
+  //    at the other one (`tools/automations/server.ts`).
+  //
+  // `label` is not just bookkeeping: `agent/context.ts` puts it verbatim
+  // into the model's own group-context line, so it is kept short and plain
+  // ("AKM", not "AKM (personal, not GDG)") — the fact that it isn't a GDG
+  // group belongs in this comment, not in Anya's prompt, where she could
+  // repeat it back to the room.
+  groups: [
+    { jid: "120363407134210481@g.us", label: "Main Chapter Group" },
+    { jid: "120363411742566877@g.us", label: "AKM" },
+  ],
 };
 
 export default profile;
