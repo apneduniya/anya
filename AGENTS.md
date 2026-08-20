@@ -197,8 +197,8 @@ Application layout — **built** vs *planned*:
   `tools/browser/`'s reserved `.browser-profile` subdirectory through any of its four tools.
 - **`src/tools/browser/`** (plan 0005 Phase 5) - twenty tools on one profile. Read tier:
   `navigate`/`read_page`/`screenshot`/`scroll`/`wait_for`/`go_back`/`go_forward`/`list_tabs`/
-  `switch_tab`/`hover` (`tool-classification.ts`'s `READ_TOOLS` — the authority; an earlier version
-  of this line put the last two in the write tier by eye, which was simply wrong).
+  `switch_tab`/`hover` (`tool-classification.ts`'s `READ_TOOLS` is the authority for this split —
+  check it, not this list, if the two ever disagree).
   Write tier (confirmation-gated): `click`/`type_text`/`press_key`/`select_option`/
   `new_tab`/`close_tab`/`upload_file`/`save_page_text`/`clear_browser_session`, plus
   `evaluate_js` — the one tool classified `"write"` *unconditionally*, even in a private scope

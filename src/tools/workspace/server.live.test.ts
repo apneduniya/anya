@@ -356,7 +356,10 @@ describe("startWorkspaceToolServer (live)", () => {
         sawEnd = true;
         break;
       }
-      const m = /showing characters \d+-(\d+) of/.exec(out);
+      // The advertised offset itself, not the range end — see the browser
+      // live test for why those are not the same assertion.
+      const m =
+        /call read_file again with the same path and fromChar: (\d+)/.exec(out);
       if (!m?.[1])
         throw new Error(`no continuation offset in: ${out.slice(-160)}`);
       const next = Number(m[1]);
@@ -381,5 +384,21 @@ describe("startWorkspaceToolServer (live)", () => {
       }),
     );
     expect(out).toBe("just a short note");
+  });
+
+  it("reports an empty file as empty rather than returning an empty result", async () => {
+    // An empty tool result reads as a failure rather than as a fact about
+    // the file. `save_page_text` and `read_page` each guard the same shape.
+    await client.callTool({
+      name: "write_file",
+      arguments: { path: "empty/nothing.txt", content: "" },
+    });
+    const out = textOf(
+      await client.callTool({
+        name: "read_file",
+        arguments: { path: "empty/nothing.txt" },
+      }),
+    );
+    expect(out).toBe("That file is empty.");
   });
 });

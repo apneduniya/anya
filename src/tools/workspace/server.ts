@@ -197,16 +197,22 @@ function decodeTextOrNull(data: Buffer): string | null {
  * transcript saved in full read back as 40% of itself, with the saving
  * tool's own description promising nothing had been lost.
  *
- * Unlike a live page, a file on disk does not change under the reader
- * between calls, so this continuation advice carries no staleness warning —
- * the offsets stay valid.
+ * A file is *more* stable than a live page — a page is re-read on every
+ * call, a file changes only if something writes to it — but not absolutely
+ * so, and an earlier version of this comment claimed it was. A group-scope
+ * workspace is shared, `agent/message-queue.ts` orders same-chat turns only,
+ * and `tools/workspace/`'s scope selector lets a DM turn write into a group
+ * workspace, so a concurrent turn genuinely can move a file under a paging
+ * loop. The advice below says so, briefly — the same honesty `pageSlice`'s
+ * own advice carries, just proportioned to how much likelier it is there.
  */
 function fileSlice(text: string, fromChar: number): string {
   return sliceWithContinuation(text, fromChar, {
     maxChars: MAX_FILE_CHARS,
     noun: "file",
     continueAdvice: (next) =>
-      `call read_file again with the same path and fromChar: ${next} to continue.`,
+      `call read_file again with the same path and fromChar: ${next} to continue. ` +
+      `If something else writes to this file in between, start again from the beginning.`,
   });
 }
 

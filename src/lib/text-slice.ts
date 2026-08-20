@@ -18,7 +18,7 @@
  * context, and pasting a 200 KB document whole would crowd out the rest of
  * the turn. What changes is that the remainder is now reachable, and that any
  * slice with a remainder left says so. (Text short enough to fit in one slice
- * comes back completely bare — see this file's own function doc below. Saying
+ * *and read from the start* comes back completely bare — see this file's own function doc below. Saying
  * "every slice" here would repeat exactly the overclaim this file's callers
  * had to correct.)
  *

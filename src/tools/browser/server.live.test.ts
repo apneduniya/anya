@@ -265,7 +265,20 @@ describe("startBrowserToolServer (live)", () => {
         name: "scroll",
         arguments: { direction: "bottom" },
       });
-      expect(textOf(scrolled)).toContain("bottom marker reached");
+      // NOT asserted on the returned text: `readVisibleText` is
+      // `body.innerText`, which is not viewport-scoped, so "bottom marker
+      // reached" is present whether or not the scroll did anything at all —
+      // the assertion that used to live here passed vacuously. (That same
+      // fact is why `scroll`'s description now points at `read_page`'s
+      // fromChar for reading past the cap.) Assert the real effect instead.
+      expect(textOf(scrolled)).toContain("Scrolled bottom");
+      const scrollY = textOf(
+        await client.callTool({
+          name: "evaluate_js",
+          arguments: { code: "window.scrollY" },
+        }),
+      );
+      expect(Number(scrollY.trim())).toBeGreaterThan(0);
 
       const selected = await client.callTool({
         name: "select_option",
@@ -771,7 +784,10 @@ describe("startBrowserToolServer (live)", () => {
           sawEnd = true;
           break;
         }
-        const m = /showing characters \d+-(\d+) of/.exec(next);
+        // Parsed from the advertised `fromChar:`, not from the range end —
+        // those are the same number today, and a caller-side variant
+        // emitting `next + 1` would be invisible to a range-end check.
+        const m = /call read_page again with fromChar: (\d+)/.exec(next);
         if (!m?.[1])
           throw new Error(`no continuation offset in: ${next.slice(-160)}`);
         const parsed = Number(m[1]);
@@ -927,6 +943,49 @@ describe("startBrowserToolServer (live)", () => {
         ownerJid: owner,
       });
       expect(await store.get("captured/empty.txt")).toBeNull();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 40_000);
+
+  it("never returns a completely empty read, at offset 0 or partway through", async () => {
+    // A page with no readable text is normal (blank tab, PDF viewer, a page
+    // mid-navigation). Dropping the title header for continuation slices —
+    // itself a real fix — meant `read_page(fromChar: N)` on such a page came
+    // back as literally nothing: no title, no note, no error. That happens
+    // for real when a page redirects between two slices of one paging loop.
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: owner,
+      asker: asker(owner),
+      turn: { kind: "dm", peerJid: owner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      await client.callTool({
+        name: "navigate",
+        arguments: { url: "about:blank" },
+      });
+      const atStart = textOf(
+        await client.callTool({ name: "read_page", arguments: {} }),
+      );
+      expect(atStart.trim().length).toBeGreaterThan(0);
+      expect(atStart).toContain("no readable text");
+
+      const partway = textOf(
+        await client.callTool({
+          name: "read_page",
+          arguments: { fromChar: 6000 },
+        }),
+      );
+      // The assertion that matters: something explanatory, never "".
+      expect(partway.trim().length).toBeGreaterThan(0);
+      expect(partway).toContain("no page text at that offset");
     } finally {
       await client.close();
       await server.close();
