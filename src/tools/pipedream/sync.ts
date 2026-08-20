@@ -11,6 +11,7 @@
  * through; it has not itself been run.
  */
 import type { Db } from "../../db/index.js";
+import type { Logger } from "../../lib/logger.js";
 import type { Clock } from "../../lib/time.js";
 import { listAppTools, mintAccessToken } from "./client.js";
 import type { PipedreamConfig } from "./index.js";
@@ -32,9 +33,22 @@ export async function refreshAppToolCache(
   clock: Clock,
   config: PipedreamConfig,
   appSlug: string,
+  log: Logger,
 ): Promise<SyncResult> {
-  const token = await mintAccessToken(config);
-  const tools = await listAppTools(config, token, appSlug);
-  await replaceToolCache(db, clock, appSlug, tools);
-  return { appSlug, toolCount: tools.length };
+  try {
+    const token = await mintAccessToken(config);
+    const tools = await listAppTools(config, token, appSlug);
+    await replaceToolCache(db, clock, appSlug, tools);
+    log.info(
+      { appSlug, toolCount: tools.length },
+      "pipedream sync: refreshed one app's tool cache",
+    );
+    return { appSlug, toolCount: tools.length };
+  } catch (err: unknown) {
+    log.error(
+      { err, appSlug },
+      "pipedream sync: failed to refresh this app's tool cache",
+    );
+    throw err;
+  }
 }

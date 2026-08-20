@@ -83,6 +83,10 @@ export function createOpenAiEmbedder(
           );
           return null;
         }
+        deps.log.debug(
+          { textLength: text.length },
+          "embeddings: computed a vector",
+        );
         return vector;
       } catch (err: unknown) {
         deps.log.warn(

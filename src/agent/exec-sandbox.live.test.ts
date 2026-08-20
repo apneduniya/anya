@@ -17,6 +17,9 @@ import { brokerCredentials, contacts } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
 import { storeCredential } from "../broker/repository.js";
 import { resolveExecSandbox } from "./exec-sandbox.js";
+import { createLogger } from "../lib/logger.js";
+
+const log = createLogger({ level: "silent", pretty: false });
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -57,6 +60,7 @@ describe("resolveExecSandbox (live)", () => {
     });
 
     const result = await resolveExecSandbox(
+      log,
       handle.db,
       ENCRYPTION_KEY,
       scope,
@@ -92,6 +96,7 @@ describe("resolveExecSandbox (live)", () => {
     });
 
     const result = await resolveExecSandbox(
+      log,
       handle.db,
       ENCRYPTION_KEY,
       scope,
@@ -112,6 +117,7 @@ describe("resolveExecSandbox (live)", () => {
     await revokeCredential(handle.db, clockAt(new Date()), scope, "revoked-account");
 
     const result = await resolveExecSandbox(
+      log,
       handle.db,
       ENCRYPTION_KEY,
       scope,
@@ -126,7 +132,7 @@ describe("resolveExecSandbox (live)", () => {
   });
 
   it("an unconfigured broker (empty encryption key) still returns a real, enabled sandbox with no real credential to mask", async () => {
-    const result = await resolveExecSandbox(handle.db, "", scope);
+    const result = await resolveExecSandbox(log, handle.db, "", scope);
     // `env` is never literally empty any more — it always carries the
     // ambient-secret-stripping entries below — so this checks for the
     // absence of any real (string-valued) credential rather than a zero
@@ -147,7 +153,7 @@ describe("resolveExecSandbox (live)", () => {
       allowedHosts: ["api.example.com"],
     });
 
-    const result = await resolveExecSandbox(handle.db, ENCRYPTION_KEY, scope);
+    const result = await resolveExecSandbox(log, handle.db, ENCRYPTION_KEY, scope);
 
     // Every one of this app's own real secret env vars must be explicitly
     // `undefined` in the returned env — this is what suppresses the CLI

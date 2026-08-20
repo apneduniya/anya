@@ -33,11 +33,13 @@ import {
   roleGrants,
   roleTiers,
 } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startRolesToolServer } from "./server.js";
 
 const config = loadConfig();
+const testLog = createLogger({ level: "silent", pretty: false });
 let handle: DbHandle;
 
 const ORG_SLUG = `roles-gate-${randomUUID().slice(0, 8)}`;
@@ -59,6 +61,7 @@ async function startServerAs(callerJid: Jid) {
     callerJid,
     organizationId,
     defaultCountry: "IN",
+    log: testLog,
   });
   const client = new Client({ name: "roles-gate-test", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));

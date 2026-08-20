@@ -12,12 +12,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { contacts, memories, messages } from "../../db/schema.js";
+import { createLogger } from "../../lib/logger.js";
 import { ANYA_CONTACT_JID } from "../../transport/repository.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startAutomationOutputServer } from "./output-server.js";
 
 const config = loadConfig();
+const testLog = createLogger({ level: "silent", pretty: false });
 let handle: DbHandle;
 
 const owner = toJid("919876500501@s.whatsapp.net");
@@ -64,6 +66,7 @@ describe("create_document", () => {
       createdMemoryIds,
       postTarget: null,
       whatsapp: null,
+      log: testLog,
     });
     const client = new Client({ name: "automation-output-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
@@ -110,6 +113,7 @@ describe("create_document", () => {
       createdMemoryIds,
       postTarget: null,
       whatsapp: null,
+      log: testLog,
     });
     const client = new Client({ name: "automation-output-test-2", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
@@ -144,6 +148,7 @@ describe("post_to_group", () => {
           return { providerMessageId: "fake-provider-id" };
         },
       },
+      log: testLog,
     });
     const client = new Client({ name: "post-to-group-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
@@ -184,6 +189,7 @@ describe("post_to_group", () => {
       createdMemoryIds,
       postTarget: null,
       whatsapp: null,
+      log: testLog,
     });
     const client = new Client({ name: "post-to-group-absent-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));

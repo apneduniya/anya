@@ -138,6 +138,10 @@ export function createOpenAiTranscriber(
           return null;
         }
 
+        deps.log.debug(
+          { durationSeconds: parsed.data.usage.seconds },
+          "voice: transcription succeeded",
+        );
         return {
           text: parsed.data.text,
           durationSeconds: parsed.data.usage.seconds,

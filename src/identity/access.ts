@@ -17,6 +17,7 @@ import {
 } from "./capabilities.js";
 import type { Organization } from "./organization.js";
 import type { Db } from "../db/index.js";
+import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
 
 export interface AccessContext {
@@ -44,13 +45,37 @@ export interface AccessContext {
 export async function resolveAccess(
   db: Db,
   ctx: AccessContext,
+  log?: Logger,
 ): Promise<ReadonlySet<CapabilityKey>> {
-  if (ctx.isFromOrganiserDm) return new Set(CAPABILITY_KEYS);
-  if (ctx.organization === null) return new Set();
-  return resolveCapabilities(
+  if (ctx.isFromOrganiserDm) {
+    log?.debug(
+      { contactJid: ctx.contactJid },
+      "access: resolved via the organiser-DM bypass — full capability set",
+    );
+    return new Set(CAPABILITY_KEYS);
+  }
+  if (ctx.organization === null) {
+    log?.debug(
+      { contactJid: ctx.contactJid },
+      "access: no organization seeded yet — resolved to an empty capability set",
+    );
+    return new Set();
+  }
+  const capabilities = await resolveCapabilities(
     db,
     ctx.organization.id,
     ctx.contactJid,
     ctx.domainId,
+    log,
   );
+  log?.debug(
+    {
+      organizationId: ctx.organization.id,
+      contactJid: ctx.contactJid,
+      domainId: ctx.domainId,
+      capabilityCount: capabilities.size,
+    },
+    "access: resolved via role-grant capabilities",
+  );
+  return capabilities;
 }

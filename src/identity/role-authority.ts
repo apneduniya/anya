@@ -28,6 +28,7 @@
 import { and, eq, isNull, or } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { roleGrants, roleTiers } from "../db/schema.js";
+import type { Logger } from "../lib/logger.js";
 import type { Jid } from "../transport/types.js";
 
 /**
@@ -48,6 +49,7 @@ export async function loadBestRankForDomain(
   organizationId: string,
   actorJid: Jid,
   targetDomainId: string | null,
+  log?: Logger,
 ): Promise<number | null> {
   const domainCondition = targetDomainId
     ? or(isNull(roleGrants.domainId), eq(roleGrants.domainId, targetDomainId))
@@ -66,8 +68,12 @@ export async function loadBestRankForDomain(
       ),
     );
 
-  if (rows.length === 0) return null;
-  return Math.min(...rows.map((r) => r.rank));
+  const bestRank = rows.length === 0 ? null : Math.min(...rows.map((r) => r.rank));
+  log?.debug(
+    { organizationId, actorJid, targetDomainId, bestRank },
+    "role-authority: resolved actor's best rank for this domain",
+  );
+  return bestRank;
 }
 
 /**

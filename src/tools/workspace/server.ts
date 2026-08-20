@@ -28,6 +28,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { resolveGroupTargetByLabel } from "../../identity/roles-repository.js";
+import type { Logger } from "../../lib/logger.js";
 import type { Asker, ResourceScope, TurnScope } from "../../scope/types.js";
 import { canAccessWorkspace } from "../../workspace/access.js";
 import { ambientWorkspaceScope } from "../../workspace/scope.js";
@@ -102,6 +103,7 @@ export interface WorkspaceToolServerInput {
   readonly turn: TurnScope;
   readonly workspaceBaseDir: string;
   readonly workspaceQuotaBytes: number;
+  readonly log: Logger;
 }
 
 const scopeTargetSchema = z.discriminatedUnion("kind", [
@@ -182,7 +184,7 @@ function truncated(text: string): string {
 export async function startWorkspaceToolServer(
   input: WorkspaceToolServerInput,
 ): Promise<WorkspaceToolServerHandle> {
-  const { db, callerJid, asker, organizationId, turn } = input;
+  const { db, callerJid, asker, organizationId, turn, log } = input;
   const ambient = ambientWorkspaceScope(turn);
   const mcp = new McpServer({
     name: WORKSPACE_MCP_SERVER_NAME,
@@ -197,7 +199,11 @@ export async function startWorkspaceToolServer(
   async function openFor(
     target: ScopeTarget | undefined,
   ): Promise<
-    | { readonly ok: true; readonly store: ReturnType<typeof openWorkspaceStore> }
+    | {
+        readonly ok: true;
+        readonly store: ReturnType<typeof openWorkspaceStore>;
+        readonly scope: ResourceScope;
+      }
     | { readonly ok: false; readonly message: string }
   > {
     const resolved = await resolveTargetScope(
@@ -211,6 +217,10 @@ export async function startWorkspaceToolServer(
 
     const allowed = await canAccessWorkspace(db, asker, turn, resolved.scope);
     if (!allowed) {
+      log.debug(
+        { senderJid: callerJid, scopeKind: resolved.scope.kind },
+        "workspace: entitlement check refused this scope for this asker",
+      );
       return {
         ok: false,
         message: "That workspace isn't something you can reach here, so nothing was done.",
@@ -218,6 +228,7 @@ export async function startWorkspaceToolServer(
     }
     return {
       ok: true,
+      scope: resolved.scope,
       store: openWorkspaceStore(
         input.workspaceBaseDir,
         input.workspaceQuotaBytes,
@@ -270,12 +281,20 @@ export async function startWorkspaceToolServer(
         };
       } catch (err) {
         if (err instanceof WorkspacePathViolationError) {
+          log.warn(
+            { senderJid: callerJid, scopeKind: opened.scope.kind },
+            "workspace: list_files rejected a path outside this workspace's root",
+          );
           return {
             content: [
               { type: "text", text: "That path isn't valid for this workspace, so nothing was listed." },
             ],
           };
         }
+        log.error(
+          { err, senderJid: callerJid, scopeKind: opened.scope.kind },
+          "workspace: list_files failed unexpectedly",
+        );
         throw err;
       }
     },
@@ -327,12 +346,20 @@ export async function startWorkspaceToolServer(
         return { content: [{ type: "text", text: truncated(text) }] };
       } catch (err) {
         if (err instanceof WorkspacePathViolationError) {
+          log.warn(
+            { senderJid: callerJid, scopeKind: opened.scope.kind },
+            "workspace: read_file rejected a path outside this workspace's root",
+          );
           return {
             content: [
               { type: "text", text: "That path isn't valid for this workspace, so nothing was read." },
             ],
           };
         }
+        log.error(
+          { err, senderJid: callerJid, scopeKind: opened.scope.kind },
+          "workspace: read_file failed unexpectedly",
+        );
         throw err;
       }
     },
@@ -366,9 +393,17 @@ export async function startWorkspaceToolServer(
       }
       try {
         await opened.store.put(relativePath, Buffer.from(content, "utf8"));
+        log.info(
+          { senderJid: callerJid, scopeKind: opened.scope.kind, bytes: content.length },
+          "workspace: write_file wrote a file",
+        );
         return { content: [{ type: "text", text: `Done — wrote ${relativePath}.` }] };
       } catch (err) {
         if (err instanceof WorkspacePathViolationError) {
+          log.warn(
+            { senderJid: callerJid, scopeKind: opened.scope.kind },
+            "workspace: write_file rejected a path outside this workspace's root",
+          );
           return {
             content: [
               { type: "text", text: "That path isn't valid for this workspace, so nothing was written." },
@@ -376,6 +411,10 @@ export async function startWorkspaceToolServer(
           };
         }
         if (err instanceof WorkspaceQuotaExceededError) {
+          log.info(
+            { senderJid: callerJid, scopeKind: opened.scope.kind, bytes: content.length },
+            "workspace: write_file refused — this workspace is at its storage quota",
+          );
           return {
             content: [
               {
@@ -385,6 +424,10 @@ export async function startWorkspaceToolServer(
             ],
           };
         }
+        log.error(
+          { err, senderJid: callerJid, scopeKind: opened.scope.kind },
+          "workspace: write_file failed unexpectedly",
+        );
         throw err;
       }
     },
@@ -416,15 +459,27 @@ export async function startWorkspaceToolServer(
       }
       try {
         await opened.store.deleteFile(relativePath);
+        log.info(
+          { senderJid: callerJid, scopeKind: opened.scope.kind },
+          "workspace: delete_file deleted a file",
+        );
         return { content: [{ type: "text", text: `Done — deleted ${relativePath}.` }] };
       } catch (err) {
         if (err instanceof WorkspacePathViolationError) {
+          log.warn(
+            { senderJid: callerJid, scopeKind: opened.scope.kind },
+            "workspace: delete_file rejected a path outside this workspace's root",
+          );
           return {
             content: [
               { type: "text", text: "That path isn't valid for this workspace, so nothing was deleted." },
             ],
           };
         }
+        log.error(
+          { err, senderJid: callerJid, scopeKind: opened.scope.kind },
+          "workspace: delete_file failed unexpectedly",
+        );
         throw err;
       }
     },
@@ -438,7 +493,11 @@ export async function startWorkspaceToolServer(
   await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
 
   const httpServer: HttpServer = createServer((req, res) => {
-    void transport.handleRequest(req, res).catch(() => {
+    void transport.handleRequest(req, res).catch((err: unknown) => {
+      log.error(
+        { err, senderJid: callerJid },
+        "workspace: MCP request handling failed",
+      );
       if (!res.headersSent) res.writeHead(500).end();
     });
   });

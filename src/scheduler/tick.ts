@@ -98,6 +98,15 @@ async function runOneFiring(
       memoryId: result.createdMemoryIds[0] ?? null,
       errorDetail: result.errorDetail,
     });
+    deps.log.info(
+      {
+        automationId: automation.id,
+        runId,
+        outcome: result.isError ? "error" : "success",
+        createdMemoryCount: result.createdMemoryIds.length,
+      },
+      "scheduler: firing completed",
+    );
   } catch (err: unknown) {
     deps.log.error(
       { err, automationId: automation.id },
@@ -202,9 +211,19 @@ export async function runSchedulerTick(
 
   for (const source of sources) {
     const due = await source.findDue(deps, now);
+    deps.log.debug(
+      { dueCount: due.length },
+      "scheduler: tick source resolved its due items",
+    );
     for (const item of due) {
       const claimed = await item.claim();
-      if (!claimed) continue; // another tick already won this firing
+      if (!claimed) {
+        deps.log.debug(
+          {},
+          "scheduler: lost the claim race for a due item to another concurrent tick",
+        );
+        continue; // another tick already won this firing
+      }
       await item.fire();
     }
   }

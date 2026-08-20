@@ -24,6 +24,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
+import type { Logger } from "../../lib/logger.js";
 import {
   forgetMemory,
   getOwnRecord,
@@ -84,6 +85,7 @@ export interface MemoryToolServerInput {
   /** Whether the caller holds `memory_promote`. Decides only whether they may
    * share **someone else's** row — sharing your own never needs it (rule 1). */
   readonly hasShareCapability: boolean;
+  readonly log: Logger;
 }
 
 /**
@@ -244,7 +246,7 @@ function formatOwnRecord(
 export async function startMemoryToolServer(
   input: MemoryToolServerInput,
 ): Promise<MemoryToolServerHandle> {
-  const { db, callerJid } = input;
+  const { db, callerJid, log } = input;
   // One undo per turn, latched here rather than left to the model.
   //
   // `undo_last_change` is `immediate` — pre-approved, so nothing asks before
@@ -303,6 +305,10 @@ export async function startMemoryToolServer(
         new Date(),
       );
       if (result !== "forgotten") {
+        log.debug(
+          { memoryId, result },
+          "memory: forget called for an id not found in the caller's own record — nothing changed",
+        );
         return {
           content: [
             {
@@ -312,6 +318,10 @@ export async function startMemoryToolServer(
           ],
         };
       }
+      log.info(
+        { memoryId, grantsRevoked },
+        "memory: fact forgotten",
+      );
       // Said out loud rather than left implicit. Someone forgetting a row they
       // had shared needs to know the sharing stopped too — and, just as
       // importantly, needs to know what forgetting cannot do: a revoke stops
@@ -360,6 +370,10 @@ export async function startMemoryToolServer(
     },
     async ({ memoryId, targets, reason }) => {
       if (input.organizationId === null) {
+        log.debug(
+          { memoryId },
+          "memory: share refused — no organization configured for this deployment",
+        );
         return {
           content: [
             {
@@ -390,10 +404,22 @@ export async function startMemoryToolServer(
         });
 
         if (!outcome.ok) {
+          log.debug(
+            { memoryId, targetKind: target.kind, failure: outcome.failure },
+            "memory: share target resolution failed",
+          );
           lines.push(describeShareFailure(outcome.failure));
           continue;
         }
 
+        log.info(
+          {
+            memoryId,
+            targetKind: outcome.subject.kind,
+            created: outcome.created,
+          },
+          "memory: share outcome",
+        );
         const who = describeSubject(outcome.subject);
         // "Already shared" is reported as its own outcome rather than as
         // success — saying "done" when nothing happened would let someone
@@ -422,6 +448,10 @@ export async function startMemoryToolServer(
     },
     async () => {
       if (undoUsedThisTurn) {
+        log.debug(
+          {},
+          "memory: undo_last_change refused — already used once this turn",
+        );
         return {
           content: [
             {
@@ -437,6 +467,7 @@ export async function startMemoryToolServer(
         callerJid,
         () => new Date(),
       );
+      log.info({ result }, "memory: undo_last_change executed");
       const text =
         result === "restored"
           ? `Done — put back: "${restoredContent}". What replaced it has been removed.`
@@ -467,6 +498,10 @@ export async function startMemoryToolServer(
         input.turn,
         memoryId,
         input.organizationId,
+      );
+      log.debug(
+        { memoryId, found: result.ok },
+        "memory: who_can_see queried",
       );
       if (!result.ok) {
         return {
