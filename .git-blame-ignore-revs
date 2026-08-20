@@ -17,6 +17,3 @@
 
 # Reformat of files merged in while the branch above was open.
 1be998fb251504c248a8ed1d172620598c63e165
-
-# Reformat at 100 columns, after .oxfmtrc.json's keys were corrected.
-81a5b19724a3bbd0d17371a6c58d2af697cbf9e0
