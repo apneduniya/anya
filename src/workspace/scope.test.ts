@@ -15,7 +15,11 @@ describe("ambientWorkspaceScope", () => {
 
   it("a group turn's ambient workspace is that group's scope", () => {
     expect(
-      ambientWorkspaceScope({ kind: "group", groupJid: group, configured: true }),
+      ambientWorkspaceScope({
+        kind: "group",
+        groupJid: group,
+        configured: true,
+      }),
     ).toEqual({ kind: "group", groupJid: group });
   });
 
@@ -23,7 +27,11 @@ describe("ambientWorkspaceScope", () => {
     // Two unconfigured groups must not share state (ADR 0013's own reasoning
     // for `configured`) — the ambient scope depends only on the group's JID.
     expect(
-      ambientWorkspaceScope({ kind: "group", groupJid: group, configured: false }),
+      ambientWorkspaceScope({
+        kind: "group",
+        groupJid: group,
+        configured: false,
+      }),
     ).toEqual({ kind: "group", groupJid: group });
   });
 });

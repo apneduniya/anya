@@ -488,7 +488,9 @@ describe("buildCurrentTimeInstruction", () => {
     expect(instruction).toContain("20");
     expect(instruction).toContain("3:45:30");
     expect(instruction).toContain("Asia/Kolkata");
-    expect(instruction.toLowerCase()).toContain("never ask the person what time it is");
+    expect(instruction.toLowerCase()).toContain(
+      "never ask the person what time it is",
+    );
   });
 
   it("reflects a different IANA timezone distinctly, not a hardcoded one", () => {

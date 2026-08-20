@@ -87,7 +87,8 @@ export class NameResolver {
     }
 
     const numbers = this.byName.get(key);
-    if (!numbers || numbers.length === 0) return { ok: false, reason: "not_found" };
+    if (!numbers || numbers.length === 0)
+      return { ok: false, reason: "not_found" };
     if (numbers.length > 1) return { ok: false, reason: "ambiguous" };
     const [only] = numbers;
     if (!only) return { ok: false, reason: "not_found" };

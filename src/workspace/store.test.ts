@@ -86,7 +86,10 @@ describe("openWorkspaceStore", () => {
   });
 
   it("rejects reading through a symlink created inside the workspace that points outside it", async () => {
-    const scope = { kind: "private" as const, ownerJid: toJid(`919876500${randomUUID().slice(0, 3)}@s.whatsapp.net`) };
+    const scope = {
+      kind: "private" as const,
+      ownerJid: toJid(`919876500${randomUUID().slice(0, 3)}@s.whatsapp.net`),
+    };
     const store = openWorkspaceStore(baseDir, 1024 * 1024, scope);
     await store.put("bootstrap.txt", Buffer.from("x")); // ensures the root exists
     const root = workspaceRoot(baseDir, scope);
@@ -105,7 +108,10 @@ describe("openWorkspaceStore", () => {
   });
 
   it("rejects writing through a symlink created inside the workspace that points outside it (leaf, not just parent)", async () => {
-    const scope = { kind: "private" as const, ownerJid: toJid(`919876501${randomUUID().slice(0, 3)}@s.whatsapp.net`) };
+    const scope = {
+      kind: "private" as const,
+      ownerJid: toJid(`919876501${randomUUID().slice(0, 3)}@s.whatsapp.net`),
+    };
     const store = openWorkspaceStore(baseDir, 1024 * 1024, scope);
     await store.put("bootstrap.txt", Buffer.from("x")); // ensures the root exists
     const root = workspaceRoot(baseDir, scope);
@@ -131,9 +137,9 @@ describe("openWorkspaceStore", () => {
       kind: "private",
       ownerJid: toJid(`919876500${randomUUID().slice(0, 3)}@s.whatsapp.net`),
     });
-    await expect(
-      store.put("big.txt", Buffer.alloc(11)),
-    ).rejects.toThrow(WorkspaceQuotaExceededError);
+    await expect(store.put("big.txt", Buffer.alloc(11))).rejects.toThrow(
+      WorkspaceQuotaExceededError,
+    );
   });
 
   it("allows a write that lands exactly at the quota", async () => {
@@ -141,7 +147,9 @@ describe("openWorkspaceStore", () => {
       kind: "private",
       ownerJid: toJid(`919876500${randomUUID().slice(0, 3)}@s.whatsapp.net`),
     });
-    await expect(store.put("exact.txt", Buffer.alloc(10))).resolves.toBeUndefined();
+    await expect(
+      store.put("exact.txt", Buffer.alloc(10)),
+    ).resolves.toBeUndefined();
   });
 
   it("reports usage across nested files, not just the top level", async () => {

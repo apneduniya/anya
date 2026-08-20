@@ -593,57 +593,59 @@ export function createZaileysTransport(
         const metadata = await client.group.metadata(groupJid);
         let unresolvedLidCount = 0;
         const participants = await Promise.all(
-          metadata.participants.map(
-            async (p): Promise<GroupParticipant> => {
-              // WhatsApp presents a participant this account hasn't directly
-              // exchanged messages with (and hasn't saved as a device
-              // contact) as a `@lid` pseudonym rather than their real phone
-              // number — confirmed live, 2026-08-20: every one of a real
-              // 51-member group's synced rows came back `@lid`, which never
-              // matches `contacts.jid`'s phone-number format anywhere else in
-              // this codebase. Left unresolved, every consumer of
-              // `group_participants` silently degrades to "nobody is a
-              // member of anything": `identity/sync.ts`'s own
-              // `loadGroupMemberships`, scope/visibility's group-scoped
-              // reads, and every `tools/automations/server.ts` group-
-              // widening check (`postTo`/`shareWith`/`watch`) all join on the
-              // phone-number JID and simply never match. Resolved here, at
-              // the one seam AGENTS.md rule 11 designates for a vendor's own
-              // quirks, via zaileys' `lidToPn` (backed by Baileys' real,
-              // WhatsApp-taught LID mapping store) — nothing outside
-              // `transport/zaileys/` needs to know `@lid` exists at all.
-              let jid = p.id;
-              if (isLidJid(p.id)) {
-                const resolved = await client.lidToPn(p.id);
-                if (resolved) {
-                  jid = resolved;
-                } else {
-                  // WhatsApp genuinely has no mapping yet for this account
-                  // (this account has never exchanged messages with that
-                  // number) — the same "record what we learned this pass,
-                  // don't fabricate the rest" posture the empty-list case
-                  // below already takes, rather than dropping a real member
-                  // from the roster outright.
-                  unresolvedLidCount += 1;
-                }
+          metadata.participants.map(async (p): Promise<GroupParticipant> => {
+            // WhatsApp presents a participant this account hasn't directly
+            // exchanged messages with (and hasn't saved as a device
+            // contact) as a `@lid` pseudonym rather than their real phone
+            // number — confirmed live, 2026-08-20: every one of a real
+            // 51-member group's synced rows came back `@lid`, which never
+            // matches `contacts.jid`'s phone-number format anywhere else in
+            // this codebase. Left unresolved, every consumer of
+            // `group_participants` silently degrades to "nobody is a
+            // member of anything": `identity/sync.ts`'s own
+            // `loadGroupMemberships`, scope/visibility's group-scoped
+            // reads, and every `tools/automations/server.ts` group-
+            // widening check (`postTo`/`shareWith`/`watch`) all join on the
+            // phone-number JID and simply never match. Resolved here, at
+            // the one seam AGENTS.md rule 11 designates for a vendor's own
+            // quirks, via zaileys' `lidToPn` (backed by Baileys' real,
+            // WhatsApp-taught LID mapping store) — nothing outside
+            // `transport/zaileys/` needs to know `@lid` exists at all.
+            let jid = p.id;
+            if (isLidJid(p.id)) {
+              const resolved = await client.lidToPn(p.id);
+              if (resolved) {
+                jid = resolved;
+              } else {
+                // WhatsApp genuinely has no mapping yet for this account
+                // (this account has never exchanged messages with that
+                // number) — the same "record what we learned this pass,
+                // don't fabricate the rest" posture the empty-list case
+                // below already takes, rather than dropping a real member
+                // from the roster outright.
+                unresolvedLidCount += 1;
               }
-              return {
-                jid: toJid(jid),
-                // Baileys carries both a computed boolean and the raw
-                // string — trust the boolean when present, fall back to the
-                // string for older payload shapes rather than assuming
-                // either is always set.
-                isAdmin:
-                  p.isAdmin === true ||
-                  p.admin === "admin" ||
-                  p.admin === "superadmin",
-              };
-            },
-          ),
+            }
+            return {
+              jid: toJid(jid),
+              // Baileys carries both a computed boolean and the raw
+              // string — trust the boolean when present, fall back to the
+              // string for older payload shapes rather than assuming
+              // either is always set.
+              isAdmin:
+                p.isAdmin === true ||
+                p.admin === "admin" ||
+                p.admin === "superadmin",
+            };
+          }),
         );
         if (unresolvedLidCount > 0) {
           log.warn(
-            { groupJid, unresolvedLidCount, totalParticipants: participants.length },
+            {
+              groupJid,
+              unresolvedLidCount,
+              totalParticipants: participants.length,
+            },
             "zaileys: some group participants could not be resolved from a @lid pseudonym to a real phone-number JID — recorded as-is, so they won't match anything scoped by phone JID until WhatsApp teaches this account their mapping",
           );
         }

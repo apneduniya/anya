@@ -142,7 +142,11 @@ export class UnsafeClaudePermissionModeError extends Error {
   }
 }
 
-const UNSAFE_DEFAULT_MODES = new Set(["auto", "acceptEdits", "bypassPermissions"]);
+const UNSAFE_DEFAULT_MODES = new Set([
+  "auto",
+  "acceptEdits",
+  "bypassPermissions",
+]);
 
 /**
  * Reads the settings.json for whichever Claude Code identity a session
@@ -216,7 +220,8 @@ export function checkClaudePermissionMode(
       return {
         unsafe: true,
         effectiveDir,
-        reason: "has a configured autoMode.environment block (auto-mode-setup was run against it)",
+        reason:
+          "has a configured autoMode.environment block (auto-mode-setup was run against it)",
       };
     }
     return { unsafe: false, effectiveDir };

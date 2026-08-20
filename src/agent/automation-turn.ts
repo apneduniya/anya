@@ -155,7 +155,11 @@ export async function runAutomationTurn(
   });
   if (usageCap?.blocked) {
     deps.log.warn(
-      { automationId: automation.id, spentUsd: usageCap.spentUsd, capUsd: usageCap.capUsd },
+      {
+        automationId: automation.id,
+        spentUsd: usageCap.spentUsd,
+        capUsd: usageCap.capUsd,
+      },
       "automation: skipped this firing — organization is over its monthly usage cap",
     );
     // Told directly, the same as any other reason a firing didn't complete
@@ -258,7 +262,9 @@ export async function runAutomationTurn(
     // of whatever `env` a caller set. This override is the half only a
     // caller can do.
     const sessionEnv = {
-      ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+      ...(deps.claudeConfigDir
+        ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir }
+        : {}),
       ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     };
 

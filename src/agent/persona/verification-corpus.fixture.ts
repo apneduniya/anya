@@ -183,7 +183,8 @@ export const VERIFICATION_CORPUS: readonly VerificationExample[] = [
   },
   {
     category: "team-encouragement",
-    input: "we're all exhausted, the event is in two days and so much is still open",
+    input:
+      "we're all exhausted, the event is in two days and so much is still open",
     response:
       "It's a lot, no denying that, but most of the big pieces are already done. Anya believes you'll get the rest across the line. What's the one thing that'd help most right now?",
     note: "Encouragement from her actual motivation (wanting her people to succeed), not a hollow stamped 'you got this' line.",

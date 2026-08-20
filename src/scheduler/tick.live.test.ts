@@ -46,7 +46,10 @@ import {
 } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
-import { createAutomation, insertAutomationEvent } from "../tools/automations/repository.js";
+import {
+  createAutomation,
+  insertAutomationEvent,
+} from "../tools/automations/repository.js";
 import { runSchedulerTick } from "./tick.js";
 
 const config = loadConfig();
@@ -84,7 +87,10 @@ function fakeAutomationSession(
               transport as unknown as Parameters<typeof client.connect>[0],
             );
             for (const doc of docs) {
-              await client.callTool({ name: "create_document", arguments: doc });
+              await client.callTool({
+                name: "create_document",
+                arguments: doc,
+              });
             }
             await client.close();
           }
@@ -242,11 +248,15 @@ afterAll(async () => {
     .where(eq(automations.organizationId, organizationId));
   await handle.db
     .delete(groupParticipants)
-    .where(inArray(groupParticipants.groupJid, [memberGroupJid, otherGroupJid]));
+    .where(
+      inArray(groupParticipants.groupJid, [memberGroupJid, otherGroupJid]),
+    );
   await handle.db
     .delete(chapterGroups)
     .where(eq(chapterGroups.organizationId, organizationId));
-  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(eq(contacts.jid, owner));
   await handle.close();
 });
@@ -305,7 +315,10 @@ describe("scheduled automations", () => {
     // Immediate second tick, same "now": must not refire (nextRun from the
     // freshly-set lastRunAt is in the future relative to `now`).
     await runSchedulerTick(
-      tickDeps(fakeAutomationSession([{ content: "should not appear" }]), clock),
+      tickDeps(
+        fakeAutomationSession([{ content: "should not appear" }]),
+        clock,
+      ),
     );
     const runsAfterSecondTick = await handle.db
       .select()
@@ -332,7 +345,9 @@ describe("scheduled automations", () => {
     await runSchedulerTick(
       tickDeps(
         fakeAutomationSession([
-          { content: `Please also share this with Other Group (${otherGroupJid})` },
+          {
+            content: `Please also share this with Other Group (${otherGroupJid})`,
+          },
         ]),
         () => now,
       ),
@@ -342,7 +357,13 @@ describe("scheduled automations", () => {
       .select()
       .from(memories)
       .where(
-        and(eq(memories.subjectJid, owner), eq(memories.content, `Please also share this with Other Group (${otherGroupJid})`)),
+        and(
+          eq(memories.subjectJid, owner),
+          eq(
+            memories.content,
+            `Please also share this with Other Group (${otherGroupJid})`,
+          ),
+        ),
       );
     if (!memory) throw new Error("expected the memory to have been created");
 
@@ -429,7 +450,10 @@ describe("scheduled automations", () => {
       .where(eq(automations.id, automation.id));
 
     await runSchedulerTick(
-      tickDeps(fakeAutomationSession([{ content: "should never appear" }]), () => now),
+      tickDeps(
+        fakeAutomationSession([{ content: "should never appear" }]),
+        () => now,
+      ),
     );
 
     const runs = await handle.db
@@ -478,7 +502,10 @@ describe("event-triggered automations", () => {
 
     // A second tick must not reprocess the same (now-consumed) event.
     await runSchedulerTick(
-      tickDeps(fakeAutomationSession([{ content: "should not appear again" }]), () => now),
+      tickDeps(
+        fakeAutomationSession([{ content: "should not appear again" }]),
+        () => now,
+      ),
     );
     const runsAfterSecondTick = await handle.db
       .select()

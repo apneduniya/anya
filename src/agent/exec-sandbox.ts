@@ -255,7 +255,11 @@ export async function resolveExecSandbox(
       ? await listShellEligibleCredentials(db, scope)
       : [];
 
-  const envVars: { name: string; mode: string; injectHosts: readonly string[] }[] = [];
+  const envVars: {
+    name: string;
+    mode: string;
+    injectHosts: readonly string[];
+  }[] = [];
   // Ambient secrets stripped first, so a shell-eligible broker credential
   // below can still be set normally — the two lists don't overlap in
   // practice (broker credential names are operator-chosen account names,

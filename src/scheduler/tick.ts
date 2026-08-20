@@ -33,7 +33,10 @@
  */
 import { Cron } from "croner";
 import type { Db } from "../db/index.js";
-import { runAutomationTurn, type AutomationTurnDeps } from "../agent/automation-turn.js";
+import {
+  runAutomationTurn,
+  type AutomationTurnDeps,
+} from "../agent/automation-turn.js";
 import {
   claimEvent,
   claimOnceRun,
@@ -117,7 +120,10 @@ export async function computeNextAutomationWake(
       if (!Number.isNaN(at.getTime())) candidate = at;
     } else if ("cron" in config) {
       try {
-        candidate = nextScheduledRun(config.cron, automation.lastRunAt ?? automation.createdAt);
+        candidate = nextScheduledRun(
+          config.cron,
+          automation.lastRunAt ?? automation.createdAt,
+        );
       } catch {
         candidate = null; // an invalid cron here is `findDue`'s own problem to log; this just skips it
       }
@@ -198,7 +204,8 @@ export const automationsTickSource: TickSource = {
           if (Number.isNaN(at.getTime()) || at > now) continue;
           due.push({
             claim: () => claimOnceRun(deps.db, deps.clock, automation.id),
-            fire: () => runOneFiring(deps, automation, null, "One-time run", null),
+            fire: () =>
+              runOneFiring(deps, automation, null, "One-time run", null),
           });
           continue;
         }
@@ -228,7 +235,8 @@ export const automationsTickSource: TickSource = {
               automation.id,
               automation.lastRunAt,
             ),
-          fire: () => runOneFiring(deps, automation, null, "Scheduled run", null),
+          fire: () =>
+            runOneFiring(deps, automation, null, "Scheduled run", null),
         });
         continue;
       }

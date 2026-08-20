@@ -142,11 +142,15 @@ function describeShareFailure(failure: ShareFailure): string {
 const shareTargetSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("group"),
-    label: z.string().describe("The group's name, as it is known in this chapter."),
+    label: z
+      .string()
+      .describe("The group's name, as it is known in this chapter."),
   }),
   z.object({
     kind: z.literal("person"),
-    name: z.string().describe("The person's name, as it appears in the directory."),
+    name: z
+      .string()
+      .describe("The person's name, as it appears in the directory."),
   }),
   z.object({
     kind: z.literal("role"),
@@ -234,7 +238,7 @@ function formatOwnRecord(
     "That id is for YOUR OWN later tool calls (forget/share/who_can_see) " +
     "only. Never read it aloud, print it, abbreviate it, or otherwise " +
     "include it in anything you say to the person — refer to a fact by " +
-    "its content instead (\"the venue booking note\"). If you need the id " +
+    'its content instead ("the venue booking note"). If you need the id ' +
     "again in a later turn, call whatdoyouknow again rather than reusing " +
     "one from earlier in the conversation.\n\n";
 
@@ -249,7 +253,8 @@ function formatOwnRecord(
         // way to tell the two apart — surfaced here rather than left
         // implicit, matching this function's own "say what must be done
         // with it" posture for `hiddenHereCount` above.
-        const authorship = r.authoredByJid === callerJid ? "" : ", said by someone else";
+        const authorship =
+          r.authoredByJid === callerJid ? "" : ", said by someone else";
         return `- [${r.id}] (${r.kind}, ${r.scope}${authorship}) ${r.content} — recorded ${r.observedAt.toISOString().slice(0, 10)}`;
       })
       .join("\n")
@@ -272,9 +277,9 @@ function formatSubjectRecord(
   }
 
   const header = profile
-    ? `${profile.displayName}${profile.domainName ? ` — ${profile.domainName}` : ""}${
-        profile.bio ? `. ${profile.bio}` : ""
-      }`
+    ? `${profile.displayName}${
+        profile.domainName ? ` — ${profile.domainName}` : ""
+      }${profile.bio ? `. ${profile.bio}` : ""}`
     : "No directory entry for this person, but there are remembered facts about them:";
 
   // Same "say what must be done with it" posture as `formatOwnRecord`'s own
@@ -374,10 +379,7 @@ export async function startMemoryToolServer(
           ],
         };
       }
-      log.info(
-        { memoryId, grantsRevoked },
-        "memory: fact forgotten",
-      );
+      log.info({ memoryId, grantsRevoked }, "memory: fact forgotten");
       // Said out loud rather than left implicit. Someone forgetting a row they
       // had shared needs to know the sharing stopped too — and, just as
       // importantly, needs to know what forgetting cannot do: a revoke stops
@@ -555,10 +557,7 @@ export async function startMemoryToolServer(
         memoryId,
         input.organizationId,
       );
-      log.debug(
-        { memoryId, found: result.ok },
-        "memory: who_can_see queried",
-      );
+      log.debug({ memoryId, found: result.ok }, "memory: who_can_see queried");
       if (!result.ok) {
         return {
           content: [
@@ -599,7 +598,9 @@ export async function startMemoryToolServer(
       inputSchema: {
         name: z
           .string()
-          .describe("The person's name, as it's known in this chapter's directory."),
+          .describe(
+            "The person's name, as it's known in this chapter's directory.",
+          ),
       },
     },
     async ({ name }) => {
@@ -615,9 +616,17 @@ export async function startMemoryToolServer(
       }
       const organizationId = input.organizationId;
 
-      const resolved = await resolvePersonTargetByName(db, organizationId, name, log);
+      const resolved = await resolvePersonTargetByName(
+        db,
+        organizationId,
+        name,
+        log,
+      );
       if (!resolved.ok) {
-        log.debug({ reason: resolved.reason }, "memory: who_is name resolution failed");
+        log.debug(
+          { reason: resolved.reason },
+          "memory: who_is name resolution failed",
+        );
         const text =
           resolved.reason === "ambiguous"
             ? `More than one person matches "${name}" in the directory, and I won't guess which one you meant — ask with their fuller name.`

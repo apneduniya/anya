@@ -20,7 +20,11 @@ describe("createSchedulerWaker", () => {
 
   it("fires onWake after the requested delay", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     waker.wakeAt(new Date(Date.now() + 5000));
     vi.advanceTimersByTime(4999);
@@ -31,7 +35,11 @@ describe("createSchedulerWaker", () => {
 
   it("clamps a past or near-immediate target to the minimum delay floor, never zero", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     waker.wakeAt(new Date(Date.now() - 10_000)); // already overdue
     vi.advanceTimersByTime(1);
@@ -42,7 +50,11 @@ describe("createSchedulerWaker", () => {
 
   it("wakeNow behaves exactly like wakeAt(now)", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     waker.wakeNow();
     vi.advanceTimersByTime(500);
@@ -51,7 +63,11 @@ describe("createSchedulerWaker", () => {
 
   it("never pushes an already-armed sooner wake-up later", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     waker.wakeAt(new Date(Date.now() + 1000)); // armed for +1000ms
     waker.wakeAt(new Date(Date.now() + 10_000)); // later — must be ignored
@@ -62,7 +78,11 @@ describe("createSchedulerWaker", () => {
 
   it("pulls an already-armed later wake-up forward when a sooner one arrives", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     waker.wakeAt(new Date(Date.now() + 10_000));
     waker.wakeAt(new Date(Date.now() + 1000)); // sooner — must win
@@ -75,7 +95,11 @@ describe("createSchedulerWaker", () => {
 
   it("stop() cancels a pending wake-up and onWake never fires", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     waker.wakeAt(new Date(Date.now() + 1000));
     waker.stop();
@@ -84,7 +108,11 @@ describe("createSchedulerWaker", () => {
   });
 
   it("stop() is idempotent — calling it with nothing armed does not throw", () => {
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake: vi.fn() });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake: vi.fn(),
+    });
     expect(() => {
       waker.stop();
       waker.stop();
@@ -93,7 +121,11 @@ describe("createSchedulerWaker", () => {
 
   it("can be re-armed after firing — supports repeated wake cycles, not just once", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     waker.wakeAt(new Date(Date.now() + 1000));
     vi.advanceTimersByTime(1000);
@@ -106,7 +138,11 @@ describe("createSchedulerWaker", () => {
 
   it("a wake-up requested exactly equal to the currently-armed time is a no-op, not a re-arm", () => {
     const onWake = vi.fn();
-    const waker = createSchedulerWaker({ clock: systemClock, log: fakeLogger, onWake });
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: fakeLogger,
+      onWake,
+    });
 
     const at = new Date(Date.now() + 3000);
     waker.wakeAt(at);

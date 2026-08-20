@@ -98,7 +98,12 @@ describe("credential broker (live)", () => {
     });
 
     await expect(
-      retrieveCredential(handle.db, "a-completely-wrong-key", scope, "test-account-3"),
+      retrieveCredential(
+        handle.db,
+        "a-completely-wrong-key",
+        scope,
+        "test-account-3",
+      ),
     ).rejects.toThrow();
   });
 
@@ -192,7 +197,9 @@ describe("credential broker (live)", () => {
     const entry = list.find((c) => c.accountName === "test-account-6");
     expect(entry).toBeDefined();
     expect(entry?.createdByJid).toBe(owner);
-    expect(JSON.stringify(list)).not.toContain("should-never-appear-in-a-listing");
+    expect(JSON.stringify(list)).not.toContain(
+      "should-never-appear-in-a-listing",
+    );
   });
 
   it("two different scopes' credentials under the same account name don't collide", async () => {
@@ -219,10 +226,20 @@ describe("credential broker (live)", () => {
       });
 
       expect(
-        await retrieveCredential(handle.db, ENCRYPTION_KEY, scopeA, "shared-name"),
+        await retrieveCredential(
+          handle.db,
+          ENCRYPTION_KEY,
+          scopeA,
+          "shared-name",
+        ),
       ).toBe("value-for-a");
       expect(
-        await retrieveCredential(handle.db, ENCRYPTION_KEY, scopeB, "shared-name"),
+        await retrieveCredential(
+          handle.db,
+          ENCRYPTION_KEY,
+          scopeB,
+          "shared-name",
+        ),
       ).toBe("value-for-b");
     } finally {
       await handle.db
@@ -290,7 +307,6 @@ describe("credential broker (live)", () => {
     return { insertIssued, transaction, release };
   }
 
-
   it("storeCredential itself surfaces BrokerCredentialConflictError, not a raw PostgresError, when it collides with an uncommitted concurrent insert", async () => {
     // Same deterministic collision as above, but the losing side calls
     // through `storeCredential` itself — proves `isActiveCredentialConflict`'s
@@ -302,9 +318,17 @@ describe("credential broker (live)", () => {
     const scopeKey = `private:${owner}`;
     const accountName = `race-test-b-${randomUUID()}`;
 
-    const clientA = postgres(config.databaseUrl, { max: 1, onnotice: () => {} });
+    const clientA = postgres(config.databaseUrl, {
+      max: 1,
+      onnotice: () => {},
+    });
     try {
-      const a = beginHeldTransaction(clientA, scopeKey, accountName, "irrelevant-a");
+      const a = beginHeldTransaction(
+        clientA,
+        scopeKey,
+        accountName,
+        "irrelevant-a",
+      );
       // storeCredential only starts once A's insert is genuinely issued
       // (uncommitted) — the same ordering guarantee as the test above,
       // ensuring storeCredential's own insert is the one forced to block

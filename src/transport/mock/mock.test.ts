@@ -149,7 +149,12 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     });
 
     expect(transport.replyableMessages).toEqual([
-      { id: expect.any(String), chatId: groupJid, isFromMe: false, text: "hello" },
+      {
+        id: expect.any(String),
+        chatId: groupJid,
+        isFromMe: false,
+        text: "hello",
+      },
     ]);
   });
 

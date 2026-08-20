@@ -136,7 +136,10 @@ export async function loadRecentAnyaMessages(
     .select({ kind: messages.kind, body: messages.body })
     .from(messages)
     .where(
-      and(eq(messages.chatId, chatId), eq(messages.senderJid, ANYA_CONTACT_JID)),
+      and(
+        eq(messages.chatId, chatId),
+        eq(messages.senderJid, ANYA_CONTACT_JID),
+      ),
     )
     .orderBy(desc(messages.sentAt))
     .limit(LOOKBACK_LIMIT);
@@ -199,12 +202,16 @@ export function computeExpressionBudget(
  * line if the model uses a suppressed marker anyway. */
 export function buildExpressionDirective(budget: ExpressionBudget): string {
   const line = (label: string, allowed: boolean): string =>
-    `- ${label}: ${allowed ? "available" : "not available this turn — used too recently in this chat"}`;
+    `- ${label}: ${
+      allowed
+        ? "available"
+        : "not available this turn — used too recently in this chat"
+    }`;
   const lines = [
     "[Expression availability this turn — computed by the system, not a request:",
     line("sticker", budget.stickerAllowed),
     line('"waku waku" / "~nya"', budget.catchphraseAllowed),
-    line("telepathy gag (👁️👁️ / \"Anya knows\")", budget.telepathyGagAllowed),
+    line('telepathy gag (👁️👁️ / "Anya knows")', budget.telepathyGagAllowed),
   ];
   if (budget.recentlyUsedEmoji.length > 0) {
     lines.push(
@@ -271,8 +278,10 @@ export function enforceExpressionBudget(
   budget: ExpressionBudget,
 ): { readonly text: string; readonly sticker: StickerMood | null } {
   let result = text;
-  if (!budget.catchphraseAllowed) result = stripPhrase(result, CATCHPHRASE_PATTERN);
-  if (!budget.telepathyGagAllowed) result = stripPhrase(result, TELEPATHY_GAG_PATTERN);
+  if (!budget.catchphraseAllowed)
+    result = stripPhrase(result, CATCHPHRASE_PATTERN);
+  if (!budget.telepathyGagAllowed)
+    result = stripPhrase(result, TELEPATHY_GAG_PATTERN);
   // A single emoji character, not a phrase — remove just that character
   // wherever it appears, never the surrounding words (unlike the two
   // phrase-strips above, an emoji tic is rarely the only content of the

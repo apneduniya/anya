@@ -92,7 +92,13 @@ describe("resolveDefaultProvider", () => {
 
   it("fails loudly at boot when neither path is available", async () => {
     await expect(
-      resolveDefaultProvider("", log, null, cliUnusable, checkPermissionModeSafe),
+      resolveDefaultProvider(
+        "",
+        log,
+        null,
+        cliUnusable,
+        checkPermissionModeSafe,
+      ),
     ).rejects.toBeInstanceOf(NoUsableClaudeProviderError);
   });
 

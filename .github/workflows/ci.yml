@@ -1,0 +1,112 @@
+# Phase 1 of this repo's CI/CD: the verification gate. Nothing here deploys,
+# publishes, or writes to the repository — see permissions below.
+#
+# Runs exactly the four commands agents/workflows/testing.md already calls the
+# blocking tiers, plus a build. Deliberately NOT here:
+#
+#   - `pnpm test:live`. testing.md is explicit ("Live third-party APIs in CI.
+#     Fixtures in CI, live suite run by hand") and it needs a real Postgres and
+#     a paired WhatsApp session, neither of which belongs in a PR gate.
+#   - `pnpm check:pipedream-annotations`. It runs `tsx --env-file=.env`, so it
+#     cannot start without real credentials on disk.
+#   - `pnpm mock:whatsapp`. An interactive REPL for a human, not a check.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Manual runs are useful for confirming a red gate is genuinely fixed on a
+  # branch without pushing an empty commit to trigger it.
+  workflow_dispatch:
+
+# Read-only. This workflow has no reason to touch the repository, and a token
+# that cannot write is the cheapest possible mitigation for anything that ever
+# goes wrong inside a third-party action here.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Superseded PR runs are wasted minutes; superseded pushes to main are not —
+  # every commit on the release line should have its own recorded result, so a
+  # bisect later has something to read.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    # The whole suite runs in well under a minute locally (613 tests in ~4.5s).
+    # Ten minutes is a hang detector, not a budget.
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # pnpm/action-setup, NOT the newer pnpm/setup: that action "must resolve
+      # to pnpm v11 or newer" (its own action.yml), and package.json pins
+      # `pnpm@10.28.2`. Reading the version from packageManager rather than
+      # hardcoding it here keeps CI and `corepack` on a developer machine from
+      # ever disagreeing about which pnpm built the lockfile.
+      - uses: pnpm/action-setup@v6
+
+      # Order matters: setup-node's `cache: pnpm` shells out to pnpm to locate
+      # the store directory, so pnpm has to exist by the time this runs.
+      # node-version-file over a literal, for the same single-source-of-truth
+      # reason as pnpm above — .node-version is what the repo already pins
+      # (24.14.0) and what a local `fnm`/`nvm` reads.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      # --frozen-lockfile makes dependency drift a build failure rather than a
+      # silent resolution. Note vendor/rocky-proxy is a `file:` dependency and
+      # IS committed (ADR 0010, vendor/rocky-proxy/README.md) — this install
+      # would fail immediately without it, which is the intended signal if it
+      # ever stops being committed.
+      - name: Install
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      # Every gate below runs even after an earlier gate failed, so one red run
+      # tells you everything that is wrong in one read rather than one thing per
+      # push. Two subtleties, both load-bearing:
+      #
+      #   - `!cancelled()` rather than `always()`, so a run superseded by the
+      #     concurrency group above stops promptly instead of grinding on.
+      #   - `steps.install.outcome == 'success'` is NOT redundant. Adding any
+      #     `if:` removes the implicit `success()` that GitHub would otherwise
+      #     apply, so without it a failed install — lockfile drift, or a missing
+      #     vendor/rocky-proxy, i.e. exactly the signal the install step exists
+      #     to give — would run all five gates against an absent node_modules
+      #     and bury the one real message under five command-not-found ones.
+      - name: Format
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm format:check
+
+      # `pnpm exec oxlint` rather than `pnpm lint`, only to add --format=github,
+      # which turns findings into inline annotations on the PR diff. Kept
+      # otherwise identical to the `lint` script. --deny-warnings because a
+      # warning nobody is forced to look at is a warning that accumulates
+      # forever; the repo is currently clean at this level, so the cost of
+      # holding the line is zero.
+      - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm exec oxlint . --format=github --deny-warnings
+
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm typecheck
+
+      - name: Test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm test
+
+      # Last, because it is the slowest and the least likely to fail on its own
+      # once typecheck has passed — but not therefore redundant: tsup resolves
+      # and bundles, and has its own ways to break that `tsc --noEmit` cannot
+      # see.
+      - name: Build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm build

@@ -68,7 +68,10 @@ describe("create_document", () => {
       whatsapp: null,
       log: testLog,
     });
-    const client = new Client({ name: "automation-output-test", version: "1.0.0" });
+    const client = new Client({
+      name: "automation-output-test",
+      version: "1.0.0",
+    });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
     await client.connect(
       transport as unknown as Parameters<typeof client.connect>[0],
@@ -81,7 +84,9 @@ describe("create_document", () => {
     });
     const text = Array.isArray(result.content)
       ? result.content
-          .map((p) => (typeof p === "object" && p && "text" in p ? String(p.text) : ""))
+          .map((p) =>
+            typeof p === "object" && p && "text" in p ? String(p.text) : "",
+          )
           .join("")
       : "";
     expect(text.toLowerCase()).toContain("recorded");
@@ -115,14 +120,23 @@ describe("create_document", () => {
       whatsapp: null,
       log: testLog,
     });
-    const client = new Client({ name: "automation-output-test-2", version: "1.0.0" });
+    const client = new Client({
+      name: "automation-output-test-2",
+      version: "1.0.0",
+    });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
     await client.connect(
       transport as unknown as Parameters<typeof client.connect>[0],
     );
 
-    await client.callTool({ name: "create_document", arguments: { content: "first" } });
-    await client.callTool({ name: "create_document", arguments: { content: "second" } });
+    await client.callTool({
+      name: "create_document",
+      arguments: { content: "first" },
+    });
+    await client.callTool({
+      name: "create_document",
+      arguments: { content: "second" },
+    });
     expect(createdMemoryIds).toHaveLength(2);
 
     await client.close();
@@ -191,7 +205,10 @@ describe("post_to_group", () => {
       whatsapp: null,
       log: testLog,
     });
-    const client = new Client({ name: "post-to-group-absent-test", version: "1.0.0" });
+    const client = new Client({
+      name: "post-to-group-absent-test",
+      version: "1.0.0",
+    });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
     await client.connect(
       transport as unknown as Parameters<typeof client.connect>[0],

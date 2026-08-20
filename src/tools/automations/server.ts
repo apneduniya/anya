@@ -77,15 +77,21 @@ export interface AutomationsToolServerInput {
 const shareTargetSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("group"),
-    label: z.string().describe("The group's name, exactly as known in this chapter."),
+    label: z
+      .string()
+      .describe("The group's name, exactly as known in this chapter."),
   }),
   z.object({
     kind: z.literal("person"),
-    name: z.string().describe("The person's name, as it appears in the directory."),
+    name: z
+      .string()
+      .describe("The person's name, as it appears in the directory."),
   }),
   z.object({
     kind: z.literal("role"),
-    slug: z.string().describe('A role tier\'s slug, e.g. "core" or "domain_lead".'),
+    slug: z
+      .string()
+      .describe('A role tier\'s slug, e.g. "core" or "domain_lead".'),
   }),
 ]);
 
@@ -104,7 +110,7 @@ const triggerSchema = z.discriminatedUnion("kind", [
       .string()
       .describe(
         "An absolute ISO 8601 timestamp. Fires exactly once, then stops — never recurs. If the " +
-          "person said something relative (\"in 2 hours\", \"tomorrow at 9am\"), resolve it to an " +
+          'person said something relative ("in 2 hours", "tomorrow at 9am"), resolve it to an ' +
           "absolute timestamp yourself, using the current time and the chapter's timezone, before " +
           "calling this — never pass the relative phrase through as-is.",
       ),
@@ -188,7 +194,11 @@ async function resolveShareTargets(
       }
       subjects.push({ kind: "person", jid: resolved.contactJid });
     } else {
-      const resolved = await resolveRoleTierBySlug(db, organizationId, target.slug);
+      const resolved = await resolveRoleTierBySlug(
+        db,
+        organizationId,
+        target.slug,
+      );
       if (!resolved) {
         return {
           ok: false,
@@ -211,7 +221,8 @@ function describeTrigger(config: AutomationTriggerConfig): string {
 export async function startAutomationsToolServer(
   input: AutomationsToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId, groupJids, log, scheduleWaker } = input;
+  const { db, callerJid, organizationId, groupJids, log, scheduleWaker } =
+    input;
   const mcp = new McpServer({
     name: AUTOMATIONS_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -227,7 +238,9 @@ export async function startAutomationsToolServer(
         "and who it will be shared with all make sense before calling this, and say so plainly " +
         "to the person first. Never invent an event source tag — ask if they haven't named one.",
       inputSchema: {
-        label: z.string().describe("A short human label, e.g. \"Sponsor doc automation\"."),
+        label: z
+          .string()
+          .describe('A short human label, e.g. "Sponsor doc automation".'),
         trigger: triggerSchema,
         instructions: z
           .string()
@@ -391,7 +404,10 @@ export async function startAutomationsToolServer(
           }
           triggerConfig = {
             source: `watch:${randomUUID()}`,
-            watch: { groupJid: watchGroupJid, keyword: trigger.keyword.trim().toLowerCase() },
+            watch: {
+              groupJid: watchGroupJid,
+              keyword: trigger.keyword.trim().toLowerCase(),
+            },
           };
           triggerKind = "event";
           break;
@@ -464,14 +480,23 @@ export async function startAutomationsToolServer(
       const mine = all.filter((a) => a.ownerJid === callerJid);
       if (mine.length === 0) {
         return {
-          content: [{ type: "text", text: "You don't have any active automations right now." }],
+          content: [
+            {
+              type: "text",
+              text: "You don't have any active automations right now.",
+            },
+          ],
         };
       }
 
       const allShareJids = mine.flatMap((a) =>
         a.shareTargets.filter((t) => t.kind === "person").map((t) => t.jid),
       );
-      const displayNames = await loadDisplayNames(db, organizationId, allShareJids);
+      const displayNames = await loadDisplayNames(
+        db,
+        organizationId,
+        allShareJids,
+      );
 
       const lines = await Promise.all(
         mine.map(async (a) => {
@@ -493,7 +518,9 @@ export async function startAutomationsToolServer(
             }),
           );
           const shareSummary =
-            shareDescriptions.length === 0 ? "private, not shared" : shareDescriptions.join(", ");
+            shareDescriptions.length === 0
+              ? "private, not shared"
+              : shareDescriptions.join(", ");
           let postSummary = "";
           if (a.postTarget) {
             const [group] = await db
@@ -512,9 +539,12 @@ export async function startAutomationsToolServer(
   mcp.registerTool(
     "revoke_automation" satisfies (typeof AUTOMATIONS_TOOL_NAMES)[number],
     {
-      description: "Revokes one of the requester's own automations — it stops firing immediately.",
+      description:
+        "Revokes one of the requester's own automations — it stops firing immediately.",
       inputSchema: {
-        automationId: z.string().describe("The automation's id, from list_automations."),
+        automationId: z
+          .string()
+          .describe("The automation's id, from list_automations."),
       },
     },
     async ({ automationId }) => {

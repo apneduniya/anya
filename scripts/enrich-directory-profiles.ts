@@ -65,12 +65,30 @@ const SOCIAL_PATTERNS: readonly SocialPattern[] = [
   {
     platform: "instagram",
     regex: /(?:https?:\/\/)?(?:www\.)?instagram\.com\/([a-zA-Z0-9_.]+)/gi,
-    reserved: new Set(["p", "reel", "reels", "stories", "explore", "accounts", "direct", "tv"]),
+    reserved: new Set([
+      "p",
+      "reel",
+      "reels",
+      "stories",
+      "explore",
+      "accounts",
+      "direct",
+      "tv",
+    ]),
   },
   {
     platform: "twitter",
     regex: /(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/([a-zA-Z0-9_]+)/gi,
-    reserved: new Set(["status", "home", "explore", "notifications", "messages", "i", "search", "intent"]),
+    reserved: new Set([
+      "status",
+      "home",
+      "explore",
+      "notifications",
+      "messages",
+      "i",
+      "search",
+      "intent",
+    ]),
   },
   {
     platform: "linkedin",
@@ -80,11 +98,21 @@ const SOCIAL_PATTERNS: readonly SocialPattern[] = [
   {
     platform: "github",
     regex: /(?:https?:\/\/)?(?:www\.)?github\.com\/([a-zA-Z0-9_-]+)/gi,
-    reserved: new Set(["orgs", "features", "marketplace", "topics", "collections", "sponsors", "settings"]),
+    reserved: new Set([
+      "orgs",
+      "features",
+      "marketplace",
+      "topics",
+      "collections",
+      "sponsors",
+      "settings",
+    ]),
   },
 ];
 
-function extractSocials(messageBodies: readonly string[]): Record<string, string> {
+function extractSocials(
+  messageBodies: readonly string[],
+): Record<string, string> {
   const found: Record<string, string> = {};
   for (const body of messageBodies) {
     for (const { platform, regex, reserved } of SOCIAL_PATTERNS) {
@@ -134,7 +162,10 @@ async function main(): Promise<void> {
 
   const handle = connect(config.databaseUrl);
   try {
-    const organization = await getOrganization(handle.db, config.organizationSlug);
+    const organization = await getOrganization(
+      handle.db,
+      config.organizationSlug,
+    );
     if (!organization) {
       log.error("no organization seeded — nothing to enrich");
       process.exitCode = 1;
@@ -151,7 +182,10 @@ async function main(): Promise<void> {
       .where(eq(directoryProfiles.organizationId, organization.id));
 
     const bounded = limit !== undefined ? profiles.slice(0, limit) : profiles;
-    log.info({ candidateCount: bounded.length }, "enrich: profiles to consider");
+    log.info(
+      { candidateCount: bounded.length },
+      "enrich: profiles to consider",
+    );
 
     let socialsUpdated = 0;
     let biosUpdated = 0;

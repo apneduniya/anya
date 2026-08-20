@@ -45,7 +45,10 @@ describe("NameResolver", () => {
   it("resolves a raw phone-number-shaped sender name directly", () => {
     const resolver = new NameResolver([], {}, "IN");
     const outcome = resolver.resolve("+91 91234 56789");
-    expect(outcome).toMatchObject({ ok: true, resolved: { via: "raw-number" } });
+    expect(outcome).toMatchObject({
+      ok: true,
+      resolved: { via: "raw-number" },
+    });
   });
 
   it("prefers an explicit override over Contacts and raw-number parsing", () => {

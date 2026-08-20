@@ -218,7 +218,9 @@ describe("createSameSenderContinuationRule", () => {
       checkContinuation?: (
         ...args: Parameters<
           NonNullable<
-            Parameters<typeof createSameSenderContinuationRule>[0]["checkContinuation"]
+            Parameters<
+              typeof createSameSenderContinuationRule
+            >[0]["checkContinuation"]
           >
         >
       ) => Promise<boolean>;
@@ -383,7 +385,8 @@ describe("createReplyToAnyaRule", () => {
         model: "unused",
         thresholdScore: 65,
         cooldown: createChatCooldown(60_000),
-        classify: classify ?? (async () => ({ score: 90, reason: "continuation" })),
+        classify:
+          classify ?? (async () => ({ score: 90, reason: "continuation" })),
       }),
       clock,
       log,
@@ -426,7 +429,10 @@ describe("createReplyToAnyaRule", () => {
   it("has no opinion when the reply quotes a human, not Anya", async () => {
     const verdict = await freshRule()({
       message: message({
-        repliedTo: repliedTo({ isFromMe: false, text: "someone else's message" }),
+        repliedTo: repliedTo({
+          isFromMe: false,
+          text: "someone else's message",
+        }),
       }),
       recentMessageCount: 1,
       recordedMessageIds: ["msg-1"],

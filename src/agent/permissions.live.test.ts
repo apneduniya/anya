@@ -307,9 +307,9 @@ describe("buildPermissionHandler", () => {
     // later, still-different call either — "consumed" is the only state
     // `resolveConfirmation`'s own guard allows a transition from
     // `"approved"`, so that's what this uses, not `"expired"`.
-    const stillApproved = await handle.db.query.pendingConfirmations.findFirst(
-      { where: eq(pendingConfirmations.id, open.id) },
-    );
+    const stillApproved = await handle.db.query.pendingConfirmations.findFirst({
+      where: eq(pendingConfirmations.id, open.id),
+    });
     expect(stillApproved?.resolvedAs).toBe("consumed");
 
     // A call with the CORRECT, matching arguments — after the mismatch was
@@ -547,8 +547,8 @@ describe("the confirmation row is readable after the fact", () => {
     // needs it.
     expect(row?.description).not.toContain("memoryId");
     expect(row?.description).not.toContain("abc-123");
-    expect(
-      (row?.inputSnapshot as { memoryId?: string } | null)?.memoryId,
-    ).toBe("abc-123");
+    expect((row?.inputSnapshot as { memoryId?: string } | null)?.memoryId).toBe(
+      "abc-123",
+    );
   });
 });

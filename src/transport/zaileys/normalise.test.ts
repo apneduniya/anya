@@ -183,7 +183,10 @@ describe("toInboundMessage", () => {
 describe("toMentionedJids", () => {
   it("maps every raw string through toJid", () => {
     expect(
-      toMentionedJids(["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"]),
+      toMentionedJids([
+        "919876543210@s.whatsapp.net",
+        "919000000001@s.whatsapp.net",
+      ]),
     ).toEqual(["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"]);
   });
 
@@ -315,7 +318,9 @@ describe("toInboundDelete", () => {
   });
 
   it("converts the epoch-ms timestamp to a Date", () => {
-    const event = toInboundDelete(deleteFixture({ timestamp: 1_755_000_000_000 }));
+    const event = toInboundDelete(
+      deleteFixture({ timestamp: 1_755_000_000_000 }),
+    );
     expect(event?.deletedAt).toEqual(new Date(1_755_000_000_000));
   });
 });
@@ -431,7 +436,12 @@ describe("toInboundVoiceNote", () => {
   it("returns null for a non-audio chatType, even with ptt: true present", () => {
     expect(
       toInboundVoiceNote("text", {
-        media: { type: "audio", mimetype: "audio/ogg", ptt: true, buffer: download },
+        media: {
+          type: "audio",
+          mimetype: "audio/ogg",
+          ptt: true,
+          buffer: download,
+        },
       }),
     ).toBeNull();
   });
@@ -465,7 +475,12 @@ describe("toInboundVoiceNote", () => {
 
   it("defaults sizeBytes to null when the vendor omits fileSize", () => {
     const voiceNote = toInboundVoiceNote("audio", {
-      media: { type: "audio", mimetype: "audio/ogg", ptt: true, buffer: download },
+      media: {
+        type: "audio",
+        mimetype: "audio/ogg",
+        ptt: true,
+        buffer: download,
+      },
     });
     expect(voiceNote?.sizeBytes).toBeNull();
   });
@@ -681,7 +696,11 @@ describe("extractReadReceiptKey", () => {
   it("extracts remoteJid/id via message().key for a well-formed DM, with a null participant", () => {
     const key = extractReadReceiptKey({
       message: () => ({
-        key: { remoteJid: "919876543210@s.whatsapp.net", id: "3EB0ABC123", fromMe: false },
+        key: {
+          remoteJid: "919876543210@s.whatsapp.net",
+          id: "3EB0ABC123",
+          fromMe: false,
+        },
       }),
     });
     expect(key).toEqual({
@@ -743,7 +762,11 @@ describe("toInboundMessage — readReceiptKey field", () => {
   it("carries a well-formed key through from raw.message().key", () => {
     const message = toInboundMessage(fixture(), {
       message: () => ({
-        key: { remoteJid: "120363012345678901@g.us", id: "3EB0ABC123", fromMe: false },
+        key: {
+          remoteJid: "120363012345678901@g.us",
+          id: "3EB0ABC123",
+          fromMe: false,
+        },
       }),
     });
     expect(message?.readReceiptKey).toEqual({

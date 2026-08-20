@@ -80,7 +80,10 @@ const { values: args } = parseArgs({
     chat: { type: "string" },
     "chat-label": { type: "string" },
     "contacts-json": { type: "string" },
-    "contacts-cache": { type: "string", default: ".anya-import-cache/contacts.json" },
+    "contacts-cache": {
+      type: "string",
+      default: ".anya-import-cache/contacts.json",
+    },
     "skip-contacts-lookup": { type: "boolean", default: false },
     overrides: { type: "string" },
     "self-phone": { type: "string" },
@@ -213,7 +216,8 @@ async function main(): Promise<void> {
     beforeCutoff !== undefined
       ? parsed.filter((m) => m.sentAt < beforeCutoff)
       : parsed;
-  const bounded = limit !== undefined ? withinCutoff.slice(0, limit) : withinCutoff;
+  const bounded =
+    limit !== undefined ? withinCutoff.slice(0, limit) : withinCutoff;
   if (beforeCutoff !== undefined) {
     log.info(
       {
@@ -235,9 +239,14 @@ async function main(): Promise<void> {
   // ── Contact resolution ──────────────────────────────────────────────────
   let contactEntries: readonly ContactEntry[] = [];
   if (args["contacts-json"]) {
-    contactEntries = readJsonFile(args["contacts-json"], z.array(contactEntrySchema));
+    contactEntries = readJsonFile(
+      args["contacts-json"],
+      z.array(contactEntrySchema),
+    );
   } else if (!args["skip-contacts-lookup"]) {
-    const cachePath = resolvePath(args["contacts-cache"] ?? ".anya-import-cache/contacts.json");
+    const cachePath = resolvePath(
+      args["contacts-cache"] ?? ".anya-import-cache/contacts.json",
+    );
     if (existsSync(cachePath)) {
       contactEntries = readJsonFile(cachePath, z.array(contactEntrySchema));
       log.info({ cachePath }, "import: loaded cached Contacts export");
@@ -337,7 +346,10 @@ async function main(): Promise<void> {
   // ── DB-backed phase ──────────────────────────────────────────────────────
   const handle = connect(config.databaseUrl);
   try {
-    const organization = await getOrganization(handle.db, config.organizationSlug);
+    const organization = await getOrganization(
+      handle.db,
+      config.organizationSlug,
+    );
     if (!organization) {
       log.warn(
         "import: no organization seeded (pnpm seed:org) — messages will still " +
@@ -348,7 +360,9 @@ async function main(): Promise<void> {
     let chatId: Jid;
     if (args["chat-label"]) {
       if (!organization) {
-        usageError("--chat-label requires a seeded organization; use --chat <jid> instead");
+        usageError(
+          "--chat-label requires a seeded organization; use --chat <jid> instead",
+        );
       }
       const target = await resolveGroupTargetByLabel(
         handle.db,
@@ -357,7 +371,13 @@ async function main(): Promise<void> {
         log,
       );
       if (!target.ok) {
-        usageError(`--chat-label "${args["chat-label"]}" ${target.reason === "ambiguous" ? "matched more than one group" : "matched no configured group"}`);
+        usageError(
+          `--chat-label "${args["chat-label"]}" ${
+            target.reason === "ambiguous"
+              ? "matched more than one group"
+              : "matched no configured group"
+          }`,
+        );
       }
       chatId = target.group.jid;
     } else {
@@ -474,9 +494,14 @@ async function main(): Promise<void> {
       { messageCount: inserted.length, model: config.model.cheap, concurrency },
       "import: starting memory-extraction pass over newly-inserted messages",
     );
-    const embedder = createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log });
+    const embedder = createOpenAiEmbedder(
+      { apiKey: config.model.openaiApiKey },
+      { log },
+    );
     const configuredGroupJids = organization
-      ? new Set((await getChapterGroups(handle.db, organization.id, log)).keys())
+      ? new Set(
+          (await getChapterGroups(handle.db, organization.id, log)).keys(),
+        )
       : new Set<string>();
 
     let processed = 0;
@@ -498,9 +523,13 @@ async function main(): Promise<void> {
         },
       );
       processed++;
-      extracted += outcome.replaced.length > 0 || outcome.kept.length > 0 ? 1 : 0;
+      extracted +=
+        outcome.replaced.length > 0 || outcome.kept.length > 0 ? 1 : 0;
       if (processed % 100 === 0) {
-        log.info({ processed, total: inserted.length }, "import: extraction progress");
+        log.info(
+          { processed, total: inserted.length },
+          "import: extraction progress",
+        );
       }
     });
 

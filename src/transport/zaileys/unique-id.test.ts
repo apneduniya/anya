@@ -85,9 +85,9 @@ describe("computeZaileysUniqueId", () => {
 
   it("differs when remoteJid differs", () => {
     const base = { id: "3EB0ABC123", fromMe: false };
-    expect(
-      computeZaileysUniqueId({ ...base, remoteJid: "aaa@g.us" }),
-    ).not.toBe(computeZaileysUniqueId({ ...base, remoteJid: "bbb@g.us" }));
+    expect(computeZaileysUniqueId({ ...base, remoteJid: "aaa@g.us" })).not.toBe(
+      computeZaileysUniqueId({ ...base, remoteJid: "bbb@g.us" }),
+    );
   });
 
   it("differs when id differs", () => {
@@ -107,7 +107,7 @@ describe("computeZaileysUniqueId", () => {
     );
   });
 
-  it("treats null remoteJid/id the same as absent — matches zaileys' own ?? \"\" fallback", () => {
+  it('treats null remoteJid/id the same as absent — matches zaileys\' own ?? "" fallback', () => {
     const withNull = computeZaileysUniqueId({
       remoteJid: null,
       id: null,

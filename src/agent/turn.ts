@@ -16,10 +16,7 @@ import {
   resolveDisallowedBuiltinTools,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
-import {
-  buildShellInstruction,
-  resolveExecSandbox,
-} from "./exec-sandbox.js";
+import { buildShellInstruction, resolveExecSandbox } from "./exec-sandbox.js";
 import { checkUsageCap, usageWarningLine } from "../usage/cap.js";
 import { recordUsage } from "../usage/repository.js";
 import { computeTranscriptionCostUsd } from "../usage/pricing.js";
@@ -235,7 +232,9 @@ export interface RunTurnDeps {
    * cannot install, log out of, or safely assume a particular shape for —
    * same reasoning as `agent/rocky/index.ts`'s own injectable
    * `checkPermissionMode` parameter on `resolveDefaultProvider`. */
-  readonly checkClaudePermissionMode?: typeof checkClaudePermissionMode | undefined;
+  readonly checkClaudePermissionMode?:
+    | typeof checkClaudePermissionMode
+    | undefined;
   /** `config.whatsapp.sessionDir` — the dedicated SIM's live login, on disk.
    * Only real consumer today is `exec-sandbox.ts`'s deny list (2026-08-19):
    * `resolveExecSandbox` needs the *actual* configured path, not a
@@ -500,7 +499,9 @@ export async function runTurn(
     };
   }
   const effectiveText =
-    voiceNoteOutcome.kind === "transcribed" ? voiceNoteOutcome.text : input.text;
+    voiceNoteOutcome.kind === "transcribed"
+      ? voiceNoteOutcome.text
+      : input.text;
   if (voiceNoteOutcome.kind === "transcribed") {
     // Best-effort, same posture as every other archival/ledger write in this
     // file: a failure here must never fail a turn that otherwise succeeds.
@@ -931,9 +932,8 @@ export async function runTurn(
   // asker cannot reach this turn's ambient workspace at all
   // (`canAccessWorkspace`) — same "the tool just doesn't exist this turn"
   // posture as the archive server's capability gate above.
-  let browserServer: Awaited<
-    ReturnType<typeof startBrowserToolServer>
-  > | null = null;
+  let browserServer: Awaited<ReturnType<typeof startBrowserToolServer>> | null =
+    null;
   if (deps.browserEnabled) {
     try {
       browserServer = await startBrowserToolServer({
@@ -1022,7 +1022,9 @@ export async function runTurn(
   // handler below both need the same value, and deriving it twice would
   // risk the two drifting (e.g. one reading `turnScope` before a later
   // reassignment this file doesn't have yet, but might).
-  const browserAmbientScope = browserServer ? ambientWorkspaceScope(turnScope) : null;
+  const browserAmbientScope = browserServer
+    ? ambientWorkspaceScope(turnScope)
+    : null;
   // Plan 0005 Phase 4 — `Bash` is re-enabled (removed from `disallowedTools`)
   // only for a turn holding `use_shell`, and only ever with a real,
   // enabled sandbox attached; see `exec-sandbox.ts`'s own header for why
@@ -1157,7 +1159,10 @@ export async function runTurn(
   // the actual guarantee; this directive is a courtesy so the model's own
   // reasoning stays coherent about what's available (see
   // `expression-cooldown.ts`'s doc comment).
-  const recentAnyaMessages = await loadRecentAnyaMessages(deps.db, input.chatId);
+  const recentAnyaMessages = await loadRecentAnyaMessages(
+    deps.db,
+    input.chatId,
+  );
   const expressionBudget = computeExpressionBudget(recentAnyaMessages);
   const systemPrompt = [
     buildSystemPrompt(persona, "chat"),
@@ -1250,7 +1255,9 @@ export async function runTurn(
   // provider because `"claude"` (the *other* registered provider) is the
   // direct API-key path and legitimately needs this key.
   const sessionEnv = {
-    ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
+    ...(deps.claudeConfigDir
+      ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir }
+      : {}),
     ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     ...(execSandbox?.env ?? {}),
   };
@@ -1323,7 +1330,11 @@ export async function runTurn(
     }
     if (state.isError) {
       deps.log.error(
-        { senderJid: input.senderJid, errorDetail: state.errorDetail, usedProvider },
+        {
+          senderJid: input.senderJid,
+          errorDetail: state.errorDetail,
+          usedProvider,
+        },
         "agent: turn ended with a backend-surfaced error event",
       );
     } else {
@@ -1431,9 +1442,11 @@ export async function runTurn(
   // Both markers stripped from the same raw text. Order does not matter — each
   // matches its own pattern — but they must both run, or an unstripped marker
   // reaches the chat as literal `[[...]]` noise.
-  const { text: stickerStripped, sticker: rawSticker } =
-    extractStickerMarker(state.text);
-  const { text: retractStripped, retract } = extractRetractMarker(stickerStripped);
+  const { text: stickerStripped, sticker: rawSticker } = extractStickerMarker(
+    state.text,
+  );
+  const { text: retractStripped, retract } =
+    extractRetractMarker(stickerStripped);
 
   // The hard backstop — applied regardless of whether the model actually
   // heeded `buildExpressionDirective`'s pre-generation directive above. This,

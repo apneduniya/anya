@@ -117,7 +117,7 @@ describe("chunkMessage", () => {
     // The naive fix produced 4 chunks whose first was literally
     // "(1/4) Full list:" — 16 characters where ~4,000 were available.
     expect(chunks).toHaveLength(3);
-    expect(chunks[0]!.length).toBeGreaterThan(3000);
+    expect(chunks[0]?.length ?? 0).toBeGreaterThan(3000);
     // And nothing is lost by hard-cutting the blob.
     expect(chunks.map((c) => c.replace(/^\(\d+\/\d+\) /, "")).join("")).toBe(
       text,

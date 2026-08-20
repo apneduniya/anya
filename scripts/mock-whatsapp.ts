@@ -79,7 +79,10 @@ import { createLogger, systemClock } from "../src/lib/index.js";
 import { ANYA_CONTACT_JID } from "../src/transport/repository.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import type { MockContact, MockGroup } from "../src/transport/mock/index.js";
-import { loadRealContacts, loadRealGroups } from "../src/transport/mock/real-cast.js";
+import {
+  loadRealContacts,
+  loadRealGroups,
+} from "../src/transport/mock/real-cast.js";
 import type { Jid } from "../src/transport/jid.js";
 import {
   mockContacts,
@@ -188,7 +191,10 @@ async function main(): Promise<void> {
   // why mixing the two once real data exists is worth avoiding entirely,
   // not just labelling clearly.
   process.stdout.write("Resolving mock environment...\n");
-  const existingOrganization = await getOrganization(db, config.organizationSlug);
+  const existingOrganization = await getOrganization(
+    db,
+    config.organizationSlug,
+  );
 
   let organization: NonNullable<typeof existingOrganization>;
   let people: readonly MockContact[];
@@ -237,7 +243,8 @@ async function main(): Promise<void> {
   // mode: whoever the real ANYA_ORGANISER_DM_JID names, falling back to the
   // first real person if that JID isn't in this organization's own roster.
   const organiserDm = existingOrganization
-    ? (people.find((p) => p.jid === config.whatsapp.organiserDmJid) ?? people[0])
+    ? (people.find((p) => p.jid === config.whatsapp.organiserDmJid) ??
+      people[0])
     : people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one person");
 
@@ -312,7 +319,20 @@ async function main(): Promise<void> {
     config.messageBatching.debounceMs,
     config.messageBatching.maxWaitMs,
     (group) => {
-      const chatId = group[group.length - 1]!.message.chatId;
+      const last = group.at(-1);
+      // `createMessageBatcher` never flushes an empty group, so this is a type
+      // guard rather than a reachable branch. It logs before returning because
+      // the messages in a flushed group have already been recorded by then: a
+      // bare `return` would drop a turn with no trace, which is worse than the
+      // TypeError the previous `!` would have thrown.
+      if (!last) {
+        log.error(
+          { batchSize: group.length },
+          "batcher flushed an empty group — dropping the turn",
+        );
+        return;
+      }
+      const chatId = last.message.chatId;
       void messageQueue
         .enqueue(chatId, () => processTurnForBatch(messageHandlerDeps, group))
         .catch((err: unknown) => {
@@ -521,7 +541,9 @@ async function main(): Promise<void> {
           }).catch((err: unknown) => {
             process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
           });
-          process.stdout.write("Tick done — check automation_runs / list_automations.\n");
+          process.stdout.write(
+            "Tick done — check automation_runs / list_automations.\n",
+          );
           break;
         }
         case "chat": {

@@ -170,7 +170,10 @@ function sortKeysDeep(value: unknown): unknown {
  * `postTo.label` are untouched, since `withoutDescriptiveFields` only ever
  * deletes a key at the object's own top level, never recursively.
  */
-const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason", "label"]);
+const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set([
+  "reason",
+  "label",
+]);
 
 function withoutDescriptiveFields(input: unknown): unknown {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -320,39 +323,39 @@ async function decide(
       request.toolName === "Bash"
         ? ("write" as const)
         : serverName === MEMORY_MCP_SERVER_NAME
-        ? classifyMemoryTool(bareToolName)
-        : serverName === ARCHIVE_MCP_SERVER_NAME
-          ? classifyArchiveTool(bareToolName)
-          : serverName === ROLES_MCP_SERVER_NAME
-            ? classifyRolesTool(bareToolName)
-            : serverName === CONNECTIONS_MCP_SERVER_NAME
-              ? classifyConnectionsTool(bareToolName)
-              : serverName === AUTOMATIONS_MCP_SERVER_NAME
-                ? classifyAutomationsTool(bareToolName)
-                : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
-                  ? classifyAutomationOutputTool(bareToolName)
-                  : serverName === WORKSPACE_MCP_SERVER_NAME
-                    ? classifyWorkspaceTool(bareToolName)
-                    : serverName === BROWSER_MCP_SERVER_NAME
-                      ? classifyBrowserTool(
-                          bareToolName,
-                          // Unreachable in practice: `permittedTools` only
-                          // ever contains a browser-server tool when the
-                          // server actually mounted, which requires this to
-                          // be non-null (`turn.ts` only sets it once
-                          // `startBrowserToolServer` returned a handle). A
-                          // thrown error here is caught by this handler's
-                          // own outer try/catch and denies the call, so a
-                          // safe "write" fallback costs nothing either way.
-                          deps.browserAmbientScope ?? {
-                            kind: "internal" as const,
-                          },
-                        )
-                      : await classifyPipedreamRequest(
-                          deps.db,
-                          request.toolName,
-                          bareToolName,
-                        );
+          ? classifyMemoryTool(bareToolName)
+          : serverName === ARCHIVE_MCP_SERVER_NAME
+            ? classifyArchiveTool(bareToolName)
+            : serverName === ROLES_MCP_SERVER_NAME
+              ? classifyRolesTool(bareToolName)
+              : serverName === CONNECTIONS_MCP_SERVER_NAME
+                ? classifyConnectionsTool(bareToolName)
+                : serverName === AUTOMATIONS_MCP_SERVER_NAME
+                  ? classifyAutomationsTool(bareToolName)
+                  : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
+                    ? classifyAutomationOutputTool(bareToolName)
+                    : serverName === WORKSPACE_MCP_SERVER_NAME
+                      ? classifyWorkspaceTool(bareToolName)
+                      : serverName === BROWSER_MCP_SERVER_NAME
+                        ? classifyBrowserTool(
+                            bareToolName,
+                            // Unreachable in practice: `permittedTools` only
+                            // ever contains a browser-server tool when the
+                            // server actually mounted, which requires this to
+                            // be non-null (`turn.ts` only sets it once
+                            // `startBrowserToolServer` returned a handle). A
+                            // thrown error here is caught by this handler's
+                            // own outer try/catch and denies the call, so a
+                            // safe "write" fallback costs nothing either way.
+                            deps.browserAmbientScope ?? {
+                              kind: "internal" as const,
+                            },
+                          )
+                        : await classifyPipedreamRequest(
+                            deps.db,
+                            request.toolName,
+                            bareToolName,
+                          );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through
@@ -444,7 +447,11 @@ async function decide(
       inputSnapshot: request.input,
     });
     deps.log.info(
-      { toolName: bareToolName, senderJid: deps.senderJid, chatId: deps.chatId },
+      {
+        toolName: bareToolName,
+        senderJid: deps.senderJid,
+        chatId: deps.chatId,
+      },
       "agent: opened a new write-confirmation, awaiting the human's reply",
     );
 

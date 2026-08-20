@@ -151,25 +151,27 @@ afterAll(async () => {
   await handle.db
     .delete(organizations)
     .where(eq(organizations.id, organizationId));
-  await handle.db.delete(contacts).where(
-    inArray(contacts.jid, [
-      owner,
-      other,
-      roleHolder,
-      personGrantOwner,
-      roleGrantOwner,
-      groupGrantOwner,
-    ]),
-  );
+  await handle.db
+    .delete(contacts)
+    .where(
+      inArray(contacts.jid, [
+        owner,
+        other,
+        roleHolder,
+        personGrantOwner,
+        roleGrantOwner,
+        groupGrantOwner,
+      ]),
+    );
   await handle.close();
 });
 
 describe("canAccessWorkspace — base scope, no grants (live)", () => {
   it("private: owner only, in their own DM", async () => {
     const scope: ResourceScope = { kind: "private", ownerJid: owner };
-    expect(await canAccessWorkspace(handle.db, asker(owner), dm(owner), scope)).toBe(
-      true,
-    );
+    expect(
+      await canAccessWorkspace(handle.db, asker(owner), dm(owner), scope),
+    ).toBe(true);
     expect(
       await canAccessWorkspace(handle.db, asker(other), dm(other), scope),
     ).toBe(false);
@@ -233,7 +235,10 @@ describe("canAccessWorkspace — base scope, no grants (live)", () => {
 
 describe("canAccessWorkspace — grant widening (live)", () => {
   it("a person grant admits exactly that person, in their own DM only", async () => {
-    const scope: ResourceScope = { kind: "private", ownerJid: personGrantOwner };
+    const scope: ResourceScope = {
+      kind: "private",
+      ownerJid: personGrantOwner,
+    };
     const workspaceId = await getOrCreateWorkspaceId(handle.db, scope);
 
     expect(
@@ -262,9 +267,9 @@ describe("canAccessWorkspace — grant widening (live)", () => {
     const workspaceId = await getOrCreateWorkspaceId(handle.db, scope);
 
     const holder = asker(roleHolder, { roleTierIds: new Set([coreTierId]) });
-    expect(await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope)).toBe(
-      false,
-    );
+    expect(
+      await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope),
+    ).toBe(false);
 
     await insertGrant(handle.db, {
       resourceKind: "workspace",
@@ -274,9 +279,9 @@ describe("canAccessWorkspace — grant widening (live)", () => {
       reason: "live test",
     });
 
-    expect(await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope)).toBe(
-      true,
-    );
+    expect(
+      await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope),
+    ).toBe(true);
     // Someone who does not currently hold the tier gets nothing from it.
     const nonHolder = asker(other);
     expect(
@@ -307,7 +312,12 @@ describe("canAccessWorkspace — grant widening (live)", () => {
     // Still not speakable in an unrelated group.
     const otherGroupMember = asker(other, { groupJids: new Set([groupA]) });
     expect(
-      await canAccessWorkspace(handle.db, otherGroupMember, inGroup(groupA), scope),
+      await canAccessWorkspace(
+        handle.db,
+        otherGroupMember,
+        inGroup(groupA),
+        scope,
+      ),
     ).toBe(false);
   });
 

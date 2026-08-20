@@ -25,7 +25,10 @@ import { systemClock } from "../../lib/time.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startAutomationsToolServer } from "./server.js";
-import { createSchedulerWaker, type SchedulerWaker } from "../../scheduler/waker.js";
+import {
+  createSchedulerWaker,
+  type SchedulerWaker,
+} from "../../scheduler/waker.js";
 
 const testLog = createLogger({ level: "silent", pretty: false });
 
@@ -52,7 +55,10 @@ async function startServerAs(
     log: testLog,
     scheduleWaker,
   });
-  const client = new Client({ name: "automations-gate-test", version: "1.0.0" });
+  const client = new Client({
+    name: "automations-gate-test",
+    version: "1.0.0",
+  });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));
   await client.connect(
     transport as unknown as Parameters<typeof client.connect>[0],
@@ -89,7 +95,9 @@ afterAll(async () => {
   await handle.db
     .delete(chapterGroups)
     .where(eq(chapterGroups.organizationId, organizationId));
-  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
+  await handle.db
+    .delete(organizations)
+    .where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, [alice, bob]));
   await handle.close();
 });
@@ -119,7 +127,9 @@ describe("create_automation", () => {
       );
     expect(row?.ownerJid).toBe(alice);
     expect(row?.triggerKind).toBe("schedule");
-    expect(row?.shareTargets).toEqual([{ kind: "group", groupJid: designGroupJid }]);
+    expect(row?.shareTargets).toEqual([
+      { kind: "group", groupJid: designGroupJid },
+    ]);
   });
 
   it("refuses an invalid cron expression, creating nothing", async () => {
@@ -281,7 +291,10 @@ describe("create_automation", () => {
       name: "create_automation",
       arguments: {
         label: "Past reminder",
-        trigger: { kind: "once", at: new Date(Date.now() - 60_000).toISOString() },
+        trigger: {
+          kind: "once",
+          at: new Date(Date.now() - 60_000).toISOString(),
+        },
         instructions: "Do something.",
         shareWith: [],
       },
@@ -314,7 +327,10 @@ describe("create_automation", () => {
   });
 
   it("a 'watch' trigger stores the group/keyword and refuses a group the creator isn't in", async () => {
-    const { client: aliceClient } = await startServerAs(alice, new Set([designGroupJid]));
+    const { client: aliceClient } = await startServerAs(
+      alice,
+      new Set([designGroupJid]),
+    );
     const ok = await aliceClient.callTool({
       name: "create_automation",
       arguments: {
@@ -336,8 +352,14 @@ describe("create_automation", () => {
         ),
       );
     expect(row?.triggerKind).toBe("event");
-    const config = row?.triggerConfig as { source: string; watch?: { groupJid: string; keyword: string } };
-    expect(config.watch).toEqual({ groupJid: designGroupJid, keyword: "sponsor" }); // lowercased
+    const config = row?.triggerConfig as {
+      source: string;
+      watch?: { groupJid: string; keyword: string };
+    };
+    expect(config.watch).toEqual({
+      groupJid: designGroupJid,
+      keyword: "sponsor",
+    }); // lowercased
     expect(config.source.startsWith("watch:")).toBe(true);
 
     // Bob is not a participant of designGroupJid.
@@ -418,7 +440,8 @@ describe("revoke_automation", () => {
           eq(automations.label, "Personal reminder"),
         ),
       );
-    if (!row) throw new Error("expected the personal reminder automation to exist");
+    if (!row)
+      throw new Error("expected the personal reminder automation to exist");
 
     const result = await asBob.client.callTool({
       name: "revoke_automation",
@@ -450,7 +473,9 @@ describe("revoke_automation", () => {
       name: "revoke_automation",
       arguments: { automationId: row.id },
     });
-    expect(textOf(result).toLowerCase()).toContain("couldn't find an active automation");
+    expect(textOf(result).toLowerCase()).toContain(
+      "couldn't find an active automation",
+    );
 
     const [after] = await handle.db
       .select()

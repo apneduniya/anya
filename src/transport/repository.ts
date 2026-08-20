@@ -459,7 +459,10 @@ export async function isContinuationOfAnyaReply(
     })
     .from(messages)
     .where(
-      and(eq(messages.chatId, chatId), notInArray(messages.id, [...excludeMessageIds])),
+      and(
+        eq(messages.chatId, chatId),
+        notInArray(messages.id, [...excludeMessageIds]),
+      ),
     )
     .orderBy(desc(messages.createdAt))
     .limit(2);

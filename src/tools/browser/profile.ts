@@ -57,6 +57,8 @@ export function browserProfileDir(
  */
 export function touchesReservedProfilePath(relativePath: string): boolean {
   const normalized = path.normalize(relativePath).replace(/\\/g, "/");
-  const first = normalized.split("/").filter((segment) => segment.length > 0)[0];
+  const first = normalized
+    .split("/")
+    .filter((segment) => segment.length > 0)[0];
   return first === RESERVED_DIR_NAME;
 }
