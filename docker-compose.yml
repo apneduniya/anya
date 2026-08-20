@@ -12,6 +12,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Resolved on the host at build time, where `.git` actually exists.
+        # `:-` keeps an unset value harmless rather than failing the build.
+        ANYA_BUILD_SHA: "${ANYA_BUILD_SHA:-}"
     image: anya:local
     restart: unless-stopped
     # Slightly above src/index.ts's own 10s SHUTDOWN_WATCHDOG_MS. Compose's

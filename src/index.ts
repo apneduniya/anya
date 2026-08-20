@@ -10,12 +10,16 @@ import {
   processTurnForBatch,
   type MessageHandlerDeps,
 } from "./agent/handle-message.js";
+import { resolveBuildInfo } from "./lib/build-info.js";
 import { handleDeletedMessage } from "./agent/handle-delete.js";
 import { runSchedulerTick } from "./scheduler/tick.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
-import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js";
+import {
+  createRockyProxy,
+  resolveDefaultProvider,
+} from "./agent/rocky/index.js";
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { createChatMessageQueue } from "./agent/message-queue.js";
@@ -167,12 +171,20 @@ async function start({
     return;
   }
 
+  // `commit` is here so "which build is actually running" is answerable from
+  // the logs alone. It was not, and that is what let a read-receipt bug look
+  // unfixed for five days after its fix had merged — the fix was correct on
+  // `main` and the only real question was whether the live instance was on
+  // that commit, which nothing reported. See `lib/build-info.ts`.
+  const build = resolveBuildInfo(config.buildSha ?? null);
   log.info(
     {
       nodeEnv: config.nodeEnv,
       chapterTimezone: config.chapterTimezone,
       dryRun: config.safety.dryRun,
       shadowMode: config.safety.shadowMode,
+      commit: build.sha,
+      commitSource: build.source,
     },
     "anya: leadership acquired",
   );

@@ -263,9 +263,7 @@ export function createZaileysTransport(
     }
 
     if (event === null) {
-      log.warn(
-        "transport: dropping a delete event with no resolvable key",
-      );
+      log.warn("transport: dropping a delete event with no resolvable key");
       return;
     }
 
@@ -474,8 +472,48 @@ export function createZaileysTransport(
       // state and vendor failures are both logged and swallowed, never
       // thrown, since a missing blue tick should never take an otherwise-
       // successful turn down with it.
-      if (message.readReceiptKey === null) return;
-      if (state.status !== "connected") return;
+      //
+      // **Every exit here logs, and that is the point of this shape.** Until
+      // 2026-08-20 all four ways this could do nothing — a null key, a
+      // disconnected socket, `client.socket` being undefined, and a thrown
+      // vendor error at `log.debug` — were either completely silent or
+      // invisible at the default level. That combination is what let the
+      // 2026-08-15 bug (`extractReadReceiptKey` validating the wrong object,
+      // so the key was null for *every* real message) run unnoticed: the
+      // typing indicator is a separate code path and kept working, so the
+      // only symptom was an absent blue tick and there was nothing in the
+      // logs to look at. A cosmetic feature still has to be diagnosable.
+      if (message.readReceiptKey === null) {
+        // Should now be unreachable for a real inbound message: zaileys only
+        // builds a `MessageContext` when the underlying `WAMessage.key` is
+        // non-null (verified in its compiled output — the context factory
+        // returns null otherwise), and `extractReadReceiptKey` reads that
+        // same key. So this firing means the normalisation regressed, which
+        // is worth a real warning rather than a silent return.
+        log.warn(
+          { chatId: message.chatId, messageId: message.id },
+          "transport: no read-receipt key on an inbound message — read receipts are silently off, check extractReadReceiptKey",
+        );
+        return;
+      }
+      if (state.status !== "connected") {
+        log.debug(
+          { chatId: message.chatId, connectionStatus: state.status },
+          "transport: skipped a read receipt — not connected",
+        );
+        return;
+      }
+      const socket = client.socket;
+      if (socket === undefined) {
+        // `Client.socket` is genuinely `BaileysSocket | undefined`, so the
+        // optional-chained call this replaced could no-op with no trace at
+        // all — indistinguishable from a delivered receipt.
+        log.warn(
+          { chatId: message.chatId },
+          "transport: no Baileys socket available — read receipt not sent",
+        );
+        return;
+      }
       try {
         // The raw Baileys socket, not zaileys' own `client.chat.markRead(jid)`
         // — verified by reading zaileys' compiled output that `markRead`
@@ -485,7 +523,7 @@ export function createZaileysTransport(
         // Baileys' own `messages-send.d.ts` and corroborated by
         // github.com/WhiskeySockets/Baileys/issues/1406), and zaileys exposes
         // the socket directly for exactly this kind of gap.
-        await client.socket?.readMessages([
+        await socket.readMessages([
           {
             remoteJid: message.readReceiptKey.remoteJid,
             id: message.readReceiptKey.id,
@@ -495,9 +533,20 @@ export function createZaileysTransport(
               : {}),
           },
         ]);
-      } catch (cause) {
         log.debug(
-          { err: toVendorError(cause, { event: "markRead", chatId: message.chatId }) },
+          { chatId: message.chatId, messageId: message.id },
+          "transport: read receipt sent",
+        );
+      } catch (cause) {
+        // `warn`, not `debug`: this is the one place that knows a receipt the
+        // caller asked for did not happen, and at `debug` nobody ever saw it.
+        log.warn(
+          {
+            err: toVendorError(cause, {
+              event: "markRead",
+              chatId: message.chatId,
+            }),
+          },
           "transport: read receipt failed — continuing without one",
         );
       }
