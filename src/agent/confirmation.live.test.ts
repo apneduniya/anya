@@ -379,7 +379,7 @@ describe("checkPendingConfirmation without an API key", () => {
     // could never be approved, forever, with nothing naming the cause. The
     // point of this test is that it says so once and does not burn a doomed
     // API call per reply.
-    const classification = await checkPendingConfirmation(
+    const result = await checkPendingConfirmation(
       handle.db,
       fixedClock(now),
       { apiKey: "", model: "unused" },
@@ -388,7 +388,7 @@ describe("checkPendingConfirmation without an API key", () => {
       chats.dm,
       "yes go ahead",
     );
-    expect(classification).toBe("unclear");
+    expect(result?.classification).toBe("unclear");
 
     const stillOpen = await loadOpenConfirmation(
       handle.db,

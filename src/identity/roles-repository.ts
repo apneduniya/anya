@@ -355,13 +355,11 @@ export async function upsertMemberProfile(
       },
     });
 
-  // Never logs `displayName` itself — a person's real name, not a safe log field.
+  // Never logs `displayName` or `contactJid` — a person's real name and a
+  // WhatsApp JID (a phone number) are neither safe log fields, same posture
+  // `resolvePersonTargetByName` above already takes for `displayName`.
   log?.info(
-    {
-      organizationId: args.organizationId,
-      contactJid: args.contactJid,
-      domainId: args.domainId,
-    },
+    { organizationId: args.organizationId, domainId: args.domainId },
     "roles: member profile upserted",
   );
 }
@@ -404,4 +402,40 @@ export async function loadDisplayNames(
     "roles: resolved display names for a batch of contacts",
   );
   return byJid;
+}
+
+/** One person's directory entry — the profile half of `tools/memory/
+ * server.ts`'s `who_is` tool, alongside `memory/repository.ts`'s
+ * `getRecordForSubject` for the accumulated-facts half. `null` when this
+ * organization has no profile for the contact at all. */
+export async function getDirectoryProfileSummary(
+  db: Db,
+  organizationId: string,
+  contactJid: Jid,
+): Promise<{
+  readonly displayName: string;
+  readonly bio: string | null;
+  readonly domainName: string | null;
+} | null> {
+  const [row] = await db
+    .select({
+      displayName: directoryProfiles.displayName,
+      bio: directoryProfiles.bio,
+      domainName: domains.name,
+    })
+    .from(directoryProfiles)
+    .leftJoin(domains, eq(domains.id, directoryProfiles.domainId))
+    .where(
+      and(
+        eq(directoryProfiles.organizationId, organizationId),
+        eq(directoryProfiles.contactJid, contactJid),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  return {
+    displayName: row.displayName ?? contactJid,
+    bio: row.bio,
+    domainName: row.domainName,
+  };
 }

@@ -153,8 +153,24 @@ function sortKeysDeep(value: unknown): unknown {
  * Deliberately a small, explicit set rather than "ignore anything that
  * looks descriptive" — silently over-excluding would just reopen the exact
  * hole this check exists to close.
+ *
+ * `create_automation`'s top-level `label` joined this set for the identical
+ * reason, found live 2026-08-20: since every turn is a fresh session with no
+ * persisted memory of the exact string it typed into a prior tool call (ADR
+ * 0011 §1), the model re-composes `label` from scratch on each retry rather
+ * than quoting itself verbatim — observed drifting between attempts (e.g.
+ * gaining a version suffix) and looping the confirmation indefinitely,
+ * never converging, until the test was killed by hand. `label` is purely a
+ * human-facing display string (`list_automations`'/the success reply's own
+ * text) — nothing reads it to decide what the automation does, whom it
+ * targets, or when it fires, so excluding it from the match carries none of
+ * the risk that excluding `trigger`/`instructions`/`shareWith`/`postTo`
+ * would. This is the top-level field only — `shareTargetSchema`'s nested
+ * `label` (a group's real name, which *does* decide a share's target) and
+ * `postTo.label` are untouched, since `withoutDescriptiveFields` only ever
+ * deletes a key at the object's own top level, never recursively.
  */
-const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason"]);
+const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason", "label"]);
 
 function withoutDescriptiveFields(input: unknown): unknown {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {

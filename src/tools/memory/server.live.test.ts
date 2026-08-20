@@ -154,6 +154,7 @@ describe("startMemoryToolServer (live)", () => {
       organizationId: null,
       turn: { kind: "dm", peerJid: priya },
       hasShareCapability: false,
+      hasRapportCapability: false,
       log: createLogger({ level: "silent", pretty: false }),
     });
     client = await connectClient(server.url);
@@ -272,6 +273,7 @@ describe("startMemoryToolServer (live)", () => {
       organizationId: null,
       turn: { kind: "dm", peerJid: rahul },
       hasShareCapability: false,
+      hasRapportCapability: false,
       log: createLogger({ level: "silent", pretty: false }),
     });
     const rahulClient = await connectClient(rahulServer.url);
@@ -400,6 +402,7 @@ describe("share (multi-target, plan 0006 D10)", () => {
       organizationId,
       turn: { kind: "dm", peerJid: priya },
       hasShareCapability: true,
+      hasRapportCapability: false,
       log: createLogger({ level: "silent", pretty: false }),
     });
     const client = await connectClient(server.url);

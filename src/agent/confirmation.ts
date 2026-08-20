@@ -283,6 +283,25 @@ export async function classifyReply(
   return outcome.parsed.classification;
 }
 
+/** What `turn.ts` gets back from classifying a reply against an open
+ * confirmation — the classification alone was not enough. When it resolves
+ * to `"approved"`, the model still has to compose the actual tool call in
+ * this same turn, from scratch (ADR 0011 §1 — sessions are never resumed),
+ * and it has no reliable way to recall the exact free-text arguments (e.g.
+ * `create_automation`'s `instructions`) it used the first time — only its
+ * own past chat reply, which is a paraphrase, not the literal value. Found
+ * live, 2026-08-20: this reliably looped a real confirmation forever,
+ * `permissions.ts`'s `inputsMatch` correctly rejecting a differently-worded
+ * `instructions` on every single retry, with no way for the loop to
+ * converge on its own. `toolName`/`inputSnapshot` are threaded back so
+ * `turn.ts` can hand the model its own exact prior arguments to copy
+ * verbatim instead of re-deriving them. */
+export interface ConfirmationCheckResult {
+  readonly classification: ConfirmationClassification;
+  readonly toolName: string;
+  readonly inputSnapshot: unknown;
+}
+
 /**
  * The top half of the state machine (see file header): if an open
  * confirmation exists for this sender, classify the new message against it
@@ -300,7 +319,7 @@ export async function checkPendingConfirmation(
   contactJid: Jid,
   chatId: Jid,
   messageText: string,
-): Promise<ConfirmationClassification | null> {
+): Promise<ConfirmationCheckResult | null> {
   const open = await loadOpenConfirmation(db, clock, contactJid, chatId);
   if (!open) return null;
 
@@ -322,7 +341,11 @@ export async function checkPendingConfirmation(
         "it has no claude-CLI fallback), so no reply can ever be classified and this write can " +
         "never be approved. Set OPENAI_API_KEY and restart.",
     );
-    return "unclear";
+    return {
+      classification: "unclear",
+      toolName: open.toolName,
+      inputSnapshot: open.inputSnapshot,
+    };
   }
 
   const classification = await classifyReply(
@@ -331,11 +354,16 @@ export async function checkPendingConfirmation(
     open.description,
     messageText,
   );
-  if (classification === "unclear") return classification;
-  await resolveConfirmation(db, clock, open.id, classification);
-  deps.log.info(
-    { contactJid, chatId, toolName: open.toolName, classification },
-    "agent: write-confirmation resolved by the human's reply",
-  );
-  return classification;
+  if (classification !== "unclear") {
+    await resolveConfirmation(db, clock, open.id, classification);
+    deps.log.info(
+      { contactJid, chatId, toolName: open.toolName, classification },
+      "agent: write-confirmation resolved by the human's reply",
+    );
+  }
+  return {
+    classification,
+    toolName: open.toolName,
+    inputSnapshot: open.inputSnapshot,
+  };
 }

@@ -21,9 +21,11 @@ import {
   organizations,
 } from "../../db/schema.js";
 import { createLogger } from "../../lib/logger.js";
+import { systemClock } from "../../lib/time.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startAutomationsToolServer } from "./server.js";
+import { createSchedulerWaker, type SchedulerWaker } from "../../scheduler/waker.js";
 
 const testLog = createLogger({ level: "silent", pretty: false });
 
@@ -40,6 +42,7 @@ const designGroupJid = toJid("120363000000000401@g.us");
 async function startServerAs(
   callerJid: Jid,
   groupJids: ReadonlySet<Jid> = new Set(),
+  scheduleWaker: SchedulerWaker | null = null,
 ) {
   const server = await startAutomationsToolServer({
     db: handle.db,
@@ -47,6 +50,7 @@ async function startServerAs(
     organizationId,
     groupJids,
     log: testLog,
+    scheduleWaker,
   });
   const client = new Client({ name: "automations-gate-test", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));
@@ -268,6 +272,117 @@ describe("create_automation", () => {
         ),
       );
     expect(row?.shareTargets).toEqual([]);
+  });
+
+  it("a one-shot ('once') trigger stores runAt and refuses a past timestamp", async () => {
+    const { client } = await startServerAs(alice);
+
+    const past = await client.callTool({
+      name: "create_automation",
+      arguments: {
+        label: "Past reminder",
+        trigger: { kind: "once", at: new Date(Date.now() - 60_000).toISOString() },
+        instructions: "Do something.",
+        shareWith: [],
+      },
+    });
+    expect(textOf(past).toLowerCase()).toContain("in the past");
+
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    const ok = await client.callTool({
+      name: "create_automation",
+      arguments: {
+        label: "Future reminder",
+        trigger: { kind: "once", at: future },
+        instructions: "Do something.",
+        shareWith: [],
+      },
+    });
+    expect(textOf(ok).toLowerCase()).toContain("done");
+
+    const [row] = await handle.db
+      .select()
+      .from(automations)
+      .where(
+        and(
+          eq(automations.organizationId, organizationId),
+          eq(automations.label, "Future reminder"),
+        ),
+      );
+    expect(row?.triggerKind).toBe("schedule");
+    expect(row?.triggerConfig).toEqual({ runAt: future });
+  });
+
+  it("a 'watch' trigger stores the group/keyword and refuses a group the creator isn't in", async () => {
+    const { client: aliceClient } = await startServerAs(alice, new Set([designGroupJid]));
+    const ok = await aliceClient.callTool({
+      name: "create_automation",
+      arguments: {
+        label: "Sponsor watch",
+        trigger: { kind: "watch", groupLabel: "Design", keyword: "Sponsor" },
+        instructions: "Note it down.",
+        shareWith: [],
+      },
+    });
+    expect(textOf(ok).toLowerCase()).toContain("done");
+
+    const [row] = await handle.db
+      .select()
+      .from(automations)
+      .where(
+        and(
+          eq(automations.organizationId, organizationId),
+          eq(automations.label, "Sponsor watch"),
+        ),
+      );
+    expect(row?.triggerKind).toBe("event");
+    const config = row?.triggerConfig as { source: string; watch?: { groupJid: string; keyword: string } };
+    expect(config.watch).toEqual({ groupJid: designGroupJid, keyword: "sponsor" }); // lowercased
+    expect(config.source.startsWith("watch:")).toBe(true);
+
+    // Bob is not a participant of designGroupJid.
+    const { client: bobClient } = await startServerAs(bob, new Set());
+    const refused = await bobClient.callTool({
+      name: "create_automation",
+      arguments: {
+        label: "Sneaky watch",
+        trigger: { kind: "watch", groupLabel: "Design", keyword: "sponsor" },
+        instructions: "Note it down.",
+        shareWith: [],
+      },
+    });
+    expect(textOf(refused).toLowerCase()).toContain("not currently a member");
+  });
+
+  it("creating a one-shot automation arms the scheduler's dynamic wake-up for its exact time", async () => {
+    const wakeUps: number[] = [];
+    const waker = createSchedulerWaker({
+      clock: systemClock,
+      log: testLog,
+      onWake: () => wakeUps.push(Date.now()),
+    });
+    try {
+      const { client } = await startServerAs(alice, new Set(), waker);
+      const at = new Date(Date.now() + 300); // just past the waker's MIN_DELAY_MS floor
+      const result = await client.callTool({
+        name: "create_automation",
+        arguments: {
+          label: "Wake test",
+          trigger: { kind: "once", at: at.toISOString() },
+          instructions: "Do something.",
+          shareWith: [],
+        },
+      });
+      expect(textOf(result).toLowerCase()).toContain("done");
+
+      // Real timer, real wait — this is the actual production wiring, not a
+      // mocked clock, so this proves create_automation really does arm a
+      // live wake-up at the requested time.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(wakeUps).toHaveLength(1);
+    } finally {
+      waker.stop();
+    }
   });
 });
 

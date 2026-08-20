@@ -28,8 +28,14 @@ import type { Logger } from "../../lib/logger.js";
 import {
   forgetMemory,
   getOwnRecord,
+  getRecordForSubject,
   restoreSupersededMemory,
+  type RecallAsker,
 } from "../../memory/repository.js";
+import {
+  getDirectoryProfileSummary,
+  resolvePersonTargetByName,
+} from "../../identity/roles-repository.js";
 import {
   describeAudience,
   shareMemory,
@@ -51,6 +57,7 @@ export const MEMORY_TOOL_NAMES = [
   "share",
   "undo_last_change",
   "who_can_see",
+  "who_is",
 ] as const;
 
 export interface MemoryToolServerHandle {
@@ -85,6 +92,12 @@ export interface MemoryToolServerInput {
   /** Whether the caller holds `memory_promote`. Decides only whether they may
    * share **someone else's** row — sharing your own never needs it (rule 1). */
   readonly hasShareCapability: boolean;
+  /** Whether the caller holds `ask_rapport_memory` — `who_is` reuses the exact
+   * same rapport gate `recallRelevantMemories` already enforces (see
+   * `memory/repository.ts`'s `buildVisibilityClauses`), so a third-party
+   * lookup can never see more of someone's rapport-kind rows than an ordinary
+   * conversational recall already would. */
+  readonly hasRapportCapability: boolean;
   readonly log: Logger;
 }
 
@@ -241,6 +254,49 @@ function formatOwnRecord(
       })
       .join("\n")
   );
+}
+
+/**
+ * `who_is`'s presentation — the third-party counterpart to
+ * `formatOwnRecord`, and deliberately simpler: nothing here is ever the
+ * target of a later `forget`/`share`/`who_can_see` call (those are self-only
+ * by construction), so there is no id to hide from the reply the way
+ * `formatOwnRecord`'s own `idInstruction` has to.
+ */
+function formatSubjectRecord(
+  profile: Awaited<ReturnType<typeof getDirectoryProfileSummary>>,
+  record: Awaited<ReturnType<typeof getRecordForSubject>>,
+): string {
+  if (!profile && record.rows.length === 0 && record.roomBlockedCount === 0) {
+    return "Nothing on file about that person — no directory entry, and no remembered facts.";
+  }
+
+  const header = profile
+    ? `${profile.displayName}${profile.domainName ? ` — ${profile.domainName}` : ""}${
+        profile.bio ? `. ${profile.bio}` : ""
+      }`
+    : "No directory entry for this person, but there are remembered facts about them:";
+
+  // Same "say what must be done with it" posture as `formatOwnRecord`'s own
+  // `notice` — a bare count is not self-evidently important to a model
+  // optimising for a friendly reply.
+  const blockedNotice =
+    record.roomBlockedCount === 0
+      ? ""
+      : `\n\nIMPORTANT — ${record.roomBlockedCount} further ${
+          record.roomBlockedCount === 1 ? "fact" : "facts"
+        } about this person exist but may NOT be read out in this room. Say that ${
+          record.roomBlockedCount === 1
+            ? "one more exists"
+            : `${record.roomBlockedCount} more exist`
+        } and offer to continue in a direct message. Do not claim this is everything.`;
+
+  if (record.rows.length === 0) {
+    return `${header}\n\nNo other remembered facts about them, here.${blockedNotice}`;
+  }
+
+  const facts = record.rows.map((r) => `- (${r.kind}) ${r.content}`).join("\n");
+  return `${header}\n\n${facts}${blockedNotice}`;
 }
 
 export async function startMemoryToolServer(
@@ -524,6 +580,76 @@ export async function startMemoryToolServer(
             text: `Base audience: ${result.baseAudience}. ${shared}`,
           },
         ],
+      };
+    },
+  );
+
+  mcp.registerTool(
+    "who_is" satisfies (typeof MEMORY_TOOL_NAMES)[number],
+    {
+      description:
+        "Looks up a named chapter member: their directory entry (bio, domain) plus every " +
+        "remembered fact about them that you're actually entitled to see in THIS conversation — " +
+        "never a private or out-of-room fact about them. Use this whenever someone asks who a " +
+        "person is, what they do, or whether you remember them. Do NOT use search_chat_history for " +
+        "this — it searches message text, not identity, and will usually find nothing even for a " +
+        "well-documented person, since a person's own facts rarely repeat their own name. Only " +
+        "works for someone already in the directory; if the name doesn't resolve, say so plainly " +
+        "rather than guessing who they might mean.",
+      inputSchema: {
+        name: z
+          .string()
+          .describe("The person's name, as it's known in this chapter's directory."),
+      },
+    },
+    async ({ name }) => {
+      if (input.organizationId === null) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "I'm not set up with a chapter here, so there's no directory to look someone up in.",
+            },
+          ],
+        };
+      }
+      const organizationId = input.organizationId;
+
+      const resolved = await resolvePersonTargetByName(db, organizationId, name, log);
+      if (!resolved.ok) {
+        log.debug({ reason: resolved.reason }, "memory: who_is name resolution failed");
+        const text =
+          resolved.reason === "ambiguous"
+            ? `More than one person matches "${name}" in the directory, and I won't guess which one you meant — ask with their fuller name.`
+            : `I couldn't find anyone named "${name}" in the directory.`;
+        return { content: [{ type: "text", text }] };
+      }
+
+      const profile = await getDirectoryProfileSummary(
+        db,
+        organizationId,
+        resolved.contactJid,
+      );
+      const recallAsker: RecallAsker = {
+        askerJid: input.asker.jid,
+        isOrganiser: input.asker.isOrganiser,
+        hasRapportCapability: input.hasRapportCapability,
+        groupJids: input.asker.groupJids,
+        roleTierIds: input.asker.roleTierIds,
+      };
+      const record = await getRecordForSubject(
+        db,
+        recallAsker,
+        input.turn,
+        resolved.contactJid,
+      );
+      log.debug(
+        { hasProfile: profile !== null, factCount: record.rows.length },
+        "memory: who_is queried",
+      );
+
+      return {
+        content: [{ type: "text", text: formatSubjectRecord(profile, record) }],
       };
     },
   );

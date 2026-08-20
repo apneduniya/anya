@@ -48,6 +48,7 @@ import { runTurn, type RunTurnDeps } from "./turn.js";
 import { chunkMessage } from "./chunk-message.js";
 import type { Embedder } from "../embeddings/index.js";
 import type { PipedreamConfig } from "../tools/pipedream/index.js";
+import { checkWatchTriggers } from "../tools/automations/repository.js";
 
 /**
  * Length-proportional, clamped pacing between successive bubble/chunk sends
@@ -170,6 +171,11 @@ export interface MessageHandlerDeps {
   readonly usageWarnThresholdFraction: RunTurnDeps["usageWarnThresholdFraction"];
   readonly transcriber: RunTurnDeps["transcriber"];
   readonly multiBubbleEnabled: RunTurnDeps["multiBubbleEnabled"];
+  /** Passed straight through to `runTurn` — see `RunTurnDeps.scheduleWaker`'s
+   * own doc comment. Also used directly by this file: a matched `watch`
+   * trigger (`checkWatchTriggers`, below) wakes the scheduler immediately,
+   * independent of whether this message goes on to open a turn at all. */
+  readonly scheduleWaker: RunTurnDeps["scheduleWaker"];
   /** `config.multiBubble.delayMultiplier` — multiplies the length-proportional
    * pacing delay this file computes between successive sends within one turn
    * (`0` disables the artificial pacing entirely). Not part of `RunTurnDeps`
@@ -328,6 +334,32 @@ export async function processTurnForBatch(
   const recordedMessageIds = entries
     .map((e) => e.sourceMessageId)
     .filter((id): id is string => id !== null);
+
+  // Standing "watch for X" automations (plan 0004 follow-up, 2026-08-20) —
+  // deliberately independent of the trigger gate below: a watch must fire
+  // whether or not anyone addressed Anya directly. Checked against the
+  // batch's merged text (`message`, not any one raw bubble) — a watched
+  // keyword split across two debounced bubbles must still match. Best-effort,
+  // same posture as `recordInboundMessage`/`captureAttachment` above: a
+  // failure here must never block or delay the actual reply.
+  if (deps.organization && message.isGroup && message.text) {
+    const matched = await checkWatchTriggers(deps.db, deps.organization.id, {
+      chatId: message.chatId,
+      messageText: message.text,
+      senderJid: message.senderJid,
+      sentAt: message.sentAt,
+    }).catch((err: unknown) => {
+      deps.log.error(
+        { err, chatId: message.chatId },
+        "failed to check watch-automation triggers for this message",
+      );
+      return false;
+    });
+    // A real match means a firing is now genuinely due — wake the
+    // scheduler immediately rather than leaving it to the next coarse poll
+    // (`scheduler/waker.ts`).
+    if (matched) deps.scheduleWaker?.wakeNow();
+  }
 
   {
     // docs/architecture.md §5 steps 2-3: the trigger gate, then access
@@ -674,6 +706,7 @@ export async function processTurnForBatch(
         usageWarnThresholdFraction: deps.usageWarnThresholdFraction,
         transcriber: deps.transcriber,
         multiBubbleEnabled: deps.multiBubbleEnabled,
+        scheduleWaker: deps.scheduleWaker,
       },
       {
         senderJid: message.senderJid,

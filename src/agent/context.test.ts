@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { assembleContext, buildTurnPrompt } from "./context.js";
+import {
+  assembleContext,
+  buildApprovedConfirmationInstruction,
+  buildCurrentTimeInstruction,
+  buildTurnPrompt,
+} from "./context.js";
 import { toJid } from "../transport/jid.js";
 import type { Db } from "../db/index.js";
 import { memories } from "../db/schema.js";
@@ -467,5 +472,56 @@ describe("buildTurnPrompt", () => {
     expect(historyIndex).toBeGreaterThanOrEqual(0);
     expect(currentMarkerIndex).toBeGreaterThan(historyIndex);
     expect(currentLineIndex).toBeGreaterThan(currentMarkerIndex);
+  });
+});
+
+describe("buildCurrentTimeInstruction", () => {
+  it("renders a precise, chapter-timezone-formatted date and time, not just a bare date", () => {
+    // 2026-08-20T10:15:30Z = 2026-08-20 15:45:30 IST — a fixed instant, not
+    // `new Date()` (unavailable/non-deterministic in workflow scripts and
+    // undesirable in a unit test either way).
+    const now = new Date("2026-08-20T10:15:30.000Z");
+    const instruction = buildCurrentTimeInstruction(now, "Asia/Kolkata");
+
+    expect(instruction).toContain("2026");
+    expect(instruction).toContain("August");
+    expect(instruction).toContain("20");
+    expect(instruction).toContain("3:45:30");
+    expect(instruction).toContain("Asia/Kolkata");
+    expect(instruction.toLowerCase()).toContain("never ask the person what time it is");
+  });
+
+  it("reflects a different IANA timezone distinctly, not a hardcoded one", () => {
+    const now = new Date("2026-08-20T10:15:30.000Z");
+    const ist = buildCurrentTimeInstruction(now, "Asia/Kolkata");
+    const utc = buildCurrentTimeInstruction(now, "UTC");
+
+    expect(ist).not.toBe(utc);
+    expect(utc).toContain("10:15:30");
+  });
+});
+
+describe("buildApprovedConfirmationInstruction", () => {
+  it("names the exact tool and embeds its exact prior arguments verbatim, as JSON", () => {
+    const instruction = buildApprovedConfirmationInstruction(
+      "mcp__automations__create_automation",
+      {
+        label: "Scheduling ping v2",
+        trigger: { kind: "once", at: "2026-08-20T10:30:00.000Z" },
+      },
+    );
+
+    expect(instruction).toContain("mcp__automations__create_automation");
+    expect(instruction).toContain(
+      '{"label":"Scheduling ping v2","trigger":{"kind":"once","at":"2026-08-20T10:30:00.000Z"}}',
+    );
+    expect(instruction.toLowerCase()).toContain("verbatim");
+    expect(instruction).not.toContain("[[");
+  });
+
+  it("round-trips a non-object input snapshot (e.g. an empty-arg tool) without throwing", () => {
+    expect(() =>
+      buildApprovedConfirmationInstruction("some_tool", undefined),
+    ).not.toThrow();
   });
 });

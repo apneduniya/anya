@@ -12,7 +12,8 @@ import {
 } from "./agent/handle-message.js";
 import { resolveBuildInfo } from "./lib/build-info.js";
 import { handleDeletedMessage } from "./agent/handle-delete.js";
-import { runSchedulerTick } from "./scheduler/tick.js";
+import { computeNextAutomationWake, runSchedulerTick } from "./scheduler/tick.js";
+import { createSchedulerWaker, type SchedulerWaker } from "./scheduler/waker.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
@@ -349,6 +350,67 @@ async function start({
       )
     : null;
 
+  // The scheduler: a coarse poll as the durability net (unchanged cadence —
+  // catches process restarts and anything a dynamic wake-up missed), plus a
+  // dynamic wake-up for precision (`scheduler/waker.ts`) — researched against
+  // how Temporal/BullMQ/Agenda.js and OpenClaw's own `croner`-based scheduler
+  // all solve this before building it (2026-08-20). `null` when no
+  // organization is configured — there is nothing to schedule yet, the same
+  // gate this block has always used. Constructed here, before
+  // `messageHandlerDeps`, so both the message-handling path (a `watch`
+  // trigger match) and `tools/automations/server.ts`'s `create_automation`
+  // can reach the same one process-lifetime instance.
+  let scheduleWaker: SchedulerWaker | null = null;
+  if (organization) {
+    const orgId = organization.id;
+    const runTick = (): void => {
+      void runSchedulerTick({
+        db,
+        clock: systemClock,
+        log,
+        sessionFactory,
+        mainModel: config.model.main,
+        provider,
+        whatsapp: transport,
+        organizationId: orgId,
+        claudeConfigDir: config.model.claudeConfigDir ?? null,
+        chapterTimezone: config.chapterTimezone,
+        usageMonthlyCapUsd: config.usage.monthlyCapUsd,
+        usageWarnThresholdFraction: config.usage.warnThresholdFraction,
+      })
+        .catch((err: unknown) => {
+          log.error({ err }, "scheduler tick failed");
+        })
+        .then(async () => {
+          // Re-arm after every tick — whatever just fired (or a schedule
+          // created since the last arm) may have changed what's soonest due.
+          // Errors here are non-fatal: worst case, the next coarse poll
+          // (`AUTOMATION_SCHEDULER_INTERVAL_MS`) still catches it.
+          const next = await computeNextAutomationWake(db, orgId).catch(
+            (err: unknown) => {
+              log.error({ err }, "failed to compute the scheduler's next wake-up");
+              return null;
+            },
+          );
+          if (next) scheduleWaker?.wakeAt(next);
+        });
+    };
+    scheduleWaker = createSchedulerWaker({ clock: systemClock, log, onWake: runTick });
+
+    log.info(
+      { intervalMs: AUTOMATION_SCHEDULER_INTERVAL_MS },
+      "anya: automation scheduler enabled",
+    );
+    // Fixes a real, disclosed gap: without this, the very first tick never
+    // ran until a full `AUTOMATION_SCHEDULER_INTERVAL_MS` after boot — a
+    // one-shot automation due one second after a restart used to wait up to
+    // a minute for no reason. `identity/sync.ts`'s group-participant sync
+    // just below already gets this right; the scheduler never did.
+    runTick();
+    const schedulerTimer = setInterval(runTick, AUTOMATION_SCHEDULER_INTERVAL_MS);
+    schedulerTimer.unref();
+  }
+
   const messageQueue = createChatMessageQueue();
   // Forward-referenced: `messageBatcher`'s flush callback needs the full,
   // final `messageHandlerDeps` (for `processTurnForBatch`), but a natural
@@ -418,6 +480,7 @@ async function start({
     usageWarnThresholdFraction: config.usage.warnThresholdFraction,
     multiBubbleEnabled: config.multiBubble.enabled,
     bubbleDelayMultiplier: config.multiBubble.delayMultiplier,
+    scheduleWaker,
   };
 
   transport.onMessage((message) => {
@@ -468,40 +531,6 @@ async function start({
     syncTimer.unref();
   }
 
-  // Needs a resolved organization (`automations.organization_id` is NOT
-  // NULL) — absent that, there is nowhere for a `create_automation` call to
-  // have stored anything yet, so there is nothing to poll for.
-  if (organization) {
-    const orgId = organization.id;
-    log.info(
-      { intervalMs: AUTOMATION_SCHEDULER_INTERVAL_MS },
-      "anya: automation scheduler enabled",
-    );
-    const runTick = (): void => {
-      void runSchedulerTick({
-        db,
-        clock: systemClock,
-        log,
-        sessionFactory,
-        mainModel: config.model.main,
-        provider,
-        whatsapp: transport,
-        organizationId: orgId,
-        claudeConfigDir: config.model.claudeConfigDir ?? null,
-        chapterTimezone: config.chapterTimezone,
-        usageMonthlyCapUsd: config.usage.monthlyCapUsd,
-        usageWarnThresholdFraction: config.usage.warnThresholdFraction,
-      }).catch((err: unknown) => {
-        log.error({ err }, "scheduler tick failed");
-      });
-    };
-    const schedulerTimer = setInterval(
-      runTick,
-      AUTOMATION_SCHEDULER_INTERVAL_MS,
-    );
-    schedulerTimer.unref();
-  }
-
   let shuttingDown = false;
   const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
@@ -512,6 +541,7 @@ async function start({
       process.exit(1);
     }, SHUTDOWN_WATCHDOG_MS);
     watchdog.unref();
+    scheduleWaker?.stop();
     await transport.stop();
     await close();
     clearTimeout(watchdog);

@@ -36,6 +36,7 @@ import {
 } from "../../identity/roles-repository.js";
 import type { GrantSubject } from "../../scope/types.js";
 import type { Jid } from "../../transport/types.js";
+import type { SchedulerWaker } from "../../scheduler/waker.js";
 import {
   createAutomation,
   loadActiveAutomations,
@@ -63,6 +64,14 @@ export interface AutomationsToolServerInput {
    * is the one point that has to catch it. */
   readonly groupJids: ReadonlySet<Jid>;
   readonly log: Logger;
+  /** `null` when no organization is configured (mirrors this same file's
+   * own `organizationId` being required rather than nullable at the type
+   * level — a deployment with no org never mounts this server at all, per
+   * `agent/turn.ts`'s own `deps.organizationId !== null` gate, so `null`
+   * here only actually occurs for a caller — e.g. a future test — that
+   * doesn't wire one up). See `scheduler/waker.ts`'s own header for why
+   * this exists at all. */
+  readonly scheduleWaker: SchedulerWaker | null;
 }
 
 const shareTargetSchema = z.discriminatedUnion("kind", [
@@ -87,6 +96,34 @@ const triggerSchema = z.discriminatedUnion("kind", [
       .string()
       .describe(
         'A standard 5-field cron expression, e.g. "0 9 * * 1" for every Monday at 9am.',
+      ),
+  }),
+  z.object({
+    kind: z.literal("once"),
+    at: z
+      .string()
+      .describe(
+        "An absolute ISO 8601 timestamp. Fires exactly once, then stops — never recurs. If the " +
+          "person said something relative (\"in 2 hours\", \"tomorrow at 9am\"), resolve it to an " +
+          "absolute timestamp yourself, using the current time and the chapter's timezone, before " +
+          "calling this — never pass the relative phrase through as-is.",
+      ),
+  }),
+  z.object({
+    kind: z.literal("watch"),
+    groupLabel: z
+      .string()
+      .describe(
+        "Which group to watch for the keyword, exactly as known in this chapter. Must be a " +
+          "group you're currently a member of.",
+      ),
+    keyword: z
+      .string()
+      .min(1)
+      .describe(
+        "The word or short phrase to watch for in that group's messages, case-insensitive. " +
+          "Fires every time a new message contains it — there is no cooldown, so pick something " +
+          "specific enough not to fire on every message.",
       ),
   }),
   z.object({
@@ -165,15 +202,16 @@ async function resolveShareTargets(
 }
 
 function describeTrigger(config: AutomationTriggerConfig): string {
-  return "cron" in config
-    ? `on schedule "${config.cron}"`
-    : `on event "${config.source}"`;
+  if ("cron" in config) return `on schedule "${config.cron}"`;
+  if ("runAt" in config) return `once, at ${config.runAt}`;
+  if (config.watch) return `watching for "${config.watch.keyword}"`;
+  return `on event "${config.source}"`;
 }
 
 export async function startAutomationsToolServer(
   input: AutomationsToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId, groupJids, log } = input;
+  const { db, callerJid, organizationId, groupJids, log, scheduleWaker } = input;
   const mcp = new McpServer({
     name: AUTOMATIONS_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -233,6 +271,65 @@ export async function startAutomationsToolServer(
         }
       }
 
+      let onceAt: Date | null = null;
+      if (trigger.kind === "once") {
+        const parsed = new Date(trigger.at);
+        if (Number.isNaN(parsed.getTime())) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `"${trigger.at}" isn't a valid timestamp, so nothing was created.`,
+              },
+            ],
+          };
+        }
+        if (parsed.getTime() <= Date.now()) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "That time is in the past, so nothing was created — a one-time automation needs a future timestamp.",
+              },
+            ],
+          };
+        }
+        onceAt = parsed;
+      }
+
+      let watchGroupJid: Jid | null = null;
+      if (trigger.kind === "watch") {
+        const resolvedGroup = await resolveGroupTargetByLabel(
+          db,
+          organizationId,
+          trigger.groupLabel,
+        );
+        if (!resolvedGroup.ok) {
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  resolvedGroup.reason === "ambiguous"
+                    ? `More than one group matches "${trigger.groupLabel}" — I won't guess which one you meant.`
+                    : `I couldn't find a group called "${trigger.groupLabel}", so nothing was created.`,
+              },
+            ],
+          };
+        }
+        if (!groupJids.has(resolvedGroup.group.jid)) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `You're not currently a member of "${trigger.groupLabel}", so you can't set up a watch there — nothing was created.`,
+              },
+            ],
+          };
+        }
+        watchGroupJid = resolvedGroup.group.jid;
+      }
+
       const resolved = await resolveShareTargets(
         db,
         organizationId,
@@ -276,16 +373,39 @@ export async function startAutomationsToolServer(
         postTarget = { groupJid: resolvedGroup.group.jid };
       }
 
-      const triggerConfig: AutomationTriggerConfig =
-        trigger.kind === "schedule"
-          ? { cron: trigger.cron }
-          : { source: trigger.source };
+      let triggerConfig: AutomationTriggerConfig;
+      let triggerKind: "schedule" | "event";
+      switch (trigger.kind) {
+        case "schedule":
+          triggerConfig = { cron: trigger.cron };
+          triggerKind = "schedule";
+          break;
+        case "once":
+          if (!onceAt) throw new Error("unreachable: onceAt validated above");
+          triggerConfig = { runAt: onceAt.toISOString() };
+          triggerKind = "schedule";
+          break;
+        case "watch":
+          if (!watchGroupJid) {
+            throw new Error("unreachable: watchGroupJid validated above");
+          }
+          triggerConfig = {
+            source: `watch:${randomUUID()}`,
+            watch: { groupJid: watchGroupJid, keyword: trigger.keyword.trim().toLowerCase() },
+          };
+          triggerKind = "event";
+          break;
+        case "event":
+          triggerConfig = { source: trigger.source };
+          triggerKind = "event";
+          break;
+      }
 
       const created = await createAutomation(db, {
         organizationId,
         ownerJid: callerJid,
         label,
-        triggerKind: trigger.kind,
+        triggerKind,
         triggerConfig,
         instructions,
         shareTargets: resolved.subjects,
@@ -303,6 +423,21 @@ export async function startAutomationsToolServer(
         },
         "automations: create_automation created a new standing automation",
       );
+
+      // Pull the scheduler's next wake-up forward immediately if this new
+      // automation is due sooner than whatever's already armed — otherwise
+      // it would sit unnoticed until the next coarse poll (`index.ts`'s
+      // `AUTOMATION_SCHEDULER_INTERVAL_MS`). Only `"schedule"`-kind
+      // automations have a precomputable due time; a `watch` automation's
+      // own arrival is inherently unpredictable, so there's nothing to
+      // arm here for it — it wakes the scheduler itself, on match
+      // (`agent/handle-message.ts`).
+      if (triggerKind === "schedule" && "runAt" in triggerConfig) {
+        scheduleWaker?.wakeAt(new Date(triggerConfig.runAt));
+      } else if (triggerKind === "schedule" && "cron" in triggerConfig) {
+        const next = new Cron(triggerConfig.cron).nextRun(new Date());
+        if (next) scheduleWaker?.wakeAt(next);
+      }
 
       return {
         content: [

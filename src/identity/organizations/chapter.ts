@@ -1,13 +1,16 @@
 /**
- * This chapter's real organization profile — copied from `gdg.example.ts`'s
- * template shape. **Rename the name/slug/domains below to match your actual
- * chapter** before this is truly "real" rather than a working placeholder;
- * everything here is a reasonable starting structure, not a guess at your
- * chapter's actual details, which only you know.
+ * This chapter's real organization profile. Reconciled 2026-08-20 against
+ * the live database (which already diverged from this file via ad-hoc
+ * changes) rather than the other way around — this file is meant to be the
+ * declarative source of truth, so it now matches what's actually seeded.
  *
  * Load with: `pnpm seed:org src/identity/organizations/chapter.ts`
  * (see scripts/seed-organization.ts). Safe to re-run after editing — the
- * seed is an upsert keyed by slug, not an insert-only script.
+ * seed is an upsert keyed by slug, not an insert-only script. Domains are
+ * additive-only (removing one here never deletes it from the DB — see
+ * `identity/seed-profile.ts`); `groups` DOES converge, deleting any
+ * `chapter_groups` row this file no longer lists, so keep every real group
+ * represented here.
  */
 import type { OrganizationProfile } from "../organization-profile.js";
 
@@ -31,6 +34,7 @@ const profile: OrganizationProfile = {
     { slug: "creative-media", name: "Creative Media", category: "non-tech" },
     { slug: "design", name: "Design", category: "non-tech" },
     { slug: "pr", name: "PR", category: "non-tech" },
+    { slug: "cyber-security", name: "Cyber Security", category: "tech" },
   ],
 
   // Operator decision, 2026-08-16, corrected the same day: a first pass
@@ -71,6 +75,15 @@ const profile: OrganizationProfile = {
   //   this codebase's own catalog already documents as its single
   //   highest-risk key. Start at top_lead only; widen later if it proves
   //   genuinely useful rather than granting broadly up front.
+  //
+  //   **Widened 2026-08-20, operator decision, explicitly against this
+  //   comment's own "start narrow" advice above**: granted to every tier a
+  //   real person currently holds (top_lead/domain_lead/core/member), not
+  //   just top_lead — chosen with the WhatsApp-group prompt-injection
+  //   exposure disclosed and understood at the time. `member` holding it is
+  //   inert today (nobody currently has an explicit `member`-tier
+  //   `role_grants` row — `resolveCapabilities` only unions from an actual,
+  //   active grant), but takes effect the moment someone is granted one.
   // - `event_admin` on `domain_lead`: new, not restored (see above) —
   //   reasoned through where it's actually set, below.
   //
@@ -130,6 +143,7 @@ const profile: OrganizationProfile = {
         ask_rapport_memory: true,
         manage_roles: true,
         ask_chat_history: true,
+        use_shell: true,
       },
     },
     {
@@ -140,6 +154,7 @@ const profile: OrganizationProfile = {
       capabilities: {
         ask_rapport_memory: true,
         ask_chat_history: true,
+        use_shell: true,
       },
     },
     {
@@ -153,20 +168,33 @@ const profile: OrganizationProfile = {
         // query itself (archive/repository.ts), not by withholding this
         // capability.
         ask_chat_history: true,
+        // Included for consistency with the other three tiers (2026-08-20
+        // decision) — inert today since nobody currently holds an explicit
+        // `member`-tier role_grants row; takes effect only if someone is.
+        use_shell: true,
       },
     },
   ],
 
-  // Both JIDs came from the discovery-mode log line (see
+  // All three came from the discovery-mode log line / a fresh live sync (see
   // agents/workflows/whatsapp-pairing.md), not guessed. Order here is
   // meaningless — `getChapterGroups` keys by JID.
   //
+  // **Corrected 2026-08-20**: the two-JID mapping this file previously had
+  // was wrong, discovered live — `120363407134210481@g.us` was mislabeled
+  // "Main Chapter Group" despite having only 4 participants; it's actually
+  // AKM. The real main chapter group (`120363331133010350@g.us`, 51
+  // participants, where the historical import's 4,271 messages and ~919
+  // memories were re-scoped to) was missing from this list entirely until
+  // now — found via real message-volume analysis and confirmed live by
+  // Adarsh, not assumed. `DevX Sponsors` (8 participants) was also missing.
+  //
   // **This list is not "the chapter's groups", it is "every group Anya
   // answers in for this organization"** — and those are deliberately not the
-  // same thing here (operator decision, 2026-08-19). `AKM` below is a
-  // personal group with no GDG connection at all; it is listed because Anya
-  // should be usable from it, which is exactly what a `chapter_groups` row
-  // grants.
+  // same thing here (operator decision, 2026-08-19). `AKM` and `DevX
+  // Sponsors` are not the chapter's own general group; they're listed
+  // because Anya should be usable from them, which is exactly what a
+  // `chapter_groups` row grants.
   //
   // **Before adding another non-chapter group the same way**, four real
   // consequences — all traced to their call sites in code review, not
@@ -212,8 +240,9 @@ const profile: OrganizationProfile = {
   // group belongs in this comment, not in Anya's prompt, where she could
   // repeat it back to the room.
   groups: [
-    { jid: "120363407134210481@g.us", label: "Main Chapter Group" },
-    { jid: "120363411742566877@g.us", label: "AKM" },
+    { jid: "120363331133010350@g.us", label: "Main Chapter Group" },
+    { jid: "120363407134210481@g.us", label: "AKM" },
+    { jid: "120363411742566877@g.us", label: "DevX Sponsors" },
   ],
 };
 
