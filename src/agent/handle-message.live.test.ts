@@ -171,6 +171,7 @@ function baseDeps(
     // existing test that doesn't care about pacing; the dedicated
     // multi-bubble tests override this explicitly with an injected clock.
     bubbleDelayMultiplier: 0,
+    scheduleWaker: null,
     ...overrides,
   };
   return deps;

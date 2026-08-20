@@ -32,9 +32,11 @@
  * the same thing.
  */
 import { Cron } from "croner";
+import type { Db } from "../db/index.js";
 import { runAutomationTurn, type AutomationTurnDeps } from "../agent/automation-turn.js";
 import {
   claimEvent,
+  claimOnceRun,
   claimScheduleRun,
   loadActiveAutomations,
   loadPendingEvents,
@@ -75,6 +77,58 @@ export interface TickSource {
 
 function nextScheduledRun(cron: string, since: Date): Date | null {
   return new Cron(cron).nextRun(since);
+}
+
+/**
+ * The earliest upcoming due time across every active `"schedule"`-kind
+ * automation (recurring `cron` or one-shot `runAt`) — `null` if there are
+ * none, or none of them resolve to a real future/current time. Feeds
+ * `waker.ts`'s dynamic wake-up (`index.ts`): after every tick, and after
+ * every `create_automation` call, this is what decides whether to wake the
+ * scheduler sooner than the next coarse poll.
+ *
+ * Deliberately excludes `"event"`-kind automations (including `watch`
+ * ones): an external event's arrival time is inherently unpredictable, so
+ * there is no future timestamp to precompute for it — a `watch` match wakes
+ * the scheduler itself, immediately, from `agent/handle-message.ts`, rather
+ * than through this function.
+ *
+ * A second, independent query from the tick's own `findDue` — accepted
+ * duplication rather than threading the already-loaded list through the
+ * generic `TickSource` interface, which exists to support a future
+ * `src/rules/` source that has no reason to share automations' own data.
+ * The automation count per organization is small enough that this costs
+ * nothing worth avoiding that generality for.
+ */
+export async function computeNextAutomationWake(
+  db: Db,
+  organizationId: string,
+): Promise<Date | null> {
+  const active = await loadActiveAutomations(db, organizationId);
+  let earliest: Date | null = null;
+
+  for (const automation of active) {
+    if (automation.triggerKind !== "schedule") continue;
+    const config = automation.triggerConfig;
+
+    let candidate: Date | null = null;
+    if ("runAt" in config) {
+      const at = new Date(config.runAt);
+      if (!Number.isNaN(at.getTime())) candidate = at;
+    } else if ("cron" in config) {
+      try {
+        candidate = nextScheduledRun(config.cron, automation.lastRunAt ?? automation.createdAt);
+      } catch {
+        candidate = null; // an invalid cron here is `findDue`'s own problem to log; this just skips it
+      }
+    }
+
+    if (candidate && (earliest === null || candidate < earliest)) {
+      earliest = candidate;
+    }
+  }
+
+  return earliest;
 }
 
 async function runOneFiring(
@@ -135,6 +189,20 @@ export const automationsTickSource: TickSource = {
     for (const automation of active) {
       if (automation.triggerKind === "schedule") {
         const config = automation.triggerConfig;
+
+        if ("runAt" in config) {
+          // One-shot: due once its single timestamp has passed, never again —
+          // `claimOnceRun` revokes in the same guarded update that records
+          // the run, so there is no "next" run to compute.
+          const at = new Date(config.runAt);
+          if (Number.isNaN(at.getTime()) || at > now) continue;
+          due.push({
+            claim: () => claimOnceRun(deps.db, deps.clock, automation.id),
+            fire: () => runOneFiring(deps, automation, null, "One-time run", null),
+          });
+          continue;
+        }
+
         if (!("cron" in config)) continue;
 
         let next: Date | null;

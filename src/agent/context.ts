@@ -464,6 +464,63 @@ function buildCapabilitySummaryBlock(
   ].join("\n");
 }
 
+/** Anya's own persona/tool prompts never carry a precise current time — the
+ * only date-like signal a `claude-cli` session gets is the CLI's own
+ * ambient "today's date" environment note, which has no time-of-day and no
+ * chapter-specific timezone. Live-verified as a real gap, 2026-08-20: asked
+ * to schedule something "25 seconds from now," Anya correctly refused to
+ * guess and asked the person what time it was instead of silently
+ * fabricating a timestamp — the right failure mode, but a failure mode
+ * `tools/automations/server.ts`'s `create_automation` description had no
+ * business relying on ("resolve it to an absolute timestamp yourself, using
+ * the current time"). This is a system-prompt-level instruction, not a
+ * context block: it's asker/scope-independent and must be present on every
+ * turn regardless of what else assembleContext finds, so `turn.ts` joins it
+ * alongside the sticker/expression/retract/bubble instructions rather than
+ * threading it through here. */
+export function buildCurrentTimeInstruction(now: Date, timezone: string): string {
+  const formatted = new Intl.DateTimeFormat("en-IN", {
+    timeZone: timezone,
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+    timeZoneName: "short",
+  }).format(now);
+  return (
+    `The current date and time, right now, is ${formatted} (chapter timezone: ${timezone}). ` +
+    `This is authoritative — when resolving a relative time reference ("in 25 seconds", ` +
+    `"tomorrow morning", "in 2 hours") into an absolute timestamp for a tool call, compute it ` +
+    `directly from this, arithmetically. Never ask the person what time it is, and never guess a ` +
+    `different date or time than the one given here.`
+  );
+}
+
+/** Renders an approved-but-not-yet-consumed confirmation's own exact prior
+ * arguments back to the model, so a retry copies them verbatim instead of
+ * re-composing free-text fields (like `create_automation`'s `instructions`)
+ * from memory of its own past reply — which is a paraphrase, not the
+ * literal value, and drifts a little on every attempt. Real data from this
+ * codebase's own DB, not a person's words, so it needs none of
+ * `untrusted.ts`'s escaping — same trust level as the directory-profile or
+ * group-context blocks. */
+export function buildApprovedConfirmationInstruction(
+  toolName: string,
+  inputSnapshot: unknown,
+): string {
+  return (
+    `[The person just approved a pending action for the tool "${toolName}" — call it now with ` +
+    `EXACTLY these arguments, copied verbatim, including every free-text field. Do not ` +
+    `paraphrase, reword, or recompute any value, even one you composed yourself originally — ` +
+    `the approval only covers an identical call, and a differently-worded retry will be rejected ` +
+    `and asked again.]\n${JSON.stringify(inputSnapshot)}`
+  );
+}
+
 /** The live message is always labeled with who's sending it and explicitly
  * marked as "current," never appended as bare text — `recentHistoryBlock`
  * already labels every *past* message with its sender, and an unlabeled

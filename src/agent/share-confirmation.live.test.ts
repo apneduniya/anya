@@ -180,6 +180,7 @@ beforeAll(async () => {
     // permits with no capability at all. Left false deliberately so the gate is
     // the only thing standing between the request and the effect.
     hasShareCapability: false,
+    hasRapportCapability: false,
     log: createLogger({ level: "silent", pretty: false }),
   });
 
@@ -257,7 +258,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     expect(await grantCount(row.id)).toBe(0);
 
     // ---- 2. The human's real reply, read by the real classifier. ------------
-    const classification = await checkPendingConfirmation(
+    const confirmationResult = await checkPendingConfirmation(
       handle.db,
       clock,
       { apiKey: config.model.openaiApiKey, model: config.model.cheap },
@@ -266,7 +267,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
       priya,
       "yes go ahead, share it with the Design Guild",
     );
-    expect(classification).toBe("approved");
+    expect(confirmationResult?.classification).toBe("approved");
 
     // ---- 3. Second attempt: allowed, and the approval is consumed. ----------
     const second = await handler()(shareRequest());
@@ -334,7 +335,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
 
     // Phrased as a person would actually decline — not the word "no" on its
     // own, which would test a string comparison rather than the classifier.
-    const classification = await checkPendingConfirmation(
+    const confirmationResult = await checkPendingConfirmation(
       handle.db,
       clock,
       { apiKey: config.model.openaiApiKey, model: config.model.cheap },
@@ -343,7 +344,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
       priya,
       "actually don't, I'd rather keep that to myself",
     );
-    expect(classification).toBe("declined");
+    expect(confirmationResult?.classification).toBe("declined");
 
     const after = await handler()(shareRequest());
     expect(after.behavior).toBe("deny");

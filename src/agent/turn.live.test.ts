@@ -99,6 +99,7 @@ function baseDeps(
     usageMonthlyCapUsd: undefined,
     usageWarnThresholdFraction: 0.8,
     multiBubbleEnabled: true,
+    scheduleWaker: null,
     ...overrides,
   };
 }

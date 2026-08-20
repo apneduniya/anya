@@ -31,7 +31,12 @@ import {
   loadHeldRoleTierIds,
 } from "../identity/index.js";
 import { deriveTurnScope } from "../scope/index.js";
-import { assembleContext, buildTurnPrompt } from "./context.js";
+import {
+  assembleContext,
+  buildApprovedConfirmationInstruction,
+  buildCurrentTimeInstruction,
+  buildTurnPrompt,
+} from "./context.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
@@ -92,6 +97,7 @@ import {
   startAutomationsToolServer,
 } from "../tools/automations/server.js";
 import { classifyAutomationsTool } from "../tools/automations/tool-classification.js";
+import type { SchedulerWaker } from "../scheduler/waker.js";
 import type { PipedreamConfig } from "../tools/pipedream/index.js";
 import {
   WORKSPACE_MCP_SERVER_NAME,
@@ -258,6 +264,18 @@ export interface RunTurnDeps {
    * is always `[replyText]` (or `null`), exactly today's pre-multi-bubble
    * behaviour, full stop (`agent/bubble-marker.ts`). */
   readonly multiBubbleEnabled: boolean;
+  /**
+   * The scheduler's dynamic precision half (`scheduler/waker.ts`,
+   * 2026-08-20). `null` when no organization is configured (mirrors the
+   * automations tool server's own `deps.organizationId !== null` gate just
+   * below — there is nothing to wake a scheduler for without one). Passed
+   * to `tools/automations/server.ts` so a freshly `create_automation`d
+   * schedule can pull the scheduler's next wake-up forward immediately,
+   * rather than waiting for the next coarse poll to even notice it exists.
+   * One process-lifetime instance, constructed once in `index.ts` — never
+   * per-turn, since a wake-up armed by one turn must survive into the next.
+   */
+  readonly scheduleWaker: SchedulerWaker | null;
 }
 
 /**
@@ -521,17 +539,18 @@ export async function runTurn(
   // text, only confirmation.ts's pre-session check does (ADR 0011 §5).
   // Skipped entirely for an image-only message with no text — there is
   // nothing to classify a confirmation reply against.
-  if (effectiveText !== null) {
-    await checkPendingConfirmation(
-      deps.db,
-      deps.clock,
-      deps.confirmationClassifier,
-      { log: deps.log },
-      input.senderJid,
-      input.chatId,
-      effectiveText,
-    );
-  }
+  const confirmationCheck =
+    effectiveText !== null
+      ? await checkPendingConfirmation(
+          deps.db,
+          deps.clock,
+          deps.confirmationClassifier,
+          { log: deps.log },
+          input.senderJid,
+          input.chatId,
+          effectiveText,
+        )
+      : null;
 
   // Derived here, not passed in from the transport: the scope of a turn is a
   // property of the chat it arrived in (`scope/derive.ts`), and memberships
@@ -750,6 +769,9 @@ export async function runTurn(
       // mechanism, so this reuses that key rather than minting a second one
       // for one concept.
       hasShareCapability: input.capabilities.has("memory_promote"),
+      // `who_is` reuses the exact same rapport gate `agent/context.ts`'s own
+      // `recallRelevantMemories` call already applies — same capability key.
+      hasRapportCapability: input.capabilities.has("ask_rapport_memory"),
     });
   } catch (err: unknown) {
     deps.log.error(
@@ -859,6 +881,7 @@ export async function runTurn(
         organizationId: deps.organizationId,
         groupJids,
         log: deps.log,
+        scheduleWaker: deps.scheduleWaker,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -1138,6 +1161,7 @@ export async function runTurn(
   const expressionBudget = computeExpressionBudget(recentAnyaMessages);
   const systemPrompt = [
     buildSystemPrompt(persona, "chat"),
+    buildCurrentTimeInstruction(deps.clock(), deps.chapterTimezone),
     buildStickerInstruction(),
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
@@ -1148,6 +1172,14 @@ export async function runTurn(
     // `buildShellInstruction`'s own doc comment for the full measurement and
     // for why the generic capability-summary line is not sufficient alone.
     ...(hasShellCapability ? [buildShellInstruction()] : []),
+    ...(confirmationCheck?.classification === "approved"
+      ? [
+          buildApprovedConfirmationInstruction(
+            confirmationCheck.toolName,
+            confirmationCheck.inputSnapshot,
+          ),
+        ]
+      : []),
   ].join("\n\n");
   const context = await assembleContext(
     deps.db,

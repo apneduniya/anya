@@ -27,6 +27,7 @@ import type { Logger } from "../lib/logger.js";
 import type { ProviderId } from "@rocky-proxy/sdk";
 import type { SessionFactory } from "./rocky/index.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
+import { buildCurrentTimeInstruction } from "./context.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { qualifyMcpTool, DENIED_BUILTIN_TOOLS } from "./capabilities.js";
 import { consumeEvent } from "./turn.js";
@@ -210,6 +211,7 @@ export async function runAutomationTurn(
     const persona = await loadPersona();
     const systemPrompt = [
       buildSystemPrompt(persona, "report"),
+      buildCurrentTimeInstruction(deps.clock(), deps.chapterTimezone),
       "You are running as a standing automation, not in a live conversation — nobody will " +
         "reply to what you write here, and there is no confirmation step: the person who set " +
         "this automation up already approved it running unattended. Do the fixed task below. " +
