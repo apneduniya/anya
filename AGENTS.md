@@ -608,7 +608,10 @@ Application layout — **built** vs *planned*:
   So the model no longer has to *notice* a judgment call and act on it — the reason for the flip,
   since measurement showed it reliably didn't (see `bubble-marker.ts`'s own header). Two
   consequences the "purely stylistic, so default on" justification above **no longer covers on its
-  own**, and which are a live operator decision rather than a settled one: a turn now sends up to
+  own** — and which the operator was asked about directly and **decided, 2026-08-20: keep
+  multi-bubble enabled**, accepting the send-volume trade knowingly rather than by inherited
+  default. Human-feeling texting is the point of the feature; that is the call. What that decision
+  accepts: a turn now sends up to
   `MAX_BUBBLES_PER_TURN` (4) real WhatsApp messages where it used to send 1, so the same
   default-on flag multiplies outbound volume by up to 4× on an unofficial-protocol connection —
   a rate-limit/account-standing surface, not merely formatting; and that cap of 4 sits one above

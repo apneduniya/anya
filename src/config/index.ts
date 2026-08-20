@@ -199,9 +199,11 @@ const schema = z.object({
      * reason (a new *reason to speak* should never turn on silently).
      *
      * **That justification was written for the opt-in `[[break]]` marker and
-     * is now only half the story** (flagged in review, 2026-08-20, kept
-     * default-ON pending an explicit operator decision rather than flipped
-     * silently either way). Since `bubble-marker.ts` inverted to an
+     * is now only half the story** (flagged in review 2026-08-20; the
+     * operator was asked directly and **confirmed the same day: keep this
+     * enabled**, accepting the trade below knowingly rather than by
+     * inherited default — human-feeling texting is the point of the
+     * feature). Since `bubble-marker.ts` inverted to an
      * opt-out newline split on 2026-08-19, this same flag no longer means
      * "occasionally split a reply the model explicitly marked" — it means
      * *every* multi-line reply is split, so a turn sends up to
