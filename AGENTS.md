@@ -585,7 +585,8 @@ Application layout — **built** vs *planned*:
   bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
   unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
   no chunking of its own), preferring a paragraph, then sentence, then word boundary before ever
-  cutting mid-word. **Added 2026-08-15**: `bubble-marker.ts`'s `[[break]]` convention — Anya
+  cutting mid-word. **Added 2026-08-15, and inverted 2026-08-19 — read the inversion note below
+  before trusting this paragraph**: `bubble-marker.ts`'s `[[break]]` convention — Anya
   inserts this marker between genuinely separate thoughts to send them as several short WhatsApp
   messages rather than one long paragraph, the way a person keeps typing after hitting send.
   Modelled directly on the `[[sticker:mood]]`/`[[retract]]` markers (ADR 0012) — a structural
@@ -598,7 +599,29 @@ Application layout — **built** vs *planned*:
   takes for stickers/emoji density. Gated by `config.multiBubble.enabled` (default **on** —
   purely stylistic, how she formats a reply she'd already decided to send, not a new reason to
   speak, unlike the cost/social-control axis `relevance.enabled`/`continuation.enabled` default
-  off for). `handle-message.ts`'s send loop nests `chunkMessage` inside the bubble loop (each
+  off for).
+  **⚠️ Inverted 2026-08-19 (PR #31, rescued from the stranded PR #28) — opt-in marker → opt-out
+  newline split.** The description above is the *original* design and is kept because the marker
+  machinery still exists; what changed is the default. `[[break]]` is now legacy (still honoured,
+  normalized to a newline boundary), and **every newline in a reply is a bubble boundary** unless
+  the model wraps content in a new `[[together]]...[[/together]]` span to hold it in one message.
+  So the model no longer has to *notice* a judgment call and act on it — the reason for the flip,
+  since measurement showed it reliably didn't (see `bubble-marker.ts`'s own header). Two
+  consequences the "purely stylistic, so default on" justification above **no longer covers on its
+  own** — and which the operator was asked about directly and **decided, 2026-08-20: keep
+  multi-bubble enabled**, accepting the send-volume trade knowingly rather than by inherited
+  default. Human-feeling texting is the point of the feature; that is the call. What that decision
+  accepts: a turn now sends up to
+  `MAX_BUBBLES_PER_TURN` (4) real WhatsApp messages where it used to send 1, so the same
+  default-on flag multiplies outbound volume by up to 4× on an unofficial-protocol connection —
+  a rate-limit/account-standing surface, not merely formatting; and that cap of 4 sits one above
+  the OpenClaw guidance it cites ("avoid more than 3 messages in a row"), deliberately, but worth
+  re-deciding now that the cap is reached routinely rather than rarely. `config.multiBubble
+  .enabled` (`ANYA_MULTI_BUBBLE_ENABLED=false`) is the off switch if that trade is not wanted.
+  Four confirmed content-corruption/marker-leak bugs in the new splitter were found and fixed in
+  review before it merged — see `bubble-marker.ts`'s own comments and the
+  "regressions from the 2026-08-20 review" test block for what they were.
+  `handle-message.ts`'s send loop nests `chunkMessage` inside the bubble loop (each
   bubble still gets the existing mechanical length-safety net) and paces every send after the
   first with a length-proportional, clamped delay (`computeBubbleDelayMs`,
   `config.multiBubble.delayMultiplier` — `0` disables pacing entirely), showing the transport's

@@ -741,7 +741,19 @@ export async function processTurnForBatch(
             ]
           : [retractionNote.trim()];
 
-    if (segments.length > 0) {
+    // Blank segments dropped before the length check, not after (added
+    // 2026-08-20, code review). `segments.length > 0` alone was satisfied by
+    // `[""]`, which then went all the way through `chunkMessage("") -> [""]`
+    // to a real `transport.send(chatId, "")` — an empty WhatsApp message.
+    // Traced end to end rather than assumed, and reachable in practice:
+    // `extractBubbleMarkers("[[together]][[/together]]")` returns exactly
+    // `[""]`, and a reply that is nothing but markers/whitespace lands there
+    // too. `extractBubbleMarkers` deliberately keeps its own "never return
+    // fewer than one entry" contract (callers depend on it), so the filter
+    // belongs here, at the one place that actually turns a segment into a
+    // send, rather than by weakening that contract for everyone.
+    const sendableSegments = segments.filter((s) => s.trim().length > 0);
+    if (sendableSegments.length > 0) {
       const sleep = deps.sleep ?? defaultSleep;
       let isFirstSend = true;
       // Plan 0005 Phase 8 — nested: each bubble (a `[[break]]`-delimited
@@ -754,7 +766,7 @@ export async function processTurnForBatch(
       // of text this exists to avoid. A failed chunk stops everything still
       // queued — a gap in the middle of a multi-part reply reads as broken,
       // not as "still coming".
-      sendLoop: for (const bubble of segments) {
+      sendLoop: for (const bubble of sendableSegments) {
         for (const chunk of chunkMessage(bubble)) {
           if (!isFirstSend) {
             // Paced regardless of whether this boundary came from
