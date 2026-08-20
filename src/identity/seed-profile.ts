@@ -35,7 +35,12 @@ import {
   roleTiers,
 } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
-import type { OrganizationProfile } from "./organization-profile.js";
+import {
+  assertValidRoleTierRanks,
+  findDuplicateRoleTierRanks,
+  type DuplicateRankTiers,
+  type OrganizationProfile,
+} from "./organization-profile.js";
 import type { Organization } from "./organization.js";
 
 /** A `chapter_groups` row this seed removed because the profile no longer
@@ -50,6 +55,10 @@ export interface RemovedGroup {
 export interface SeedResult {
   readonly organization: Organization;
   readonly removedGroups: readonly RemovedGroup[];
+  /** Tiers sharing a rank (`organization-profile.ts`'s own doc comment —
+   * informational, never an error). Same "return data, caller decides how to
+   * report" treatment as `removedGroups` above. */
+  readonly duplicateRanks: readonly DuplicateRankTiers[];
 }
 
 /** The transaction handle drizzle hands `db.transaction`'s callback. Derived
@@ -67,18 +76,29 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
  * The org/domain/tier upserts are inside it too. They were individually
  * idempotent before, so this is not a behaviour change for them so much as
  * one honest boundary instead of four independent ones.
+ *
+ * `assertValidRoleTierRanks` runs *before* the transaction opens at all — a
+ * malformed rank is a config problem, not a DB problem, so it never gets the
+ * chance to become a raw Postgres error and an aborted transaction.
+ * `findDuplicateRoleTierRanks` is pure and DB-free too; computed here rather
+ * than inside `seedWithinTransaction` since neither needs a `Tx`.
  */
 export async function seedOrganizationProfile(
   db: Db,
   profile: OrganizationProfile,
 ): Promise<SeedResult> {
-  return db.transaction((tx) => seedWithinTransaction(tx, profile));
+  assertValidRoleTierRanks(profile);
+  const duplicateRanks = findDuplicateRoleTierRanks(profile);
+  const result = await db.transaction((tx) =>
+    seedWithinTransaction(tx, profile),
+  );
+  return { ...result, duplicateRanks };
 }
 
 async function seedWithinTransaction(
   tx: Tx,
   profile: OrganizationProfile,
-): Promise<SeedResult> {
+): Promise<Omit<SeedResult, "duplicateRanks">> {
   const creatorContacts = [...(profile.creatorContacts ?? [])];
   const [org] = await tx
     .insert(organizations)
@@ -117,17 +137,38 @@ async function seedWithinTransaction(
   }
 
   for (const tier of profile.roleTiers) {
+    // `name`/`capabilities` are fully replaced on every re-seed already —
+    // that's the header's "roleTiers only accumulate" note talking about the
+    // *row* (a tier is never deleted just because a profile dropped it,
+    // unlike a `chapter_groups` row), not about any field inside it merging.
+    // `rank` follows that same full-replacement rule whenever a value *is*
+    // given — there's no "additive" reading of authority rank, so a changed
+    // rank must actually apply, on both insert and conflict.
+    //
+    // Passed bare (`tier.rank`, not `?? 100`, not a conditional spread):
+    // drizzle strips an `undefined`-valued key from both the INSERT and the
+    // `onConflictDoUpdate` SET clause it builds (verified directly against
+    // both drizzle's own source and its generated SQL) — the opposite
+    // conclusion from `category` just above, which forces `?? null`
+    // specifically *to* clear a dropped field on reseed. Omitting `rank`
+    // deliberately does NOT do that: a fresh tier gets the schema's own
+    // default (100), but an *existing* tier's stored rank is left exactly as
+    // it was. Resetting an authority rank to 100 just because a later profile
+    // edit happened to omit the line would silently flatten a hierarchy
+    // someone deliberately set up — worse than leaving it alone. If a tier's
+    // rank should actually change, that has to be a new, explicit value;
+    // omission is never read as "reset it".
+    const shared = {
+      name: tier.name,
+      capabilities: tier.capabilities,
+      rank: tier.rank,
+    };
     await tx
       .insert(roleTiers)
-      .values({
-        organizationId: org.id,
-        slug: tier.slug,
-        name: tier.name,
-        capabilities: tier.capabilities,
-      })
+      .values({ organizationId: org.id, slug: tier.slug, ...shared })
       .onConflictDoUpdate({
         target: [roleTiers.organizationId, roleTiers.slug],
-        set: { name: tier.name, capabilities: tier.capabilities },
+        set: shared,
       });
   }
 

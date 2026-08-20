@@ -16,7 +16,10 @@ import {
   resolveDisallowedBuiltinTools,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
-import { resolveExecSandbox } from "./exec-sandbox.js";
+import {
+  buildShellInstruction,
+  resolveExecSandbox,
+} from "./exec-sandbox.js";
 import { checkUsageCap, usageWarningLine } from "../usage/cap.js";
 import { recordUsage } from "../usage/repository.js";
 import { computeTranscriptionCostUsd } from "../usage/pricing.js";
@@ -34,6 +37,7 @@ import { buildPermissionHandler } from "./permissions.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
+import { checkClaudePermissionMode } from "./rocky/index.js";
 import type { SessionFactory } from "./rocky/index.js";
 import {
   buildRetractInstruction,
@@ -217,6 +221,21 @@ export interface RunTurnDeps {
    * that config field's own doc comment for the full incident this fixes,
    * and for why this stays opt-in rather than defaulted. */
   readonly claudeConfigDir: string | null;
+  /** Overridable for tests only — defaults to the real
+   * `checkClaudePermissionMode` (2026-08-19, see its own call site below for
+   * why this is re-checked every turn, not only once at boot). The real
+   * implementation reads a real settings.json off whatever Claude Code
+   * identity is currently active on the host, which a unit or live test
+   * cannot install, log out of, or safely assume a particular shape for —
+   * same reasoning as `agent/rocky/index.ts`'s own injectable
+   * `checkPermissionMode` parameter on `resolveDefaultProvider`. */
+  readonly checkClaudePermissionMode?: typeof checkClaudePermissionMode | undefined;
+  /** `config.whatsapp.sessionDir` — the dedicated SIM's live login, on disk.
+   * Only real consumer today is `exec-sandbox.ts`'s deny list (2026-08-19):
+   * `resolveExecSandbox` needs the *actual* configured path, not a
+   * hardcoded default literal, or a deployment that reconfigures this away
+   * from `.wa-session` would silently deny nothing real. */
+  readonly whatsappSessionDir: string;
   /** `config.broker.encryptionKey` — plan 0005 Phase 4. Empty string means
    * the broker is unconfigured; `exec-sandbox.ts` treats that the same as
    * "no shell-eligible credentials exist" rather than throwing, since a
@@ -539,6 +558,68 @@ export async function runTurn(
           deps.log,
         );
 
+  // Re-checked here, every turn, not only once at boot
+  // (`agent/rocky/index.ts`'s `resolveDefaultProvider`) — added 2026-08-19,
+  // adversarial review of that boot-time check's own commit, closing the
+  // TOCTOU it disclosed but left open: when `ANYA_CLAUDE_CONFIG_DIR` is
+  // unset, the effective Claude Code identity resolves live from
+  // `CLAUDE_CONFIG_DIR`/claude-profiles state (`resolveClaudeConfigDir`),
+  // which can change mid-process — a profile switch, a later
+  // `/auto-mode-setup` run — with nothing to catch it before this existed.
+  // Cheap enough to redo every turn specifically because, unlike
+  // `isClaudeCliUsable`'s real `claude auth status` subprocess spawn this
+  // mirrors nothing of, `checkClaudePermissionMode` is a synchronous local
+  // file read. Skipped entirely for the direct `"claude"` provider, which
+  // this whole mechanism (Claude Code's own account-level "auto mode") does
+  // not apply to — verified directly: the Agent SDK path calls its
+  // registered `canUseTool` in-process, with no separate CLI subprocess
+  // whose ambient settings.json could interfere.
+  //
+  // Fails CLOSED on an unexpected error — the deliberate opposite of the
+  // usage-cap check just below. A metering hiccup silencing Anya over a
+  // false positive is an acceptable cost (CB4); a config-read hiccup
+  // silently reopening the exact confirmation-gate bypass this check exists
+  // to close is not.
+  if (deps.provider === "claude-cli") {
+    let permissionCheck: ReturnType<typeof checkClaudePermissionMode>;
+    try {
+      permissionCheck = (
+        deps.checkClaudePermissionMode ?? checkClaudePermissionMode
+      )(deps.claudeConfigDir);
+    } catch (err: unknown) {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: per-turn permission-mode re-check threw — failing this turn closed rather than risking a silent confirmation-gate bypass",
+      );
+      return {
+        replyText:
+          "Anya can't reply right now — something on her end needs an operator's attention.",
+        replySegments: null,
+        sticker: null,
+        retract: false,
+        isError: true,
+      };
+    }
+    if (permissionCheck.unsafe) {
+      deps.log.error(
+        {
+          senderJid: input.senderJid,
+          effectiveDir: permissionCheck.effectiveDir,
+          reason: permissionCheck.reason,
+        },
+        "agent: refusing this turn — the claude-cli identity's permission mode became unsafe after boot",
+      );
+      return {
+        replyText:
+          "Anya can't reply right now — something on her end needs an operator's attention.",
+        replySegments: null,
+        sticker: null,
+        retract: false,
+        isError: true,
+      };
+    }
+  }
+
   // Plan 0005 Phase 3 — checked before any of the expensive work below
   // (persona load, MCP server construction, the main model call itself)
   // ever starts. `null` organizationId (no `pnpm seed:org` run yet) skips
@@ -606,7 +687,7 @@ export async function runTurn(
           deps.organizationId,
           {
             jid: input.senderJid,
-            isOrganiser: input.capabilities.has("event_admin"),
+            isOrganiser: input.capabilities.has("organiser_scope"),
             groupJids,
             roleTierIds,
           },
@@ -616,9 +697,8 @@ export async function runTurn(
 
   // Started fresh for this turn, closed over `input.senderJid` specifically
   // — see `tools/memory/server.ts`'s doc comment on why this can never be a
-  // shared, long-lived server. `ask_own_memory` is granted org-wide by
-  // default (every tier in `gdg.example.ts` has it), so this runs on most
-  // turns — cheap by design (an in-process HTTP listener, not a subprocess).
+  // shared, long-lived server. Runs on every turn, in every chat — cheap by
+  // design (an in-process HTTP listener, not a subprocess).
   //
   // Wrapped in try/catch, not left to propagate — a real gap this session
   // hit directly: with no guard here, a transient failure to bind the
@@ -631,24 +711,25 @@ export async function runTurn(
   // follows this same log-and-continue posture; this one didn't, and it
   // should have from the start.
   //
-  // Started for everyone, in every chat, and no longer gated on
-  // `ask_own_memory`. Self-inspection is a right rather than a capability —
-  // memory.md's own words, "if a person cannot inspect their own record, the
-  // record should not exist" — and gating it produced a result nobody intended:
+  // Never capability-gated. Self-inspection is a right rather than a
+  // capability — memory.md's own words, "if a person cannot inspect their
+  // own record, the record should not exist" — and this was tried once, via
+  // a since-removed `ask_own_memory` key, with a result nobody intended:
   // `resolveCapabilities` only counts org-wide grants unless a domain is in
-  // play, so the Web3 domain lead standing in the org-wide group held no
-  // `ask_own_memory` there and Anya truthfully told him she had no lookup tool
-  // at all. A person's access to their own record cannot depend on which room
-  // they are standing in.
+  // play, so a Web3 domain lead standing in the org-wide group held no
+  // `ask_own_memory` there and Anya truthfully told him she had no lookup
+  // tool at all. A person's access to their own record cannot depend on
+  // which room they are standing in — which is also exactly why
+  // `ask_own_memory` was one of the six keys ADR 0019 removed outright
+  // (2026-08-18) rather than kept dormant in the catalog: it never actually
+  // gated this server (unconditional since the bug above was found), so
+  // keeping the key around any longer would have described a permission
+  // that hadn't existed for days.
   //
   // Safe by construction rather than by permission: `callerJid` is closed over,
   // so `whatdoyouknow` and `forget` can only ever reach the caller's own rows;
   // the room filter decides what may be read out here; and `share` of someone
   // else's row still needs `memory_promote`, passed separately below.
-  //
-  // `ask_own_memory` is left in the catalog rather than deleted — removing a
-  // capability key is a migration for every deployed org profile, and this
-  // decision belongs in an ADR before it becomes a schema change.
   let memoryServer: MemoryToolServerHandle | null = null;
   try {
     memoryServer = await startMemoryToolServer({
@@ -656,7 +737,7 @@ export async function runTurn(
       callerJid: input.senderJid,
       asker: {
         jid: input.senderJid,
-        isOrganiser: input.capabilities.has("event_admin"),
+        isOrganiser: input.capabilities.has("organiser_scope"),
         groupJids,
         roleTierIds,
       },
@@ -718,6 +799,7 @@ export async function runTurn(
         organizationId: deps.organizationId,
         defaultCountry: deps.defaultCountry,
         log: deps.log,
+        callerIsCreator: input.isCreator,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -802,7 +884,7 @@ export async function runTurn(
       callerJid: input.senderJid,
       asker: {
         jid: input.senderJid,
-        isOrganiser: input.capabilities.has("event_admin"),
+        isOrganiser: input.capabilities.has("organiser_scope"),
         groupJids,
         roleTierIds,
       },
@@ -836,7 +918,7 @@ export async function runTurn(
         callerJid: input.senderJid,
         asker: {
           jid: input.senderJid,
-          isOrganiser: input.capabilities.has("event_admin"),
+          isOrganiser: input.capabilities.has("organiser_scope"),
           groupJids,
           roleTierIds,
         },
@@ -930,6 +1012,11 @@ export async function runTurn(
         deps.db,
         deps.brokerEncryptionKey,
         ambientWorkspaceScope(turnScope),
+        {
+          workspaceBaseDir: deps.workspaceBaseDir,
+          whatsappSessionDir: deps.whatsappSessionDir,
+          claudeConfigDir: deps.claudeConfigDir,
+        },
       )
     : null;
   // One consolidated line for "why doesn't Anya have tool X this turn" —
@@ -1055,6 +1142,12 @@ export async function runTurn(
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
     ...(deps.multiBubbleEnabled ? [buildBubbleInstruction()] : []),
+    // Only for a turn that actually holds `use_shell`. Without this the
+    // model reliably refuses to call `Bash` at all despite it being present
+    // and permitted — measured 0/6 without, 4/4 with; see
+    // `buildShellInstruction`'s own doc comment for the full measurement and
+    // for why the generic capability-summary line is not sufficient alone.
+    ...(hasShellCapability ? [buildShellInstruction()] : []),
   ].join("\n\n");
   const context = await assembleContext(
     deps.db,
@@ -1391,11 +1484,15 @@ export async function runTurn(
   }
 
   return {
-    // Equal to `text + memoryNote + usageNote` whenever there's exactly one
-    // segment (no `[[break]]` used, or the feature is disabled) — `.join`
-    // on a one-element array inserts no separator, so this is a strict,
-    // verified-identical superset of the pre-multi-bubble behaviour, not a
-    // different one.
+    // Equal to `text + memoryNote + usageNote` only when `replySegments`
+    // has exactly one entry — with the feature disabled, always; with it
+    // enabled (since PR #28's opt-in-to-opt-out flip), only when the reply
+    // genuinely had nothing to split, never guaranteed just because the
+    // model didn't use `[[break]]` (corrected here, code review, PR #28 —
+    // this comment previously stated that stale guarantee). `.join` on a
+    // one-element array inserts no separator either way, so the disabled
+    // case is still a strict, verified-identical superset of the
+    // pre-multi-bubble behaviour.
     replyText: replySegments !== null ? replySegments.join("\n\n") : null,
     replySegments,
     sticker,

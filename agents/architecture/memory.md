@@ -138,11 +138,20 @@ The scope table above says `organisers` is visible to "the subject + anyone with
 role" — but role tiers are fully custom per organization (ADR 0008), so there is no tier literally
 named `"organiser"` to check against. The implementation resolves this through capability, not tier
 name: an asker counts as holding the organiser role for recall purposes **if they hold the
-`event_admin` capability, org-wide** (the existing capability closest to "senior organiser
-judgment" — changing an event's dates, cancelling it, overriding a proactive rule). A tier that
-should count as "organiser" for memory purposes must be granted `event_admin`; a tier that
-shouldn't, mustn't be. This is a design call made during implementation, not a separate decision
-requiring its own sign-off — flagged here so it's written down rather than left implicit in code.
+`organiser_scope` capability, org-wide**. A tier that should count as "organiser" for memory
+purposes must be granted `organiser_scope`; a tier that shouldn't, mustn't be. This is a design call
+made during implementation, not a separate decision requiring its own sign-off — flagged here so
+it's written down rather than left implicit in code.
+
+Named `event_admin` until 2026-08-18 (ADR 0019). The old name promised something this key never
+actually gated — "senior organiser judgment: changing an event's dates, cancelling it, overriding a
+proactive rule" — but no event-lifecycle tool exists anywhere in this codebase, and never has. Its
+only real effect, always, was this section's own rule: org-wide `"organisers"`-scope memory (and,
+via the identical `isOrganiser` flag, workspace) visibility. Renamed to say that plainly. What this
+does *not* change: whatever "administering an event" means informally — Anya keeping a fact in
+memory, finding it later in the archive, or noting it in a workspace file — already works through
+those three existing mechanisms, with or without this capability. Nothing new needed building for
+that; the old name was simply describing a tool that was designed once and never built.
 
 ## Injection safety — the sharp edge
 

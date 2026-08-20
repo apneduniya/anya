@@ -121,7 +121,29 @@ Application layout — **built** vs *planned*:
   additive-only and idempotent by construction, never demoting, and `bulkRevokeRole` only ever
   touches `source: "manual"` rows, so a chat-driven revoke can never fight the next scheduled
   directory sync); `access.ts` (`resolveAccess` — the organiser-DM bypass, then
-  delegates); `organization.ts` (`getOrganization` — finds the deployment's one org row);
+  delegates). **Added 2026-08-16, a real mechanism, not a cosmetic label**: `config.whatsapp
+  .creatorJids` (`ANYA_CREATOR_JIDS`, `AccessContext.isFromCreatorJid`) gets the identical
+  unconditional full-`CAPABILITY_KEYS` bypass the organiser DM gets, in `resolveAccess`'s same
+  `if` — but a creator is strictly senior to the organiser DM, not merely equal to it:
+  `tools/roles/server.ts`'s `checkAuthority` also skips both its capability check and its rank
+  check entirely for a creator (`callerIsCreator`, threaded from `AgentTurnInput.isCreator` through
+  `turn.ts`'s `startRolesToolServer` call), which the organiser DM does NOT get. This closes a real,
+  verified bootstrapping gap: the organiser DM has no `role_grants` row of its own, so
+  `checkAuthority`'s own independent re-derivation of `manage_roles` already fails there — it never
+  consults `resolveAccess`'s already-resolved capability set — and even had it not,
+  `role-authority.ts`'s `loadBestRankForDomain` returns `null` for it too, so `canAssignRank(null,
+  ...)` always refuses regardless: two independent reasons the organiser DM structurally cannot
+  grant the very first role tier through chat, in a fresh organization (corrected 2026-08-16 — this
+  paragraph originally named only the rank check; see ADR 0018's own added correction for the full
+  trace). A creator can, by design, since this is exactly the bootstrapping case the mechanism
+  exists to solve. Deliberately separate from
+  `organizations.creatorContacts` (unchanged, still presentation-only — the "Creator" honorific
+  in `context.ts` and the mention-free DM trigger bypass in `handle-message.ts`, never a
+  capability): a phone number in `creatorContacts` says nothing about what someone may *do*, and
+  conflating the two would have silently handed real authority to whoever a prior, purely
+  cosmetic decision happened to name. No DB migration — `ANYA_CREATOR_JIDS` is config, read the
+  same defensive way `ANYA_ORGANISER_DM_JID` already is, so it keeps working even before an
+  organization is seeded or the grants table is empty; `organization.ts` (`getOrganization` — finds the deployment's one org row);
   `organization-profile.ts` + `organizations/*.ts` (typed per-org config: domains, tiers, capability
   maps, groups) loaded by `scripts/seed-organization.ts` via `seed-profile.ts`
   (`seedOrganizationProfile` — upserts by natural key; `groups` additionally *converges*, deleting
@@ -231,7 +253,51 @@ Application layout — **built** vs *planned*:
   `auth.status()` alone answers `true` from `ANTHROPIC_API_KEY` without ever looking for the
   binary; else `claude` if `ANTHROPIC_API_KEY` is configured, else a loud
   `NoUsableClaudeProviderError` at startup rather than a confusing failure on the first message —
-  ADR 0010 addendum). `isClaudeCliUsable`'s `auth.status()` check (found in code review,
+  ADR 0010 addendum). **Added 2026-08-19, closes a codebase-wide gap, not a `use_shell`-specific
+  one**: `checkClaudePermissionMode` (`UnsafeClaudePermissionModeError`) additionally refuses
+  `claude-cli` outright — never a silent fallback to the API-key provider, since that would
+  silently swap billing as a side effect of a safety check — when the Claude Code identity Anya
+  would authenticate as has `permissions.defaultMode` set to `"auto"`/`"acceptEdits"`/
+  `"bypassPermissions"`, **or** a populated `autoMode.environment` block (a second, separate
+  auto-mode mechanism, found only because the first check alone still let a real bypass through on
+  a different real account). Found chasing why `Bash`'s write-confirmation gate was investigated
+  as maybe-unfired (see `exec-sandbox.ts`'s own notes above): verified directly against the raw
+  stream-json protocol, with a registered `canUseTool` handler that unconditionally denies
+  everything, that BOTH a real `Bash` call and a real MCP tool call (a bespoke in-process test
+  server, unrelated to any real Anya server) ran to completion with **zero** `control_request`
+  frames ever sent by the CLI under either mechanism — not merely answered wrong, never asked at
+  all. This means the finding is not "Bash specifically lacks confirmation" but "this codebase's
+  entire `pending_confirmations` write-confirmation architecture (ADR 0011 §5) can be silently
+  bypassed for *any* write-classified tool, MCP or native, whenever the ambient Claude Code account
+  has either form of auto-mode configured" — exactly the risk `ANYA_CLAUDE_CONFIG_DIR` already
+  existed to isolate against, except nothing previously verified the identity it resolves to (set
+  or not) actually has a safe mode. Confirmed live end to end: with this repo's own `.env` exactly
+  as checked in (`ANYA_CLAUDE_CONFIG_DIR` blank), a real `pnpm exec tsx src/index.ts` boot on the
+  machine this was built on failed loudly with this exact error — before the fix, that same boot
+  would have started fine and run every turn with the confirmation gate silently inert. A
+  lower-precedence override (`--settings`/`providerOptions.settings` setting
+  `permissions.defaultMode` back to `"default"`) was tried and does not work when the ambient
+  account's own settings already say otherwise — the only reliable lever is which identity
+  (`CLAUDE_CONFIG_DIR`) is used at all, which is exactly what this check gates. Disclosed, not
+  chased further: this checks the two mechanisms found and live-verified; a future CLI version
+  adding a third would need a matching update, the same disclosed-gap posture already taken
+  elsewhere rather than a completeness claim this investigation can't back. **Amended the same
+  day, adversarial review of this exact commit before merge**: a boot-time-only check leaves a
+  real staleness window open when `ANYA_CLAUDE_CONFIG_DIR` is unset — the effective identity then
+  resolves *live*, every turn, from `CLAUDE_CONFIG_DIR`/claude-profiles state
+  (`resolveClaudeConfigDir`/`readActiveProfileDir` re-read a `.default` file from disk on every
+  call), so a profile switch or a later `/auto-mode-setup` run after boot would silently reopen the
+  exact bypass this check exists to close, with nothing to catch it before restart. Closed by
+  re-running the identical check every turn in `turn.ts` (`RunTurnDeps.checkClaudePermissionMode`,
+  overridable for tests the same way `resolveDefaultProvider`'s own `checkPermissionMode` parameter
+  already is) — affordable specifically because, unlike `isClaudeCliUsable`'s real `claude auth
+  status` subprocess spawn, this is a synchronous local file read, cheap enough to redo every turn.
+  Skipped for the direct `"claude"` provider, which this mechanism does not apply to (its Agent SDK
+  path calls `canUseTool` in-process, no separate CLI subprocess whose settings.json could
+  interfere — verified directly). Fails **closed**, deliberately the opposite of the usage-cap
+  check beside it in `turn.ts` — a metering hiccup silencing Anya is an acceptable cost, a
+  config-read hiccup silently reopening this exact bypass is not. `isClaudeCliUsable`'s
+  `auth.status()` check (found in code review,
   2026-08-15, alongside the incident below) additionally needs a *real* subscription, not just any
   key: the vendored controller reports `authenticated: true` from `ANTHROPIC_API_KEY`'s mere
   presence *before ever checking the binary's real login state*, so a device with a key but no
@@ -273,10 +339,54 @@ Application layout — **built** vs *planned*:
   hostnames a stored credential's real value may be proxy-injected into for an HTTP(S) call the
   sandbox's own TLS-terminating proxy sees; the plaintext otherwise lives only in Anya's own process
   env, same trust boundary as every other secret here, never in the sandboxed process itself. Shipped
-  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14, but with one
-  open, unresolved finding recorded in plan 0005 Phase 4: end-to-end mock:whatsapp testing shows the
-  model declining to ever attempt `Bash` even though it is verifiably present and permitted — a
-  model-behavior question, not a wiring bug; `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
+  and live-tested (`exec-sandbox.live.test.ts`, real Postgres/pgcrypto) as of 2026-08-14. **Resolved
+  2026-08-19** — plan 0005 Phase 4's long-open finding ("the model declines to ever attempt `Bash`
+  even though it is verifiably present and permitted") was a correct diagnosis of a real
+  model-behavior problem, and the fix is `exec-sandbox.ts`'s `buildShellInstruction()`, a
+  system-prompt carve-out `turn.ts` injects only for a turn actually holding `use_shell`. Measured
+  against the real CLI with the real persona, using `uname -a` so a fabricated answer could not
+  pass: **0 of 6** trials called `Bash` without it, **4 of 4** with it, and **3 of 3** still
+  correctly refused when the capability said `no`. Permission mode and the sandbox settings were
+  each ruled out by direct A/B first — none of them were the cause. Verified end to end through
+  `pnpm mock:whatsapp`: Anya returned this machine's exact kernel string. Two things worth carrying
+  forward. The anti-fabrication clause in that instruction is load-bearing, not decoration — on one
+  of the rare pre-fix turns where she did not refuse, she instead *claimed* a command had run and
+  invented its output, then retracted it a turn later unprompted. And her own refusals are archived
+  in `messages` like any other reply, so `history.ts` feeds them back as context on later turns and
+  she stays consistent with them: a chat that has already accumulated refusals keeps refusing even
+  after the underlying cause is fixed, which is worth knowing before concluding a capability fix
+  did not work. **Secret-file reads closed 2026-08-19** (`secretBearingCwdPaths`): the env-var
+  stripping above was measurably near-useless on its own, because the `claude-cli` provider passes
+  no `cwd`, so a sandboxed command ran *in this repository* and could simply read `.env` (verified:
+  160 readable lines). The sandbox's default boundary is cwd *containment* — a `/tmp` write really
+  is blocked — which is a different property from secret protection, and was being relied on for
+  both. Fixed with `sandbox.credentials.files` `mode: "deny"` over `.env`, `WHATSAPP_SESSION_DIR`
+  (the live WhatsApp login — reading it is account takeover, not merely a leak), the workspace root
+  (`ANYA_WORKSPACE_ROOT_DIR`), and `ANYA_CLAUDE_CONFIG_DIR` when actually configured. **First
+  version of this fix (same day) omitted the workspace root entirely** — caught by an adversarial
+  review of the commit that introduced it, before merge, not after: every scope's private/group
+  `src/workspace/` files live there, and when `ANYA_BROWSER_ENABLED=true` so does each scope's real,
+  cookie-bearing Chromium profile (`tools/browser/profile.ts`), so the omission was the
+  highest-severity gap on the list, not a minor one. The same review caught a second, narrower
+  mistake in the first version: hardcoding each path's *default* literal (`.wa-session`,
+  `.anya-claude-config`) rather than its actual configured value — reconfiguring either away from
+  the default would have silently denied a path nothing real lived at. Fixed by threading the real
+  configured strings (`RunTurnDeps.workspaceBaseDir`/`whatsappSessionDir`/`claudeConfigDir`) into
+  `resolveExecSandbox` instead. Verified after: all three real paths blocked, `package.json` still
+  readable so nothing is over-blocked, a `use_shell` turn through `pnpm mock:whatsapp` still ran
+  `uname -a` while `wc -l < .env` came back "not permitted", and a direct read attempt against a
+  planted file under `.anya-workspaces/` was refused (and correctly declined a follow-up offer to
+  bypass the sandbox for it). Deliberately **not** fixed by relocating `cwd` to the turn's own
+  `src/workspace/` directory, which was the first idea and does close the same hole: `cwd` is also
+  what Claude Code resolves project-scoped Agent Skills from, measured directly (`research-and-save`
+  answers YES in this repo, NO anywhere else), and it is what loads `CLAUDE.md`→`AGENTS.md` at all.
+  **Still disclosed and unresolved, separately**: `permissions.ts` classifies `Bash`
+  unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
+  directly, a real sandboxed command ran with no confirmation asked. The practical boundary that
+  *did* hold is the sandbox itself (the `/tmp` write above, and the model's own bypass attempt
+  refused outright), so this is a gap between the documented confirmation design and actual
+  behaviour rather than an open door, but it is not what the design claims;
+  `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through — an approved confirmation only unlocks the
   exact call it was raised for, verified by comparing the confirmed call's arguments against
   `pending_confirmations.input_snapshot` (`inputsMatch`, plan 0006), never "any call to that tool
@@ -302,7 +412,22 @@ Application layout — **built** vs *planned*:
   group-context line when the turn came from a configured group, and recent same-chat message
   history (`history.ts` — raw, mechanical recall from `messages`, quoted as data never
   instruction; a *different, simpler* thing than full provenance-tracked memory recall, which is
-  still a scoped-out gap, see both files' doc comments); `triggers.ts` is the ADR 0013 trigger-rule
+  still a scoped-out gap, see both files' doc comments). **Added 2026-08-16**:
+  `buildCapabilitySummaryBlock` — a real, always-present, per-turn "yes/no" for every gated key in
+  the `CapabilityKey` catalog, closing a gap found investigating a real user report ("why can't she
+  use automations/skills/everything"). Root cause, verified directly against a real production
+  contact: `bio`/`topics` describe Anya's job in generic, always-injected prose ("she knows who's
+  who, what's on the task board"), with zero per-turn grounding — a configured "Creator" contact
+  with zero `role_grants` (being a Creator is presentation-only, never a capability) resolved to an
+  *empty* capability set via `resolveCapabilities`, confirmed directly, yet an earlier real reply to
+  that exact person described "digs up old chat stuff" and "checks the task board" — capabilities
+  `archiveServer`/`rolesServer`'s own server-omission gate in `turn.ts` would never have mounted for
+  them. The gate itself was never wrong; nothing told the model's own *prose* about itself to stay
+  grounded in it. **Amended 2026-08-18 (ADR 0019)**: originally also explicitly excluded
+  `ask_own_memory` and five other keys (`ask_status`, `notion_write`, `publish_social`,
+  `ask_insight_summary`, `ask_insight_full`) that a capability audit found gated nothing anywhere
+  in the running code. All six are removed from the catalog entirely now, so there is nothing left
+  to exclude — the block simply enumerates what remains. `triggers.ts` is the ADR 0013 trigger-rule
   pipeline (`mentionOrCommandRule`, `createSameSenderContinuationRule`, `createNameKeywordRule`,
   `createReplyToAnyaRule`, `createRelevanceClassifierRule`, composed by `buildGroupTriggerSetup`,
   which reads her name from the character file rather than a literal and puts every soft rule
@@ -360,12 +485,108 @@ Application layout — **built** vs *planned*:
   already-live gap — three messages arriving in the same chat used to start three fully concurrent
   turns; `handle-message.ts` now chains each chat's own processing through it (different chats still
   run fully concurrently, only same-chat messages are ordered), in-memory only, same disclosed
-  multi-instance limitation as `message-volume.ts`'s own cooldown state; `chunk-message.ts`
+  multi-instance limitation as `message-volume.ts`'s own cooldown state. **Added 2026-08-15**:
+  `message-batch.ts`'s `createMessageBatcher` debounces rapid same-*sender* bubbles (keyed per
+  `(chatId, senderJid)`, not per chat alone — required for group correctness, since two different
+  people typing near-simultaneously must never be folded into one merged "turn") into one merged
+  turn instead of one per bubble, closing a real, live, user-reported bug: `message-queue.ts` alone
+  only ever guaranteed *order*, never merging, so someone correcting themselves mid-burst got
+  Anya's literal answer to bubble 1 before the correction in bubble 2-4 was ever read — and, in the
+  sharpest form of the same bug, a bare "yes" to a pending write confirmation could be approved and
+  acted on before "wait, no, don't" was even recorded. Verified against real, primary-source prior
+  art before building anything (OpenClaw's own shipped `messages.inbound.debounceMs`, WhatsApp
+  default 5000ms; Hermes Agent's identical proposal citing OpenClaw; a real, running n8n community
+  implementation that itself flags having no max-wait cap): launched at `DEBOUNCE_MS=5000` (resets
+  on every new message, matching OpenClaw's own real WhatsApp default) / `MAX_WAIT_MS=25000` (this
+  codebase's own addition on top of every source found, closing the exact gap the n8n writeup
+  admits it doesn't solve — a continuous run of messages still gets a reply within a bounded time
+  rather than the debounce timer resetting forever). **Lowered the same day** to
+  `config.messageBatching` (`ANYA_MESSAGE_DEBOUNCE_MS`/`ANYA_MESSAGE_MAX_WAIT_MS`, no longer
+  hardcoded constants) — a real user report, "Anya is too slow," was correct: every single message,
+  burst or not, paid the full debounce delay before a turn even started, and live testing across
+  four separate mock-whatsapp sessions never showed a genuine self-correction burst with a gap over
+  ~1.3 seconds, meaning 5000ms was defending against a shape that never actually occurred while
+  taxing the far more common single-message case. New defaults 2000/10000 (same 5:1 ratio). Checked
+  whether WhatsApp's own inbound typing-presence signal (`zaileys` does forward Baileys'
+  `presence.update` as its own `composing`/`paused` event) could replace the timer entirely —
+  verified it can't on its own: WhatsApp requires an explicit `presenceSubscribe(jid)` call per DM
+  before it ever pushes those updates, which `zaileys` doesn't expose anywhere in its public API,
+  and even where available the indicator itself isn't a reliable substitute for a hard timer
+  (drops after ~10-25s of inactivity regardless of real intent). Left as a disclosed, real follow-up
+  idea, not built — it would only ever supplement the timer, never replace it, and needs new
+  subscribe-handling code with an unverified per-account payoff (privacy settings can block it
+  outright). An image or voice note bypasses batching and flushes immediately (matches OpenClaw's
+  own real, documented choice — a distinct, complete thought,
+  unlike a rapid-fire run of short text corrections). `mergeBatchMessages` collapses a batch into
+  one synthetic `InboundMessage` for the trigger gate and `runTurn` (identity fields — id, image,
+  voiceNote, etc. — from the *last* bubble, same "most recent message for reply threading"
+  convention OpenClaw uses; `isMentioned`/`isCommand` OR'd across the whole group instead, so a
+  mention or command anywhere in a burst still counts). **`repliedTo`/`mentionedJids` took four
+  rounds to get right** (Greptile P1 four times over, PR #20's own review, all confirmed real, all
+  fixed the same day). Round one: a `{ ...last, ... }` spread alone silently erased a genuine reply-quote to
+  Anya the moment it was followed by even one plain, unquoted bubble in the same burst, since the
+  *last* bubble's own `repliedTo` is `null` in that case — fixed by taking the first non-null one
+  in the batch instead. Round two, on that same fix: `triggers.ts`'s `createReplyToAnyaRule` checks
+  `replied.isFromMe` *after* resolving the accessor, so grabbing the first non-null `repliedTo`
+  regardless of *who* it targets broke a different real case — quoting some other participant
+  first, then genuinely quoting Anya in a later bubble in the same window; the first (non-Anya)
+  quote resolved and made the rule exit before it ever saw the later, genuine one. Round three, on
+  round two's own fix: the rule *also* requires `replied.text !== null` right after the `isFromMe`
+  check (nothing left to judge directedness against for a sticker Anya sent, say) — stopping at the
+  first `isFromMe: true` match regardless of whether it had text meant a bubble quoting an earlier
+  *textless* Anya message, followed by one genuinely quoting a *later*, text-bearing Anya message,
+  still returned the textless one first, masking the one quote the rule could actually evaluate.
+  Since `RepliedToAccessor` is deliberately lazy (resolving it means reading zaileys' own
+  quoted-message context), merging can't know synchronously which bubble replied to Anya
+  specifically — `mergedRepliedTo` defers that resolution, trying each bubble's own accessor in
+  arrival order and returning the first one that resolves to **both** `isFromMe: true` and real
+  text, falling back to whichever resolved first only if none did (preserving the original
+  single-bubble "replied to a human, not Anya" no-op). Round four, a level up from all three: found
+  `mentionedJids` has exactly **one** real consumer anywhere in this codebase — `createReplyToAnyaRule`'s
+  own pre-filter, `message.mentionedJids.some(jid => jid !== ANYA_CONTACT_JID)`, checked
+  *synchronously, before* `repliedTo()` is ever resolved — and that pre-filter's whole premise ("does
+  *this* reply-quote's message also explicitly mention someone else, meaning it's probably not meant
+  for Anya") only makes sense correlated within one original message. A blind union across the whole
+  batch broke that: a bubble genuinely, cleanly replying to Anya, plus a completely unrelated bubble
+  mentioning some other participant, unioned that JID in and made the synchronous pre-filter bail
+  before the clean reply-quote was ever even resolved. Fixed by restricting the union to bubbles that
+  themselves carry a `repliedTo` — a plain bubble with no reply-quote of its own has nothing to do
+  with this rule's correlation and must not poison an unrelated reply elsewhere in the burst.
+  Disclosed as still imperfect rather than claimed complete: a *different* reply-quoting bubble that
+  mentions the very person *it* replied to can still poison an otherwise-clean Anya reply in a third
+  bubble — fully closing that needs correlating with whichever bubble's `repliedTo` the async
+  resolution actually selects as the winner, which the rule's synchronous, pre-resolution pre-filter
+  structurally can't do; not fixed, since nothing has reported it and the codebase's own repeated
+  lesson from rounds one through three is not to chase an unreported, more contrived nesting on
+  spec. `handle-message.ts`'s
+  `handleIncomingMessage` records + captures each raw bubble immediately as before (archive fidelity
+  unaffected — only *when a turn starts* and *what text feeds it* changed), then hands each bubble
+  to the batcher; the extracted `processTurnForBatch` (previously inlined in `handleIncomingMessage`
+  itself) is everything past that point — trigger gate onward — now operating on a `BatchGroup`. Read
+  receipts are marked per raw bubble (`for (const e of entries) markRead(e.message)`), not once for
+  the merged message, since the merged message shares only the *last* bubble's own read-receipt key.
+  **Disclosed, accepted trade-off, not fixed** (Greptile P1, same review, confirmed real — see the
+  module's own doc comment for the full reasoning): `message-queue.ts`'s original guarantee — every
+  message in a chat gets its turn strictly in arrival order, regardless of sender — no longer fully
+  holds, because a pending batch only reserves its place in that shared queue at *flush* time, not
+  at its first bubble's own arrival time; a different sender's message that arrives later but
+  resolves sooner (an image, a bypassing message, a shorter-still-pending batch) can be replied to
+  first. Deliberately left as a trade-off rather than "fixed" by reserving each batch's queue slot
+  on arrival — that would force every *unrelated* sender's message in the same chat to wait behind
+  however long the first sender's own debounce/max-wait takes (up to 25s), which is a real,
+  guaranteed latency regression traded for a rare, mostly-harmless reply-order inversion — a worse
+  swap, not a fix. What still fully holds, unchanged: no two turns for the same chat ever run
+  concurrently — this module only changes *when* a task is added to `messageQueue`, never whether
+  its serialization is respected. Also disclosed, accepted side effect: `message-volume.ts`'s
+  rolling counter now increments once per merged turn rather than once per bubble — judged the more
+  accurate read of "one conversational event" for a cost-control heuristic already off by default,
+  not a bug. `chunk-message.ts`
   (plan 0005 Phase 8) is `chunkMessage`, splitting a reply only when it exceeds one real WhatsApp
   bubble (4,096 characters — the Cloud API's own real limit, used as the size proxy even though the
   unofficial protocol this codebase actually speaks has a much larger ~65,536-character ceiling and
   no chunking of its own), preferring a paragraph, then sentence, then word boundary before ever
-  cutting mid-word. **Added 2026-08-15**: `bubble-marker.ts`'s `[[break]]` convention — Anya
+  cutting mid-word. **Added 2026-08-15, and inverted 2026-08-19 — read the inversion note below
+  before trusting this paragraph**: `bubble-marker.ts`'s `[[break]]` convention — Anya
   inserts this marker between genuinely separate thoughts to send them as several short WhatsApp
   messages rather than one long paragraph, the way a person keeps typing after hitting send.
   Modelled directly on the `[[sticker:mood]]`/`[[retract]]` markers (ADR 0012) — a structural
@@ -378,7 +599,29 @@ Application layout — **built** vs *planned*:
   takes for stickers/emoji density. Gated by `config.multiBubble.enabled` (default **on** —
   purely stylistic, how she formats a reply she'd already decided to send, not a new reason to
   speak, unlike the cost/social-control axis `relevance.enabled`/`continuation.enabled` default
-  off for). `handle-message.ts`'s send loop nests `chunkMessage` inside the bubble loop (each
+  off for).
+  **⚠️ Inverted 2026-08-19 (PR #31, rescued from the stranded PR #28) — opt-in marker → opt-out
+  newline split.** The description above is the *original* design and is kept because the marker
+  machinery still exists; what changed is the default. `[[break]]` is now legacy (still honoured,
+  normalized to a newline boundary), and **every newline in a reply is a bubble boundary** unless
+  the model wraps content in a new `[[together]]...[[/together]]` span to hold it in one message.
+  So the model no longer has to *notice* a judgment call and act on it — the reason for the flip,
+  since measurement showed it reliably didn't (see `bubble-marker.ts`'s own header). Two
+  consequences the "purely stylistic, so default on" justification above **no longer covers on its
+  own** — and which the operator was asked about directly and **decided, 2026-08-20: keep
+  multi-bubble enabled**, accepting the send-volume trade knowingly rather than by inherited
+  default. Human-feeling texting is the point of the feature; that is the call. What that decision
+  accepts: a turn now sends up to
+  `MAX_BUBBLES_PER_TURN` (4) real WhatsApp messages where it used to send 1, so the same
+  default-on flag multiplies outbound volume by up to 4× on an unofficial-protocol connection —
+  a rate-limit/account-standing surface, not merely formatting; and that cap of 4 sits one above
+  the OpenClaw guidance it cites ("avoid more than 3 messages in a row"), deliberately, but worth
+  re-deciding now that the cap is reached routinely rather than rarely. `config.multiBubble
+  .enabled` (`ANYA_MULTI_BUBBLE_ENABLED=false`) is the off switch if that trade is not wanted.
+  Four confirmed content-corruption/marker-leak bugs in the new splitter were found and fixed in
+  review before it merged — see `bubble-marker.ts`'s own comments and the
+  "regressions from the 2026-08-20 review" test block for what they were.
+  `handle-message.ts`'s send loop nests `chunkMessage` inside the bubble loop (each
   bubble still gets the existing mechanical length-safety net) and paces every send after the
   first with a length-proportional, clamped delay (`computeBubbleDelayMs`,
   `config.multiBubble.delayMultiplier` — `0` disables pacing entirely), showing the transport's
@@ -471,10 +714,28 @@ Application layout — **built** vs *planned*:
   capability gate: self-inspection is a right, not a privilege (`agents/architecture/memory.md` —
   "if a person cannot inspect their own record, the record should not exist").
 - **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
-  `messages`/`attachments` tables — a group message is visible to any asker; a DM message is visible
-  only to its own participant or an asker holding `event_admin`, enforced regardless of the
-  `ask_chat_history` capability (which gates whether the tool exists at all, universally granted by
-  default). `send_attachment` retrieves through `attachments/`'s `AttachmentStore` port and re-sends
+  `messages`/`attachments` tables — a group message is visible only to an asker who is **currently a
+  member of that same group** (`archive/repository.ts`'s `visibilityFor`: `and(isGroup, inArray(
+  chatId, asker.groupJids))`, membership read fresh per turn, plus `scope_grants` widening); a DM
+  message is visible
+  **only to its own participant, no exception** (`organiser_scope` — renamed from `event_admin`
+  2026-08-18, ADR 0019 — does not widen this — an organiser-role
+  DM bypass existed here once and was deliberately removed 2026-08-12 as "the largest privacy surface
+  in the system"; this line previously, wrongly, still described that removed bypass as current,
+  corrected 2026-08-16 after a capability audit caught the mismatch against `archive/repository.ts`'s
+  own code), enforced regardless of the `ask_chat_history` capability (which gates whether the tool
+  exists at all — every seed profile so far grants it to everyone, a profile convention, not a code
+  guarantee). **The group half of that sentence was wrong until 2026-08-20** — it read "a group
+  message is visible to any asker", which was true only back when a deployment had exactly one group
+  and everyone in the org was in it (pre-ADR 0013's `chapter_groups`). It stopped being true the
+  moment a second group could exist, and stayed in this file for days after: `visibilityFor` has
+  always filtered on the asker's own live membership, so a member of one group has never been able to
+  search another group's messages. Found while tracing what listing a non-chapter group actually
+  grants (`identity/organizations/chapter.ts`'s own `groups` comment) — the same class of drift the
+  DM-bypass half of this sentence had already been corrected for on 2026-08-16, one clause away, and
+  a reminder that "visible to any asker" phrasing in this file is worth re-checking against
+  `visibilityFor` rather than trusted. `send_attachment` retrieves through `attachments/`'s
+  `AttachmentStore` port and re-sends
   via the injected `whatsapp` transport.
 - **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
   `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all
@@ -633,6 +894,8 @@ revisit trigger.
 | 0015 | One visibility vocabulary (`src/scope/`) for every resource — `TurnScope`/`ResourceScope`/`GrantSubject`, `visibleTo` as the one predicate every scoped read now calls, `insertGrant`/`canShare` as the one share path — replacing three hand-written, already-drifted copies of the same rule (formalizes plan 0001) |
 | 0016 | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it (formalizes plan 0003) |
 | 0017 | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output (formalizes plan 0004) |
+| 0018 | `ANYA_CREATOR_JIDS`: a real, config-based authority tier strictly above the organiser DM — the same unconditional full-capability bypass, plus immunity from `tools/roles/server.ts`'s rank check the organiser DM structurally lacks (it holds no `role_grants` row to resolve a rank from, so it cannot bootstrap the first role tier through chat; a creator can). `organizations.creatorContacts` stays unchanged and separate — presentation-only, never a capability |
+| 0019 | Capability catalog cleanup: removed 6 keys (`ask_status`, `ask_own_memory`, `ask_insight_summary`, `ask_insight_full`, `notion_write`, `publish_social`) checked nowhere in the running code outside their own definitions; renamed `event_admin` to `organiser_scope` — same key, same effect (organiser-scope memory/workspace visibility only), a name that no longer promises a never-built event-administration tool |
 
 ## Core Architectural Rules
 

@@ -17,6 +17,7 @@ import {
   groupParticipants,
   messages,
   organizations,
+  pendingConfirmations,
   usageRecords,
 } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
@@ -27,10 +28,12 @@ import { qualifyMcpTool } from "./capabilities.js";
 import { createFakeRockySession } from "./fake/index.js";
 import {
   handleIncomingMessage,
+  processTurnForBatch,
   type MessageHandlerDeps,
 } from "./handle-message.js";
 import { createMessageVolumeTracker } from "./message-volume.js";
 import { createChatMessageQueue } from "./message-queue.js";
+import { createMessageBatcher } from "./message-batch.js";
 import { mentionOrCommandRule } from "./triggers.js";
 import { createFakeTranscriber } from "../voice/index.js";
 import { pipedreamServerName } from "../tools/pipedream/index.js";
@@ -61,8 +64,37 @@ function baseDeps(
   transport: ReturnType<typeof createFakeTransport>,
   sessionFactory: MessageHandlerDeps["sessionFactory"],
   overrides: Partial<MessageHandlerDeps> = {},
+  // Non-zero only for the batched-confirmation regression test below, which
+  // is specifically about what happens when one turn covers several recorded
+  // rows — the very thing 0/0 makes unreachable.
+  batching: { debounceMs: number; maxWaitMs: number } = {
+    debounceMs: 0,
+    maxWaitMs: 0,
+  },
 ): MessageHandlerDeps {
-  return {
+  const messageQueue = createChatMessageQueue();
+  // 0/0 by default — every existing test in this file was written against
+  // per-message-immediate processing, before `message-batch.ts` existed, so
+  // a real debounce window would change what each of them observes (or
+  // just make them slower). 0/0 forces `submit()`'s own max-wait branch to
+  // fire synchronously every time (see its own doc comment), reproducing
+  // exactly that pre-existing behaviour. Actual batching/debounce behavior
+  // is covered by `message-batch.test.ts`, not here.
+  let deps: MessageHandlerDeps;
+  const messageBatcher = createMessageBatcher(
+    batching.debounceMs,
+    batching.maxWaitMs,
+    (group) => {
+      const chatId = group[group.length - 1]!.message.chatId;
+      void messageQueue
+        .enqueue(chatId, () => processTurnForBatch(deps, group))
+        .catch((err: unknown) => {
+          log.error({ err, chatId }, "agent turn failed (batched flush)");
+        });
+    },
+  );
+
+  deps = {
     db: handle.db,
     clock: () => new Date(),
     log,
@@ -78,6 +110,7 @@ function baseDeps(
     },
     configuredGroups: new Map([[groupJid, testGroup]]),
     configuredOrganiserDmJid: null,
+    configuredCreatorJids: new Set(),
     pipedream: null,
     mintPipedreamToken: () =>
       Promise.reject(
@@ -97,7 +130,8 @@ function baseDeps(
     // nothing here asserts on volume across multiple `baseDeps()` calls.
     groupTriggerRules: [mentionOrCommandRule],
     volumeTracker: createMessageVolumeTracker(60 * 60_000),
-    messageQueue: createChatMessageQueue(),
+    messageQueue,
+    messageBatcher,
     dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
     maxDmTurnsPerWindow: 60,
     dryRun: false,
@@ -115,6 +149,17 @@ function baseDeps(
     browserEnabled: false,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
+    // Not under test here — this file's own live test suite is
+    // `agent/rocky/index.test.ts`. Injected safe rather than left to the
+    // real implementation, which reads whatever Claude Code identity is
+    // actually active on the machine running this suite (found the hard
+    // way, 2026-08-19: every real profile on the build machine turned out
+    // to have auto-mode configured one way or another).
+    checkClaudePermissionMode: () => ({
+      unsafe: false,
+      effectiveDir: "/fake/safe-dir",
+    }),
+    whatsappSessionDir: ".wa-session",
     // Not under test here — no fixture scenario grants `use_shell`.
     brokerEncryptionKey: "",
     // Not under test here — `monthlyCapUsd` unset means uncapped.
@@ -128,6 +173,7 @@ function baseDeps(
     bubbleDelayMultiplier: 0,
     ...overrides,
   };
+  return deps;
 }
 
 function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
@@ -307,6 +353,103 @@ describe("handleIncomingMessage", () => {
     expect(transport.sentMessages[0]?.text).toBe("Anya says hi.");
     expect(transport.sentMessages[0]?.chatId).toBe(groupJid);
   });
+
+  /**
+   * Regression test for a CONFIRMED bug found in code review, 2026-08-19.
+   *
+   * An open write-confirmation makes the *next* message from that person in
+   * that chat count as their answer, regardless of the trigger pipeline —
+   * that's what lets a bare "yes" in a group approve a write without anyone
+   * having to @-mention Anya again. It was implemented as "no more than one
+   * message has been recorded since the confirmation was raised" (`<= 1`).
+   *
+   * Message batching broke that bound without touching this code: a burst is
+   * recorded as one `messages` row per bubble but runs as a single turn. So
+   * answering with two quick bubbles ("yes", "go ahead") recorded two rows,
+   * `<= 1` went false, and the confirmation was scored as "they've moved on".
+   * In a group with no mention — and both soft trigger rules off by default —
+   * `triggered` is false too, so the turn returned at the trigger gate: the
+   * approval was silently dropped and Anya said nothing at all.
+   *
+   * The bound is now the number of rows this turn itself recorded, so one
+   * bubble or four, the person's reply is still their reply.
+   */
+  it("hears a write-confirmation answer that arrives as several batched bubbles, with no mention", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    const { factory } = createFakeRockySession({
+      events: [
+        { type: "text_delta", text: "Done." },
+        { type: "result", subtype: "success", isError: false },
+      ],
+    });
+
+    const [pending] = await handle.db
+      .insert(pendingConfirmations)
+      .values({
+        contactJid: senderJid,
+        chatId: groupJid,
+        toolName: qualifyMcpTool("memory", "share"),
+        description: "share that note with the design group",
+        inputSnapshot: {},
+        expiresAt: new Date(Date.now() + 10 * 60_000),
+      })
+      .returning({ id: pendingConfirmations.id });
+
+    try {
+      // A real debounce window, so both bubbles genuinely merge into one turn
+      // — the whole point of the test. Neither bubble mentions her.
+      // The window has to comfortably exceed one database round trip, not
+      // just "feel like a burst": `handleIncomingMessage` awaits
+      // `recordInboundMessage` *before* handing the bubble to the batcher,
+      // and those two calls are serialized per chat by `messageQueue`. So the
+      // real gap between the two `submit()`s is a Neon round trip (~100-300ms
+      // here), and a 300ms debounce lost that race about half the time —
+      // flushing bubble 1 alone and testing nothing. 3s is far above any
+      // plausible round trip while still bounded by `maxWaitMs`.
+      const deps = baseDeps(transport, factory, {}, {
+        debounceMs: 3000,
+        maxWaitMs: 15_000,
+      });
+      handleIncomingMessage(
+        deps,
+        groupMessage({ text: "yes", isMentioned: false, isCommand: false }),
+      );
+      handleIncomingMessage(
+        deps,
+        groupMessage({
+          text: "go ahead",
+          isMentioned: false,
+          isCommand: false,
+        }),
+      );
+
+      await flushUntil(
+        () => transport.sentMessages.length >= 1,
+        "a reply to the batched confirmation answer",
+      );
+      expect(transport.sentMessages.length).toBeGreaterThanOrEqual(1);
+
+      // Both bubbles really were recorded — i.e. the turn genuinely saw two
+      // rows and still counted them as one answer, rather than the test
+      // accidentally passing because only one row ever landed.
+      const recorded = await handle.db
+        .select({ body: messages.body })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.chatId, groupJid),
+            inArray(messages.body, ["yes", "go ahead"]),
+          ),
+        );
+      expect(recorded).toHaveLength(2);
+    } finally {
+      if (pending)
+        await handle.db
+          .delete(pendingConfirmations)
+          .where(eq(pendingConfirmations.id, pending.id));
+    }
+  }, 30_000);
 
   describe("read receipts and the typing indicator", () => {
     const readReceiptKey = {
@@ -520,6 +663,47 @@ describe("handleIncomingMessage", () => {
       baseDeps(transport, factory, {
         configuredGroups: new Map(),
         configuredOrganiserDmJid: senderJid,
+      }),
+      groupMessage({
+        chatId: senderJid,
+        isGroup: false,
+        text: "/status",
+        isMentioned: false,
+        isCommand: true,
+      }),
+    );
+    await flushUntil(
+      () => transport.sentMessages.length >= 1,
+      "transport.sentMessages to reach 1",
+    );
+
+    expect(transport.sentMessages).toHaveLength(1);
+  });
+
+  /**
+   * ADR 0018's own motivating case: a configured creator JID, on a fresh
+   * deployment, before they are a synced member of any group, before they
+   * are the organiser DM, and before anyone has listed them in
+   * `organizations.creatorContacts`. The admission gate in
+   * `processTurnForBatch` must not drop this DM — if it does, `isCreator`,
+   * `resolveAccess`, and the roles tool server are all unreachable, and the
+   * "no bootstrapping dance" promise this mechanism exists to keep is
+   * silently broken for exactly the caller it was built for.
+   */
+  it("still answers a configured creator JID's DM even with no group membership yet, so a fresh deployment's founder is never locked out", async () => {
+    const transport = createFakeTransport();
+    await transport.start();
+    const { factory } = createFakeRockySession({
+      events: [
+        { type: "text_delta", text: "Anya's here." },
+        { type: "result", isError: false, subtype: "success" },
+      ],
+    });
+
+    handleIncomingMessage(
+      baseDeps(transport, factory, {
+        configuredGroups: new Map(),
+        configuredCreatorJids: new Set([senderJid]),
       }),
       groupMessage({
         chatId: senderJid,

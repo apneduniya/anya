@@ -53,6 +53,14 @@ const defaulted = (fallback: string) =>
 const positiveInt = (fallback: number) =>
   blankAsUnset(z.coerce.number().int().positive().default(fallback));
 
+/** Node's own `setTimeout`/`setInterval` ceiling (`2^31 - 1`, a signed 32-bit
+ * int internally) — a delay above this silently fires almost immediately
+ * instead of waiting (verified against Node's own documented behavior, not
+ * assumed). Any millisecond-duration config field a real timer is built from
+ * (`agent/message-batch.ts`'s `debounceMs`/`maxWaitMs`) must stay under it,
+ * or "configure a longer wait" silently becomes "configure the opposite". */
+const MAX_SETTIMEOUT_MS = 2_147_483_647;
+
 const schema = z.object({
   nodeEnv: z.enum(["development", "test", "production"]).default("development"),
   logLevel: z
@@ -184,11 +192,27 @@ const schema = z.object({
    * actually texts rather than sending one long paragraph.
    */
   multiBubble: z.object({
-    /** Purely stylistic — how she formats a reply she'd already decided to
-     * send, not a new reason to speak — so this defaults ON, unlike this
+    /** Stylistic — how she formats a reply she'd already decided to send,
+     * not a new reason to speak — so this defaults ON, unlike this
      * codebase's cost/social-control axis (`relevance.enabled`,
      * `continuation.enabled`), which defaults OFF for exactly the opposite
-     * reason (a new *reason to speak* should never turn on silently). */
+     * reason (a new *reason to speak* should never turn on silently).
+     *
+     * **That justification was written for the opt-in `[[break]]` marker and
+     * is now only half the story** (flagged in review 2026-08-20; the
+     * operator was asked directly and **confirmed the same day: keep this
+     * enabled**, accepting the trade below knowingly rather than by
+     * inherited default — human-feeling texting is the point of the
+     * feature). Since `bubble-marker.ts` inverted to an
+     * opt-out newline split on 2026-08-19, this same flag no longer means
+     * "occasionally split a reply the model explicitly marked" — it means
+     * *every* multi-line reply is split, so a turn sends up to
+     * `MAX_BUBBLES_PER_TURN` (4) separate WhatsApp messages where it used
+     * to send one. Formatting is still all it changes, but 4× the outbound
+     * message volume on an unofficial-protocol connection is an
+     * account-standing question as well as a cosmetic one, which is more
+     * than "purely stylistic" can carry by itself. Set
+     * `ANYA_MULTI_BUBBLE_ENABLED=false` to go back to one message per turn. */
     enabled: bool.default(true),
     /** Multiplies the length-proportional pacing delay between successive
      * WhatsApp sends within one turn — `0` disables the artificial pacing
@@ -199,6 +223,55 @@ const schema = z.object({
      * unlike every `positiveInt` field elsewhere in this file. */
     delayMultiplier: blankAsUnset(z.coerce.number().min(0).default(1)),
   }),
+
+  /**
+   * `agent/message-batch.ts` — debounces rapid same-sender bubbles into one
+   * merged turn before `runTurn` ever sees them, instead of replying to each
+   * bubble independently.
+   */
+  messageBatching: z
+    .object({
+      /** How long to wait, after each new bubble from the same sender in the
+       * same chat, before treating the batch as complete — reset on every new
+       * bubble. Launched at 5000ms (matching OpenClaw's own real, shipped
+       * WhatsApp default) but lowered the same day a real user reported "Anya
+       * is too slow": every single message, burst or not, paid this full delay
+       * before a turn even started, and live observation across four separate
+       * mock-whatsapp sessions never showed a genuine self-correction burst
+       * with an inter-bubble gap over ~1.3 seconds — 5000ms was defending
+       * against a shape that never actually occurred while taxing the far more
+       * common single-message case. 2000ms leaves comfortable headroom above
+       * every observed real gap while cutting that tax by more than half. */
+      debounceMs: positiveInt(2000),
+      /** Hard ceiling on top of the debounce window above, so a continuous
+       * run of messages (each arriving before the previous one's debounce
+       * window closes) still gets a reply within a bounded time rather than
+       * the timer resetting forever — the gap a real, running n8n community
+       * implementation of this same pattern admits it doesn't solve. Kept at
+       * the original 5:1 ratio to `debounceMs` when that was lowered
+       * (25000 -> 10000), not a value picked independently. */
+      maxWaitMs: positiveInt(10000),
+    })
+    // Greptile P2, this PR's own review, verified real against
+    // `message-batch.ts`'s actual logic (`delay = Math.min(debounceMs,
+    // remainingMaxWait)`): an inverted pair doesn't error, it silently
+    // flushes every batch at `maxWaitMs` on the very first message, turning
+    // "debounce" into a fixed timeout with no pause-detection at all. Fails
+    // loudly at boot instead, matching this file's own header ("a missing or
+    // malformed variable fails immediately... rather than surfacing... three
+    // hours later").
+    .refine((v) => v.maxWaitMs >= v.debounceMs, {
+      message:
+        "ANYA_MESSAGE_MAX_WAIT_MS must be >= ANYA_MESSAGE_DEBOUNCE_MS — a smaller ceiling silently disables debouncing (every batch flushes immediately at the ceiling instead of waiting for a pause)",
+      path: ["maxWaitMs"],
+    })
+    .refine(
+      (v) => v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS,
+      {
+        message: `ANYA_MESSAGE_DEBOUNCE_MS and ANYA_MESSAGE_MAX_WAIT_MS must both be <= ${MAX_SETTIMEOUT_MS} — Node's own setTimeout range; a larger value silently fires almost immediately instead of waiting`,
+        path: ["maxWaitMs"],
+      },
+    ),
 
   whatsapp: z
     .object({
@@ -211,6 +284,41 @@ const schema = z.object({
        */
       groupJid: z.string().default(""),
       organiserDmJid: z.string().default(""),
+      /**
+       * Real, elevated authority — a strict superset of the organiser DM,
+       * not a second copy of it. Plural, since a chapter's founders are
+       * rarely one person. Comma-separated (no existing precedent in this
+       * file for a multi-value env var; this establishes one). Trimmed and
+       * empty-entries-dropped so a trailing comma or stray space doesn't
+       * silently produce a blank JID that then fails `toJid()` at boot.
+       *
+       * Deliberately separate from `organizations.creatorContacts` (the
+       * existing, unchanged, presentation-only "you may call them Creator"
+       * honorific stored per-org in the database) — that field grants
+       * nothing today and still won't after this exists; this is the new,
+       * real mechanism. `identity/access.ts`'s `resolveAccess` grants every
+       * capability to anyone here, same bypass the organiser DM already
+       * gets; `tools/roles/server.ts`'s `checkAuthority` additionally skips
+       * *both* its capability check and its rank check entirely for a
+       * creator, which the organiser DM's own bypass does NOT get — the
+       * organiser DM has no `role_grants` row of its own, so
+       * `checkAuthority`'s independent re-derivation (it does not consult
+       * `resolveAccess`'s already-resolved capability set) finds neither a
+       * `manage_roles` grant nor a resolvable rank there, and can never
+       * actually assign a role via chat (a real, disclosed, pre-existing
+       * gap, not something this field's own addition changes). That
+       * asymmetry is deliberate: it's the concrete "creator can do something
+       * the organiser can't" the operator asked for.
+       */
+      creatorJids: z
+        .string()
+        .default("")
+        .transform((v) =>
+          v
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0),
+        ),
       authMethod: z.enum(["pairing", "qr"]).default("pairing"),
       /**
        * zaileys computes `MessageContext.isPrefix` from this itself — the
@@ -459,10 +567,15 @@ function read(env: NodeJS.ProcessEnv) {
       enabled: env.ANYA_MULTI_BUBBLE_ENABLED,
       delayMultiplier: env.ANYA_BUBBLE_DELAY_MULTIPLIER,
     },
+    messageBatching: {
+      debounceMs: env.ANYA_MESSAGE_DEBOUNCE_MS,
+      maxWaitMs: env.ANYA_MESSAGE_MAX_WAIT_MS,
+    },
     whatsapp: {
       sessionDir: env.WHATSAPP_SESSION_DIR,
       groupJid: env.WHATSAPP_GROUP_JID,
       organiserDmJid: env.ANYA_ORGANISER_DM_JID,
+      creatorJids: env.ANYA_CREATOR_JIDS,
       authMethod: env.WHATSAPP_AUTH_METHOD,
       phoneNumber: env.WHATSAPP_PHONE_NUMBER,
       commandPrefix: env.WHATSAPP_COMMAND_PREFIX,

@@ -39,15 +39,23 @@ export interface TriggerEvalContext {
    * the relevance-classifier rule. */
   readonly recentMessageCount: number;
   /**
-   * The id `recordInboundMessage` returned for *this* message — `null` on a
-   * deduplicated redelivery. `createSameSenderContinuationRule` needs this to
-   * exclude the current message from its own "what was the last message in
-   * this chat" query: by the time trigger evaluation runs, this message is
-   * already the most recent row in `messages`, so without excluding it, that
-   * query would always see the current message itself (never Anya) as most
-   * recent, and the rule would silently never fire.
+   * Every id `recordInboundMessage` returned for this turn — empty on a
+   * deduplicated redelivery. `createSameSenderContinuationRule` needs these
+   * to exclude the current message from its own "what was the last message
+   * in this chat" query: by the time trigger evaluation runs, this message
+   * is already the most recent row in `messages`, so without excluding it,
+   * that query would always see the current message itself (never Anya) as
+   * most recent, and the rule would silently never fire.
+   *
+   * A list rather than a single id (fixed 2026-08-19, code review): message
+   * batching records one row per raw bubble and then runs one turn for all
+   * of them, so "this message" is genuinely N rows. Excluding only the last
+   * bubble left the *first* bubble — a human's own row — sitting there as
+   * the most recent, which made the rule return `false` unconditionally for
+   * every multi-bubble follow-up. See `handle-message.ts`'s
+   * `processTurnForBatch` header for the shared root cause.
    */
-  readonly recordedMessageId: string | null;
+  readonly recordedMessageIds: readonly string[];
 }
 
 export interface TriggerVerdict {
@@ -194,7 +202,7 @@ export function createSameSenderContinuationRule(deps: {
     chatId: Jid,
     senderJid: Jid,
     since: Date,
-    excludeMessageId: string | null,
+    excludeMessageIds: readonly string[],
   ) => Promise<boolean>;
 }): TriggerRule {
   const checkContinuation = deps.checkContinuation ?? isContinuationOfAnyaReply;
@@ -220,7 +228,7 @@ export function createSameSenderContinuationRule(deps: {
       ctx.message.chatId,
       ctx.message.senderJid,
       since,
-      ctx.recordedMessageId,
+      ctx.recordedMessageIds,
     );
     if (!isContinuation) return null;
 

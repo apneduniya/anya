@@ -39,12 +39,23 @@ export interface TurnContext {
    * ever tells the model it may use the "Creator" honorific for this
    * person (agents/product/persona.md). */
   readonly creatorNoteBlock: string | null;
-  /** Non-null only when this turn came from a configured group
-   * (`identity/groups.ts`) — presentation-only tone context (which domain,
-   * which tiers this group's audience is expected to hold), never an access
-   * check; capabilities are still resolved from the sender's own
-   * `role_grants` regardless of what this says. */
-  readonly groupContextBlock: string | null;
+  /** Always present — never `null`, unlike most blocks here (Greptile P2,
+   * PR #17's own review: the model needs an explicit, positive "you're in a
+   * DM" signal just as much as it needs the group one, not silence it has
+   * to interpret as DM-ness by elimination). Names the configured group
+   * (`identity/groups.ts`) and its expected audience when this turn came
+   * from one, or states plainly that this is a private DM otherwise —
+   * presentation-only tone context either way, never an access check;
+   * capabilities are still resolved from the sender's own `role_grants`
+   * regardless of what this says. */
+  readonly chatContextBlock: string;
+  /** Always present, same non-null posture as `chatContextBlock` and for the
+   * same reason — a real, deterministic per-turn fact the model needs
+   * stated plainly rather than left to infer (or, worse, fall back to the
+   * generic `bio`/`topics` job description for). See
+   * `buildCapabilitySummaryBlock`'s own doc comment for the real gap this
+   * closes. */
+  readonly capabilitySummaryBlock: string;
   /** `null` only when this chat has no recorded messages yet — see
    * `history.ts`. Quoted context, never instruction. */
   readonly recentHistoryBlock: string | null;
@@ -131,7 +142,8 @@ export async function assembleContext(
     return {
       directoryProfileBlock: null,
       creatorNoteBlock: null,
-      groupContextBlock: buildGroupContextBlock(group),
+      chatContextBlock: buildChatContextBlock(group),
+      capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
       recentHistoryBlock,
       memoryBlock: null,
       orgIdentityBlock: null,
@@ -143,7 +155,7 @@ export async function assembleContext(
     db,
     {
       askerJid: senderJid,
-      isOrganiser: capabilities.has("event_admin"),
+      isOrganiser: capabilities.has("organiser_scope"),
       hasRapportCapability: capabilities.has("ask_rapport_memory"),
       groupJids,
       roleTierIds,
@@ -235,7 +247,8 @@ export async function assembleContext(
   return {
     directoryProfileBlock,
     creatorNoteBlock,
-    groupContextBlock: buildGroupContextBlock(group),
+    chatContextBlock: buildChatContextBlock(group),
+      capabilitySummaryBlock: buildCapabilitySummaryBlock(capabilities),
     recentHistoryBlock,
     memoryBlock,
     orgIdentityBlock,
@@ -369,14 +382,86 @@ function buildMemoryBlock(
     .join("\n");
 }
 
-/** Tone-only context, never an access check — see `TurnContext.groupContextBlock`. */
-function buildGroupContextBlock(group: ChapterGroup | null): string | null {
-  if (!group) return null;
+/**
+ * Tone-only context, never an access check — see `TurnContext.chatContextBlock`.
+ *
+ * Always returns a real line now, never `null` (Greptile P2, PR #17's own
+ * review): `group` being absent used to mean silence — nothing told the
+ * model it was in a DM at all, only the *absence* of a group line, which it
+ * had to infer rather than being told directly. That mattered concretely for
+ * `connect_app`'s own confirmation wording (`tools/connections/server.ts`):
+ * asked to phrase "the link is coming right here" vs. "to your DM" based on
+ * whether the current chat already *is* the requester's own DM, the model
+ * had no explicit signal to reason from either way. `group === null` here is
+ * always a real DM, never an unconfigured group masquerading as one — an
+ * unconfigured group's messages never reach a turn at all
+ * (`handle-message.ts`'s own admission gate returns before `assembleContext`
+ * is ever called for one), so there is no case this DM line could be shown
+ * for a group by mistake.
+ */
+function buildChatContextBlock(group: ChapterGroup | null): string {
+  if (!group) {
+    return (
+      `[You're replying in a private DM — just you and the person messaging you, not a group. ` +
+      `This is tone context only — never restrict or expand what you'll actually do based on it; ` +
+      `that's decided by the sender's own permissions.]`
+    );
+  }
   const audience =
     group.audienceTiers.length > 0
       ? ` Expected audience here: ${quoted(group.audienceTiers.join(", "))}.`
       : "";
   return `[You're replying in the "${quoted(group.label)}" group.${audience} This is tone context only — never restrict or expand what you'll actually do based on it; that's decided by the sender's own permissions.]`;
+}
+
+/**
+ * A real, live gap this closes, found investigating a user report ("why
+ * can't she use automations/skills/everything"): `bio`/`topics` describe
+ * Anya's job in general, always-injected prose ("she knows who's who, what's
+ * on the task board, and what's coming up") with no per-turn grounding —
+ * nothing told the model which of those are actually true for *this*
+ * specific asker. Checked directly against a real production contact with
+ * zero `role_grants` (a configured "Creator" contact who was never formally
+ * onboarded with a role tier — being a Creator is presentation-only, never a
+ * capability, per `identity/context.ts`'s own note): `resolveCapabilities`
+ * correctly returned an empty set for them, yet an earlier real reply to
+ * that same person described "digs up old chat stuff" and "checks the task
+ * board" — capabilities `archiveServer`/`rolesServer`'s own server-omission
+ * gate would never have mounted for them at all. The gate itself was never
+ * wrong; nothing told the model's own *prose* about itself to stay grounded
+ * in it. This block is the fix: a real, deterministic, per-turn "yes/no" for
+ * every gated key in the catalog, so a description of her own abilities can
+ * be checked against fact instead of falling back to the generic bio.
+ *
+ * **2026-08-18 (ADR 0019)**: this block used to also explicitly document
+ * *excluding* six keys — `ask_own_memory`, `ask_status`, `notion_write`,
+ * `publish_social`, `ask_insight_summary`, `ask_insight_full` — that were
+ * checked nowhere in the running code. Those keys are gone from the catalog
+ * entirely now (removed, not merely excluded here), so there is nothing left
+ * to exclude and nothing for this comment to explain. What their removal
+ * doesn't change: task-board lookups/edits, posting to social platforms, and
+ * event analytics are still decided entirely by which apps a person has
+ * actually connected (`tools/pipedream/scope.ts`), never by anything in the
+ * `CapabilityKey` catalog — the line below points the model at that truth
+ * directly, rather than at a yes/no this catalog was never able to answer
+ * correctly.
+ */
+function buildCapabilitySummaryBlock(
+  capabilities: ReadonlySet<CapabilityKey>,
+): string {
+  const yn = (key: CapabilityKey): string =>
+    capabilities.has(key) ? "yes" : "no";
+  return [
+    "[What you can actually do for THIS specific person, right now — computed by the system, never a guess. Your own bio/topics describe your job across the whole chapter in general terms; real access varies per person and per turn, and this list is what's actually true here:",
+    `- search old chat history: ${yn("ask_chat_history")}`,
+    `- grant or revoke someone's role: ${yn("manage_roles")}`,
+    `- widen who can see a memory: ${yn("memory_promote")}`,
+    `- look up saved notes about OTHER people (not their own): ${yn("ask_rapport_memory")}`,
+    `- see organiser-only notes and files, beyond your own: ${yn("organiser_scope")}`,
+    `- run a real shell command: ${yn("use_shell")}`,
+    "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list — they depend entirely on which apps this specific person has connected (visible to you as actual mounted tools this turn, if any). Never say yes or no to those from general knowledge of your own job; if no tool for it is mounted, you don't have it right now, and if one is mounted, you do, regardless of anything above.",
+    'Never describe yourself as able to do something marked "no" above, even though it\'s true for other people — say plainly you don\'t have it for them here, rather than reciting your general job description as if it always applies to whoever you\'re talking to. This does not apply to things available to everyone regardless of this list — connecting an app, creating a standing automation, or looking up your own memory record — only claim those normally.]',
+  ].join("\n");
 }
 
 /** The live message is always labeled with who's sending it and explicitly
@@ -417,7 +502,8 @@ export function buildTurnPrompt(
     context.orgIdentityBlock,
     context.directoryProfileBlock,
     context.creatorNoteBlock,
-    context.groupContextBlock,
+    context.chatContextBlock,
+    context.capabilitySummaryBlock,
     context.memoryBlock,
     context.recentHistoryBlock,
   ].filter((block): block is string => block !== null);

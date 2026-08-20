@@ -9,7 +9,7 @@
  * with a fixed clock and a disposable test database, no vendor and no live
  * process involved.
  */
-import { and, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, notInArray, sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
@@ -405,14 +405,24 @@ export async function countMessagesSince(
  * actually observed the conversation in, which is exactly the order "did
  * Anya just reply to this person" needs.
  *
- * `excludeMessageId` must be the id `recordInboundMessage` returned for
- * *this* message. By the time trigger evaluation runs, the current message
- * is already the most recent row in `messages` for this chat — a query for
- * "the last message here" without excluding it would always see the current
+ * `excludeMessageIds` must be **every** id `recordInboundMessage` returned
+ * for this turn. By the time trigger evaluation runs, the current message is
+ * already the most recent row in `messages` for this chat — a query for "the
+ * last message here" without excluding it would always see the current
  * message itself (never Anya) as most recent, and this would silently never
- * fire. A `null` (a deduplicated redelivery, `recordInboundMessage` finding
- * no fresh row to return an id for) has nothing to exclude, so this declines
- * outright rather than risk exactly that silent-never-fire failure mode.
+ * fire. An empty list (a deduplicated redelivery, `recordInboundMessage`
+ * finding no fresh row to return an id for) has nothing to exclude, so this
+ * declines outright rather than risk exactly that silent-never-fire failure
+ * mode.
+ *
+ * A list rather than one id (fixed 2026-08-19, code review — CONFIRMED bug,
+ * not a theoretical one): message batching records one row per raw bubble and
+ * runs a single turn for the whole burst, so "this message" is genuinely N
+ * rows. Excluding only the last of them left the *first* bubble — the same
+ * human's own row — as the most recent match, so `last.senderJid !==
+ * ANYA_CONTACT_JID` short-circuited and this returned `false` for **every**
+ * multi-bubble follow-up, making the rule structurally dead in exactly the
+ * rapid-fire case batching exists to serve.
  *
  * **Excludes an automation's own proactive post** (found in code review —
  * `tools/automations/output-server.ts`'s `post_to_group` calls this same
@@ -437,9 +447,9 @@ export async function isContinuationOfAnyaReply(
   chatId: Jid,
   senderJid: Jid,
   since: Date,
-  excludeMessageId: string | null,
+  excludeMessageIds: readonly string[],
 ): Promise<boolean> {
-  if (excludeMessageId === null) return false;
+  if (excludeMessageIds.length === 0) return false;
 
   const recent = await db
     .select({
@@ -448,7 +458,9 @@ export async function isContinuationOfAnyaReply(
       sourceVendor: messages.sourceVendor,
     })
     .from(messages)
-    .where(and(eq(messages.chatId, chatId), ne(messages.id, excludeMessageId)))
+    .where(
+      and(eq(messages.chatId, chatId), notInArray(messages.id, [...excludeMessageIds])),
+    )
     .orderBy(desc(messages.createdAt))
     .limit(2);
 

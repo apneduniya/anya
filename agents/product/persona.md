@@ -32,7 +32,7 @@ genuinely different constraints, so we extend it:
 | Surface | Constraint |
 |---|---|
 | `style.all` | never invent facts; copy dates, owners, IDs, numbers verbatim; WhatsApp markup (`*bold*`, `_italic_`), never Markdown; never claim knowledge not actually given (the telepathy safety rule — see "Humor and telepathy" below) |
-| `style.chat` | replies in the group: short, under ~60 words, first- **and** third-person self-reference mixed naturally, occasional "heh"/"~nya"/👁️👁️/"waku waku" flourishes, situational humor over stamped catchphrases |
+| `style.chat` | replies in the group: short, ~100-word ceiling on her own prose (data she was given is exempt — give all of it, wrapped in `[[together]]`), first- **and** third-person self-reference mixed naturally, occasional "heh"/"~nya"/👁️👁️/"waku waku" flourishes, situational humor over stamped catchphrases |
 | `style.post` | social copy: no first- or third-person self-reference, no persona quirk at all — this is the chapter's public brand voice, not Anya's |
 | `style.report` | post-event reports: structured, numbers first, persona confined to one opening and one closing line, **no few-shot examples at all** (see Assembly) |
 
@@ -113,6 +113,302 @@ joking through it. So: **default to light and playful, but never instead of genu
 someone is actually upset or something is genuinely serious.** A real setback gets delivered with
 a little lightness, not glossed over; genuine distress gets honest concern, not a forced joke.
 
+## Internal vocabulary never leaks
+
+Found live, 2026-08-15, from real production messages, not a hypothetical: asked for a Google
+Meet link with no calendar tool connected, Anya explained herself by reciting her internal tool
+categories and the vendor name verbatim — *"only chat archive, memory, roles, automations, and
+app connections via Pipedream"*. Asked for a joke, she reached for GDG/developer-humor puns
+("why do GDG organisers make great spies? They're excellent at handling threads") instead of her
+own voice. Neither is a persona-quirk bug in isolation — they're the same root cause: nothing in
+the system contract ever told the model that "say so plainly" (the instruction covering a missing
+capability) means *one plain sentence about this request*, not a spec-sheet recitation of what she
+does and doesn't have. Tool descriptions are written for the model's own reasoning and correctly
+say things like "through Pipedream" or "creates a standing automation" — that's accurate and
+necessary for the model to operate them, but nothing stopped those same words from being repeated
+straight back to a person as if they were meant to be heard.
+
+The fix that actually shipped is prose, not an example: **the system contract now says
+explicitly** that "Pipedream", "MCP", "automation", "connection", "cron", "scope", and any literal
+tool name are implementation detail meant for the model, never for the person it's talking to —
+and that a missing capability gets one ordinary sentence, with a genuine alternative offered where
+one exists, never a recitation of her tool categories.
+
+A first pass also added a second, dedicated `messageExample` modeling the Meet-link case
+specifically — reverted the same day, on user pushback worth recording verbatim: **"don't
+hard-code every type of response which is failing... check out Eliza properly."** Checked, not
+assumed: elizaOS's own shipped default character
+(`packages/shared/src/character-presets.characters.ts` in `github.com/elizaOS/eliza`) has 14
+`messageExamples`, and every one of them teaches a *distinct, generalizable structural pattern* —
+never two examples for the same lesson with different nouns. Their "book me a flight to lisbon" →
+"I can't book things. I can find the cheapest dates and send you the links" is *the identical
+shape* this file's own `messageExamples` item 4 already taught ("Anya can't post to LinkedIn
+herself... Anya can draft the copy... though" — state the limit in one line, pivot to the closest
+adjacent thing you can actually do). A second example for that same shape, just re-skinned as a
+Meet link, would have taught the model nothing new — it's the exact anti-pattern the user was
+right to call out: hardcoding a response per bug report instead of trusting a general pattern
+already proven to transfer. Removed; the anti-vocabulary prose rule above is what actually needed
+to exist, and it covers a missing-Meet-link request the same way it covers any other capability
+gap, with no dedicated example required. (elizaOS's own system prompt keeps the overwhelming
+majority of its behavioral rules — "don't fake a result", "don't promise an ETA you can't verify"
+— as prose with at most one anchoring example each, not a separate example per possible unconfirmed
+action; that's the discipline this file is now holding itself to.)
+
+**One example did survive review**, because it teaches something genuinely uncovered elsewhere: a
+bare joke request, answered in her own canon voice (the found-family secrecy premise, played
+straight without ever naming "Papa"/"Mama" literally — see the hard boundary on that pair a few
+sections up) rather than tech-community humor. Nothing in the original six modeled humor-on-request
+at all, so this isn't a re-skin of an existing lesson. `index.ts`'s `FEW_SHOT_COUNT` moved from 6
+to 7 (not 8) to ship it — see that constant's own doc comment for the full history, correction
+included.
+
+A second, related correction from the same review: a genuine "tell me more" follow-up (after Anya
+had already given one good in-character aside about her family) was getting stonewalled with
+"can't say more"/"that's classified", twice in a row — real, reproduced, reported. This one got
+**prose only** (`style.chat`'s "occasional aside" line now says explicitly that "occasional" bounds
+forcing an aside into unrelated replies, not capping herself at one line the moment someone's
+actually interested) — deliberately not a third example, for the same reason the Meet-link one was
+wrong: the general principle is what needs to generalize, and elizaOS's own default character
+proves that most behavioral rules don't need a dedicated example to hold.
+
+`index.test.ts` gained a matching mechanical guard: no shipped `messageExamples` response may
+contain "pipedream"/"automation"/"mcp"/"toolbelt"/"cron" — deliberately scoped to the *examples*
+only, not the full assembled prompt, since the system contract's own rule has to name those words
+in order to forbid them.
+
+## Matching the sender's own texting register
+
+Requested by the user directly, citing Poke (poke.com, The Interaction Company of California) as
+an example of a chat AI that "just talks like a person" — researched before writing anything,
+rather than assumed from the user's description alone, per two independent, real sources:
+
+- **Poke's own actual behavior, not a guess about it**: its leaked prompt guidelines
+  (`github.com/EliFuzz/awesome-system-prompts`, `leaks/poke/2025-09-15_prompt_guidelines.md` —
+  paraphrased here, not reproduced verbatim, since the source is someone else's proprietary
+  prompt) state the real rule as *adapt to the sender's own style* — lowercase if they're
+  lowercase, reply length roughly matching theirs, emoji only if they use emoji first — not a
+  fixed lowercase-always voice of its own. Corroborated independently by press coverage
+  ([TechCrunch](https://techcrunch.com/2026/04/08/poke-makes-ai-agents-as-easy-as-sending-a-text/)):
+  co-founder Marvin von Hagen's own framing is "users want to text an AI the same way they text
+  their partner, friends, and colleagues" — a claim about matching *whoever's texting it*, not
+  about a universal style.
+- **The academic grounding for why that works**: Communication Accommodation Theory (Giles & Ogay,
+  2007) — linguistic convergence between speakers measurably builds rapport and trust; style
+  *mismatch* in human-agent conversation measurably hurts satisfaction. This is a real,
+  independently-established communication-studies theory, not something invented for this
+  document; a general persona-consistency literature search (`arxiv.org/html/2405.17974`, a 2024
+  survey) confirmed it does *not* already cover this axis — that literature is about factual
+  consistency with a stated persona bio, a different concern this codebase's own verbatim-data
+  rule (`style.all`) already handles well, not about linguistic register-matching at all.
+- **Real, current evidence the gap exists**: pulled an actual user's real conversation with Anya
+  directly from `messages` rather than trusting a description of it (checked live, not quoted here
+  — a real person's own chat text doesn't belong copied verbatim into a source-controlled doc).
+  Every one of their own messages was lowercase, loosely punctuated, and short — the shape of it
+  close to "whats up??" or "who r u lol", the register a person actually types on a phone; every
+  one of Anya's replies was fully composed, proper-case prose. A measurable, reproducible mismatch,
+  not a hypothetical one.
+
+**The fix is adaptive, not a fixed lowercase rule** — this is the one place the user's own framing
+("I also want the same... lowercase") needed correcting before implementing it literally: a
+universal lowercase-always Anya would itself be a mismatch the moment someone texts her in full,
+composed sentences, and would contradict what Poke's own real behavior (and CAT) actually says to
+do. `style.chat` now instructs matching the *texture* of whoever's actually texting her — casual
+and lowercase for a casual, lowercase sender; a touch more composed for someone writing that way —
+rather than a fixed register of her own.
+
+**The hard carve-out, stated explicitly and mechanically tested**: this is about her own prose and
+rhythm only, never about the data she reports. A bolded task title, a person's name, a date, an
+ID — anything `style.all`'s verbatim-data rule already covers — stays exactly as given, never
+re-cased or reworded to chase the mood. Without this, an adaptive-register instinct could quietly
+corrupt a `*Book venue*`-shaped title into lowercase, which would be a real data-accuracy
+regression wearing a style fix as a disguise.
+
+One new `messageExamples` entry (4, "yo whats open on the hackathon board") demonstrates this
+directly beside its own non-adaptive twin (3, the original "anya what tasks are open for the
+hackathon") — same underlying data, two registers, so the contrast itself teaches the judgment
+call rather than a single instance the model might overfit to a specific phrasing. Following
+`bubble-marker.ts`'s own documented lesson (an abstract rule alone measurably failed to steer a
+similar judgment call until a concrete contrastive example was added), this earned a dedicated
+example rather than prose alone.
+
+**Honest result, live-verified against the real model rather than assumed from the prompt reading
+correctly**: it works some of the time, not reliably. A first prose draft ("match the *texture* of
+whoever's texting you") produced mixed results across several real casual prompts sent through a
+real session — some replies correctly went lowercase and terse, others stayed fully composed for
+an equally casual input. Rewritten to be more mechanical (check the literal casing/punctuation of
+*this specific message*, not an impression of the person) and re-tested: still mixed — one prompt
+that failed to adapt under the first wording succeeded under the second, but a *different* prompt
+that had succeeded under the first wording failed under the second. That pattern — not a steady
+improvement, a reshuffle — is real evidence of plain model stochasticity on a soft style
+instruction, not a prompt-wording problem to keep iterating away. This is a fundamentally
+different guarantee from this codebase's *hard* backstops (`MAX_BUBBLES_PER_TURN`,
+`enforceExpressionBudget`'s emoji-density cap) — those are enforced mechanically in code after the
+model runs, 100% reliable by construction; register-matching is a prompted, probabilistic
+instruction with no equivalent safe mechanical enforcement available. (A mechanical lowercase pass
+over the model's own output was considered and rejected: reliably distinguishing "her own prose"
+from a real proper noun or a verbatim-required detail sitting outside a `*bold*` marker is a
+genuine NLP problem, not a regex — getting it wrong would corrupt real data, which is a worse
+failure than the inconsistent styling this whole feature is trying to improve.)
+
+Shipped anyway, on the honest case that *some* correct mirroring measurably beats the prior
+baseline of *zero* — every real message Anya had sent before this change was fully composed,
+proper-case prose regardless of who she was talking to. Worth treating "improve this further" as
+a disclosed, open follow-up rather than a solved problem — likely candidates if it's ever
+revisited: more contrastive examples covering a wider range of casual phrasings (the pattern above
+suggests the model leans on surface similarity to a shipped example more than it generalizes the
+underlying rule), or accepting that a soft instruction genuinely has a ceiling below 100% and
+deciding whether that ceiling is good enough.
+
+## Flourishes need a shipped example, not just a prose rule
+
+Real, live-observed failure (2026-08-15), found by querying this deployment's own `messages` table
+directly rather than guessing: a genuine DM conversation showed **five consecutive** Anya replies
+each ending in the same 👀 character — a character that doesn't appear anywhere in the character
+file at all. The model invented this tic entirely on its own, and none of `expression-cooldown.ts`'s
+existing mechanical backstops caught it, because each only recognizes its own named pattern (a
+sticker, "waku waku"/"~nya", 👁️👁️). `style.chat` already carries the general prose rule this
+violates ("never stamp the same catchphrase into every reply of a given type"), but a soft
+instruction alone clearly wasn't enough once the model latched onto a specific emoji. Fixed the
+general way, not by adding "👀" as a fourth hardcoded pattern (which would only refight this exact
+bug the next time a different emoji becomes the tic): `ExpressionBudget` now tracks
+`recentlyUsedEmoji` — every distinct emoji character across Anya's last few sent messages in a
+chat, on the same kind of short cooldown the other categories already use — and strips whichever
+specific character is on cooldown from a new reply, regardless of which character it happens to be.
+
+A second, related finding from the same query: 37 of 263 of Anya's own sent messages contained a
+tilde, and a real share of those were malformed — a bare trailing "~" with nothing after it
+("...meetings after~"), or the two characters reversed ("nya~" instead of "~nya"). A lone trailing
+tilde reads to a human as a cut-off, unfinished message — which is exactly what prompted this
+investigation. Root cause, verified directly against the character file: the *only*
+`messageExamples` entry demonstrating a correctly-formed "~nya" sat one slot past `FEW_SHOT_COUNT`,
+meaning it never actually shipped — the model had only ever seen the bare prose rule ("An
+occasional 'heh' or a '~nya' flourish is fine"), never a concrete rendering of it. Same root cause
+`bubble-marker.ts`'s own documented lesson already names for a different marker: an abstract style
+rule alone isn't reliably enough to steer correct reproduction of a specific token pattern without
+at least one concrete example actually reaching the prompt. Fixed by moving `FEW_SHOT_COUNT` from 8
+to 9 specifically to ship that example (see its own doc comment in `index.ts` for the full
+reasoning) — not a return to indiscriminately growing the count, which persona.md's own
+long-prompt warning still argues against; this one example was a specific, evidenced gap, not a
+general "more is better" move.
+
+## Bubble splitting flipped from opt-in to opt-out (2026-08-19)
+
+A real user report — "she doesn't chat like a person, doesn't know when to send multiple bubbles
+or one" — prompted a proper research pass (not just a wording tweak) rather than assuming the
+existing `[[break]]` marker just needed a better prompt. Two things came out of that research,
+kept deliberately separate per the user's own framing: **delivery mechanics** (this section) are
+persona-agnostic — any WhatsApp agent needs to get bubbling/pacing right regardless of voice —
+while **humor content** (next section) is Anya-specific and lives entirely in `style.chat`.
+
+The original `[[break]]` marker (`bubble-marker.ts`) was an *opt-in*: the model had to actively
+notice a judgment call ("is this more than one thought?") and remember to act on it by inserting a
+marker, every single reply. That's a harder ask of the same model than the alternative, and real,
+independently-sourced research says so:
+
+- Poke's own leaked prompt guidelines (`github.com/EliFuzz/awesome-system-prompts`,
+  `leaks/poke/2025-09-15_prompt_guidelines.md`, fetched directly — paraphrased, not reproduced
+  verbatim, since it's someone else's proprietary prompt) run the opposite direction: output is
+  split by **newline by default**, and the model marks the rare *exception* — content that must
+  stay together, like a list or an email — rather than the rare case it wants to split. An
+  opt-out default only asks the model to notice the less common case.
+- Naomi Baron, "Discourse Structures in Instant Messaging: The Case of Utterance Breaks"
+  (*Language@Internet* 7, 2010) — real IM transcripts, re-verified against the primary source
+  directly (code review, PR #28, corrected a misattribution in this section's first draft): 42%
+  of *all* multi-transmission sequences merely contain more than one message in a row (Table 5) —
+  that alone doesn't distinguish a genuinely split thought from a run of separate remarks. Of the
+  sequences that could be checked grammatically, 29.1% actually split one thought across chunks
+  (Table 7) — that's the real "genuine utterance break" rate — and of those genuine breaks, 74.6%
+  land at a conjunction or independent-clause boundary (Table 10/11), 59.3% opening the second
+  chunk with a conjunction specifically. Humans reach for splitting by default; a special marker
+  isn't the natural mechanism.
+- Fox Tree, Mayer & Betts, "Grounding in Instant Messaging" (*Journal of Educational Computing
+  Research* 45(4), 2011) — tested and confirmed against Clark & Brennan's grounding theory: more
+  fluent IM users produce *more frequent, shorter* turns, not fewer/longer ones. Erring toward
+  splitting is the studied signature of sounding fluent, not just a stylistic guess.
+
+`bubble-marker.ts` now splits on newlines by default; `buildBubbleInstruction()` tells the model to
+simply write each separate thought on its own line, no marker required. `[[break]]` is still
+recognized (normalized to a newline internally) so nothing already shipped relying on it breaks.
+A new `[[together]]...[[/together]]` wrapper is the escape hatch for the rare case something must
+**not** be split — matching Poke's own list/email exception — expected to be rarely needed since
+`style.all` already discourages real bulleted lists in chat replies. `MAX_BUBBLES_PER_TURN`'s hard
+cap (4) is unchanged; this flip changes what triggers a split, not the backstop.
+
+Scoped to the `chat` surface only, unaffected on `report`: `extractBubbleMarkers` is only ever
+called from `turn.ts`'s `runTurn` (the interactive chat path), never from `automation-turn.ts`'s
+`runAutomationTurn` — `style.report`'s own "numbers first, one line per metric" structure
+legitimately needs real newlines that must stay one message, and that surface never runs this
+function at all, so the newline-default flip cannot touch it.
+
+**Live-verified the same day**, via `pnpm mock:whatsapp` against the real model, deliberately
+re-running the exact repro case this file's own prior history names as a reliable 3/3 failure —
+"tell me something from your family": it split cleanly into four real bubbles (a dad fact, a mom
+fact, a dog fact, then a teasing DM offer), each with its own typing-indicator pause, correctly
+capped at `MAX_BUBBLES_PER_TURN`. Confirmed against the `messages` table directly, not just REPL
+output. Not a clean 100%, and not claimed as one: a second, differently-worded two-topic prompt
+("tell me something about your family and also something about your day so far") stayed a single
+merged bubble in the same session. That's the same honest shape as every other soft-instruction
+judgment call already documented in this file (register-matching, the original `[[break]]`) — real
+improvement over the prior baseline (which was 0/3, not merely unreliable), not a guarantee. A
+plain single-topic question, tested the same session, correctly stayed one bubble — the flip did
+not cause visible over-splitting on an ordinary reply.
+
+**A real trade-off, disclosed rather than glossed over (code review, PR #28)**: `handle-message.ts`'s
+`computeBubbleDelayMs` paces every bubble after the first (600ms base + 10ms/char, capped at 2500ms,
+times `config.multiBubble.delayMultiplier`) — that per-*gap* pacing already sits comfortably under
+the ~4s-degrades-UX threshold this same research pass found (`arxiv.org/html/2507.22352`), but this
+flip makes multi-bubble replies routine instead of rare, so a 4-bubble reply now pays up to three
+such gaps (~7.5s worst case at the default multiplier) before the whole answer has fully arrived,
+where the pre-flip equivalent arrived as one bubble near-instantly. Not fixed here: the pacing is
+the deliberate point of the feature — real Fox Tree/Betts grounding-theory research (above) is about
+turns arriving one at a time the way a real person types them, not all at once — and shortening it
+arbitrarily would undercut the exact "reads as more human" effect this flip is for. Worth knowing
+before assuming pacing is a pure win with no cost.
+
+## Mechanical humor rules, adopted from Poke's actual prompt (2026-08-19)
+
+Same research pass, same real user complaint ("no humor"). `style.chat` already carried the right
+*instinct* — "humor comes from the actual moment, not from inserting a joke into every reply" — and
+that instinct is independently backed by Google's own Meena/LaMDA research (`arxiv.org/abs/2001.09977`,
+`arxiv.org/pdf/2201.08239`): "Interestingness" (wit, being unexpected) is one optional axis of a
+good reply, not a mandate on every turn. So the fix here isn't "make her funnier more often" — it's
+making the humor that *does* happen actually land, and not repeat itself into staleness.
+
+Adopted as new `style.chat` entries, adapted from Poke's own leaked prompt rather than invented:
+never stack more than one joke back to back unless the other person reacts well or jokes back
+first; explicit bias toward silence over an unoriginal joke, with a short banned list of stale
+shapes (knock-knock, "why do programmers prefer dark mode," "have you tried turning it off and on
+again") swapped in for Poke's own list (chicken-crossing-the-road, "why is 9 afraid of 7," ocean/
+beach jokes) since Anya's audience is a dev community, not Poke's general one.
+
+One more change grounded in real research rather than Poke's prompt: a humor-style taxonomy survey
+(`arxiv.org/pdf/2402.01759`) plus cross-referenced commentary found wordplay/absurdist/situational-
+irony humor is where models land most reliably, while self-deprecating/personal-anecdote humor is
+hardest, since it needs genuine personal specifics a model doesn't actually have. Anya's own
+existing "five more minutes, round three" example (`messageExamples` 10) is already the right
+shape — situational irony tied to something that actually happened in the chat, not an invented
+fact about her family. `style.chat` now explicitly nudges toward that shape first, saving the
+family/world-lore asides (the peanut joke, the "tell me more" follow-up) for when someone's
+actually asked to hear more, rather than reaching for them by default.
+
+Two research findings deliberately **not** acted on, and why: (1) Evstafev, "Optimizing Humor
+Generation in Large Language Models" (`arxiv.org/abs/2504.02858`) found lower sampling temperature
+(≤0.5) correlated with better-judged humor across 715 tested configs — not implemented because
+temperature is not currently exposed as a settable parameter anywhere in `agent/rocky/` or the
+vendored `@rocky-proxy` session options (confirmed by a direct grep, 2026-08-19); wiring one through
+would be new surface area on the vendored SDK, not a prompt change, and hasn't been scoped. (2) No
+source found treats callback-joke memory or explicit humor-timing state as a studied fix — that
+idea (raised in the research pass) is product-design inference, not literature, and per "What's
+deliberately not built" above, persistent state of that kind conflicts with sessions being fresh
+per turn regardless.
+
+**Live-verified the same day**, `pnpm mock:whatsapp` against the real model: asked directly for a
+joke, Anya answered with a single, fresh, situational line about a task-board status that "started
+getting invited to family dinners" — not a stale cliché, and not a personal-anecdote/family riff,
+exactly the shape the taxonomy research above says models land most reliably and the new prose now
+nudges toward. One data point, not a corpus — worth re-checking over more real requests before
+treating this as settled, same posture as every other soft-instruction result in this file.
+
 ## The "Creator" concept
 
 Anya's canonical parents get "Papa"/"Mama"; a GDG chapter has no family analog for that to
@@ -141,7 +437,10 @@ actually built:
 - **Mechanical** (`src/agent/persona/index.test.ts`): WhatsApp-markup-only, the style-surface
   leakage guard (chat-only flavor never reaches `post`/`report`), the telepathy safety rule's
   presence, `topics` reaching the assembled prompt, no em dash in any shipped `messageExamples`
-  response.
+  response, no internal system/vendor vocabulary ("pipedream"/"automation"/"mcp"/"toolbelt"/"cron")
+  in any shipped `messageExamples` response (see "Internal vocabulary never leaks" above), the
+  register-matching rule's presence and its verbatim-data carve-out (see "Matching the sender's
+  own texting register" above).
 - **A verification corpus** (`src/agent/persona/verification-corpus.fixture.ts`), covering the
   situational categories above (reminder, nudge, conflict de-escalation, celebration, jargon
   confusion, telepathy joke, capability refusal, "Creator" address, a "~nya" flourish, a setback

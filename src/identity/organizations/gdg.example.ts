@@ -32,19 +32,32 @@ const profile: OrganizationProfile = {
     { slug: "pr", name: "PR", category: "non-tech" },
   ],
 
+  // `rank` (added 2026-08-16, code review — see `organization-profile.ts`'s
+  // own `rank` doc comment for the full mechanism): every tier below
+  // defaults to the schema's own `role_tiers.rank` (100) if this is
+  // omitted, which makes `manage_roles` structurally inert regardless of
+  // who holds it, since no tier would ever rank below another. None of
+  // these four tiers grant `manage_roles` in this template, so nothing
+  // changes today — but a chapter that copies this file and later adds
+  // `manage_roles` to a tier (the natural next step once chat-driven role
+  // granting is wanted) needs these values already in place, or it silently
+  // reproduces the exact bug `chapter.ts` had before this field existed.
+  //
+  // ADR 0019 (2026-08-18) removed 6 dead capability keys — ask_status,
+  // ask_own_memory, ask_insight_summary, ask_insight_full, notion_write,
+  // publish_social — that this template used to grant every tier, none of
+  // which gated anything real. Also renamed `event_admin` to
+  // `organiser_scope` (same ADR): the name it had promised an event-admin
+  // tool this codebase has never built; the new name says what it actually
+  // does — organiser-scope memory/workspace visibility, nothing else.
   roleTiers: [
     {
       // Org-wide (grants for this tier should be created with domainId: null).
       slug: "top_lead",
       name: "Top Lead",
+      rank: 10,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
-        publish_social: true,
-        event_admin: true,
+        organiser_scope: true,
         memory_promote: true,
         ask_rapport_memory: true,
         ask_chat_history: true,
@@ -56,12 +69,8 @@ const profile: OrganizationProfile = {
       // the cross-domain-helper case ADR 0008 was written for.
       slug: "domain_lead",
       name: "Domain Lead",
+      rank: 20,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        ask_insight_full: true,
-        notion_write: true,
         ask_rapport_memory: true,
         ask_chat_history: true,
       },
@@ -70,11 +79,8 @@ const profile: OrganizationProfile = {
       // Domain-scoped — the small working team within a domain.
       slug: "core",
       name: "Core Member",
+      rank: 30,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        notion_write: true,
         ask_rapport_memory: true,
         ask_chat_history: true,
       },
@@ -84,13 +90,11 @@ const profile: OrganizationProfile = {
       // student population — no domain, no assumed role_grants row at all.
       slug: "member",
       name: "Member",
+      rank: 40,
       capabilities: {
-        ask_status: true,
-        ask_own_memory: true,
-        ask_insight_summary: true,
-        // Universal, same posture as ask_own_memory — the DM-privacy
-        // protection is enforced inside the query itself
-        // (archive/repository.ts), not by withholding this capability.
+        // Universal — the DM-privacy protection is enforced inside the
+        // query itself (archive/repository.ts), not by withholding this
+        // capability.
         ask_chat_history: true,
       },
     },

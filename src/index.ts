@@ -5,7 +5,11 @@
  * else in the tree branches on which vendor is active; adding one is a new
  * directory plus one line here.
  */
-import { handleIncomingMessage } from "./agent/handle-message.js";
+import {
+  handleIncomingMessage,
+  processTurnForBatch,
+  type MessageHandlerDeps,
+} from "./agent/handle-message.js";
 import { handleDeletedMessage } from "./agent/handle-delete.js";
 import { runSchedulerTick } from "./scheduler/tick.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
@@ -15,6 +19,7 @@ import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { createChatMessageQueue } from "./agent/message-queue.js";
+import { createMessageBatcher } from "./agent/message-batch.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { connect, type DbHandle } from "./db/index.js";
@@ -52,6 +57,30 @@ const SHUTDOWN_WATCHDOG_MS = 10_000;
 /** How often the scheduler checks for due automations (plan 0004) — cron
  * granularity is minute-level, so anything finer buys nothing. */
 const AUTOMATION_SCHEDULER_INTERVAL_MS = 60 * 1000;
+
+/**
+ * Parses one config-supplied JID string, throwing a loud `ConfigError`
+ * (rather than silently dropping it) on anything `toJid()` rejects — a
+ * malformed value here is a deploy-time config mistake worth failing fast on
+ * at startup, not a per-message exception. Shared by every "trusted JID(s)
+ * from `.env`" field below (`WHATSAPP_GROUP_JID`, `ANYA_ORGANISER_DM_JID`,
+ * `ANYA_CREATOR_JIDS`) so this validation posture can't quietly drift between
+ * them the way three independently hand-copied try/catch blocks eventually
+ * would. `invalidMessage`/`detailKey` are passed through rather than derived,
+ * so each caller keeps its own exact, pre-existing wording and `ConfigError`
+ * detail shape.
+ */
+function parseConfiguredJid(
+  raw: string,
+  invalidMessage: string,
+  detailKey: string,
+): Jid {
+  try {
+    return toJid(raw);
+  } catch (cause) {
+    throw new ConfigError(invalidMessage, { [detailKey]: raw }, { cause });
+  }
+}
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -186,29 +215,34 @@ async function start({
   // onMessage handler below, not an error).
   let configuredGroupJid: Jid | null = null;
   if (config.whatsapp.groupJid) {
-    try {
-      configuredGroupJid = toJid(config.whatsapp.groupJid);
-    } catch (cause) {
-      throw new ConfigError(
-        "WHATSAPP_GROUP_JID is not a valid WhatsApp JID",
-        { groupJid: config.whatsapp.groupJid },
-        { cause },
-      );
-    }
+    configuredGroupJid = parseConfiguredJid(
+      config.whatsapp.groupJid,
+      "WHATSAPP_GROUP_JID is not a valid WhatsApp JID",
+      "groupJid",
+    );
   }
 
   let configuredOrganiserDmJid: Jid | null = null;
   if (config.whatsapp.organiserDmJid) {
-    try {
-      configuredOrganiserDmJid = toJid(config.whatsapp.organiserDmJid);
-    } catch (cause) {
-      throw new ConfigError(
-        "ANYA_ORGANISER_DM_JID is not a valid WhatsApp JID",
-        { organiserDmJid: config.whatsapp.organiserDmJid },
-        { cause },
-      );
-    }
+    configuredOrganiserDmJid = parseConfiguredJid(
+      config.whatsapp.organiserDmJid,
+      "ANYA_ORGANISER_DM_JID is not a valid WhatsApp JID",
+      "organiserDmJid",
+    );
   }
+
+  // Same validation posture as `configuredOrganiserDmJid` above, applied to
+  // each entry — an invalid JID here is a config mistake worth failing loud
+  // on at startup, not silently dropping the one entry that's wrong.
+  const configuredCreatorJids = new Set<Jid>(
+    config.whatsapp.creatorJids.map((raw) =>
+      parseConfiguredJid(
+        raw,
+        "ANYA_CREATOR_JIDS contains a JID that is not valid",
+        "creatorJid",
+      ),
+    ),
+  );
 
   // ADR 0008: one organization per deployment, found without being named
   // unless ORGANIZATION_SLUG disambiguates. `null` means `pnpm seed:org`
@@ -217,7 +251,7 @@ async function start({
   const organization = await getOrganization(db, config.organizationSlug);
   if (organization === null) {
     log.warn(
-      "no organization seeded yet — run `pnpm seed:org <profile path>`; everyone but the organiser DM gets no capabilities until then",
+      "no organization seeded yet — run `pnpm seed:org <profile path>`; everyone but the organiser DM and any configured ANYA_CREATOR_JIDS gets no capabilities until then",
     );
   } else {
     log.info({ organization: organization.slug }, "anya: organization loaded");
@@ -303,7 +337,27 @@ async function start({
       )
     : null;
 
-  const messageHandlerDeps = {
+  const messageQueue = createChatMessageQueue();
+  // Forward-referenced: `messageBatcher`'s flush callback needs the full,
+  // final `messageHandlerDeps` (for `processTurnForBatch`), but a natural
+  // debounce-timeout flush can only ever fire after this whole composition
+  // function has finished running and `messageHandlerDeps` is fully
+  // assigned below — never synchronously, during this same construction.
+  let messageHandlerDeps: MessageHandlerDeps;
+  const messageBatcher = createMessageBatcher(
+    config.messageBatching.debounceMs,
+    config.messageBatching.maxWaitMs,
+    (group) => {
+      const chatId = group[group.length - 1]!.message.chatId;
+      void messageQueue
+        .enqueue(chatId, () => processTurnForBatch(messageHandlerDeps, group))
+        .catch((err: unknown) => {
+          log.error({ err, chatId }, "agent turn failed (batched flush)");
+        });
+    },
+  );
+
+  messageHandlerDeps = {
     db,
     clock: systemClock,
     log,
@@ -313,6 +367,7 @@ async function start({
     organization,
     configuredGroups,
     configuredOrganiserDmJid,
+    configuredCreatorJids,
     pipedream: pipedreamConfig,
     mintPipedreamToken: mintAccessToken,
     mcpAccountSource,
@@ -331,7 +386,8 @@ async function start({
     },
     groupTriggerRules,
     volumeTracker,
-    messageQueue: createChatMessageQueue(),
+    messageQueue,
+    messageBatcher,
     // A rolling 24-hour window per contact. Generous enough that a real
     // conversation never notices it, small enough that a stuck client or a
     // bored member cannot open unbounded sessions overnight.
@@ -343,6 +399,7 @@ async function start({
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
+    whatsappSessionDir: config.whatsapp.sessionDir,
     brokerEncryptionKey: config.broker.encryptionKey,
     chapterTimezone: config.chapterTimezone,
     usageMonthlyCapUsd: config.usage.monthlyCapUsd,

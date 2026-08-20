@@ -12,7 +12,18 @@ describe("resolveAccess", () => {
   it("grants every capability key unconditionally for the organiser DM, before checking anything else", async () => {
     const caps = await resolveAccess(unusedDb, {
       isFromOrganiserDm: true,
+      isFromCreatorJid: false,
       organization: null, // even with no organization seeded yet
+      contactJid,
+    });
+    expect(Array.from(caps).sort()).toEqual(Array.from(CAPABILITY_KEYS).sort());
+  });
+
+  it("grants every capability key unconditionally for a configured creator JID too", async () => {
+    const caps = await resolveAccess(unusedDb, {
+      isFromOrganiserDm: false,
+      isFromCreatorJid: true,
+      organization: null,
       contactJid,
     });
     expect(Array.from(caps).sort()).toEqual(Array.from(CAPABILITY_KEYS).sort());
@@ -21,6 +32,7 @@ describe("resolveAccess", () => {
   it("resolves to no capabilities at all when no organization has been seeded yet", async () => {
     const caps = await resolveAccess(unusedDb, {
       isFromOrganiserDm: false,
+      isFromCreatorJid: false,
       organization: null,
       contactJid,
     });
