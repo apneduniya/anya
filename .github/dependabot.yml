@@ -1,0 +1,42 @@
+# Dependency and action updates. Two ecosystems, because they fail differently:
+# a stale npm dependency is a maintenance cost, while a stale *action* pin is a
+# supply-chain exposure that pinning to a SHA (see ci.yml) deliberately trades
+# for needing a bot to move it.
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    # Grouped so a quiet week is one PR rather than nine. Majors are
+    # deliberately NOT grouped and NOT auto-merged (see
+    # dependabot-auto-merge.yml) — this repo pins `zaileys` to an exact version
+    # and vendors @rocky-proxy precisely because those upgrades need reading.
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+    ignore:
+      # The pinned WhatsApp transport. package.json carries the only exact
+      # version in the file on purpose (agents/conventions/vendor-adapters.md);
+      # a bot moving it would undo that decision silently.
+      - dependency-name: zaileys
+      # Node's own types track the runtime, which .node-version pins. Bumping
+      # the major here without moving that is how a typecheck starts failing
+      # for reasons unrelated to any change.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        applies-to: version-updates
+        update-types: [minor, patch, major]

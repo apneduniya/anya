@@ -1,0 +1,86 @@
+# A weekly read-only report, written to the run summary rather than to a red X.
+#
+# Nothing here fails the build on purpose. An advisory in a transitive
+# dependency, or a newer minor upstream, is information — not a reason to block
+# a release that was fine yesterday. A check that goes red for things nobody
+# intends to act on this week is a check people learn to ignore.
+#
+# Scheduled workflows on a repository with no activity for 60 days are disabled
+# by GitHub until someone re-enables them, so a long quiet stretch means this
+# stops silently. workflow_dispatch is here to run it by hand when that matters.
+name: Maintenance
+
+on:
+  schedule:
+    # Mondays, 06:00 UTC — after Dependabot's Monday run, so the report reflects
+    # whatever it just opened.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # `pnpm audit` exits non-zero whenever it finds anything at all, so the
+      # `|| true` is load-bearing rather than defensive — without it this job
+      # goes red for the existence of an advisory, which is the failure mode
+      # this whole workflow is written to avoid.
+      - name: Audit
+        run: |
+          {
+            echo "## Audit"
+            echo
+            echo '```'
+            pnpm audit 2>&1 | tail -40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Outdated
+        run: |
+          {
+            echo "## Outdated"
+            echo
+            echo '```'
+            pnpm outdated 2>&1 | head -60 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Distinct from CI's `--frozen-lockfile`, which asks "does the lockfile
+      # satisfy package.json". This asks the sharper question: would resolving
+      # today produce a different lockfile than the one committed — i.e. has a
+      # published version moved under a range that is still nominally
+      # satisfied. Restores the lockfile afterwards so nothing leaks between
+      # steps.
+      - name: Lockfile drift
+        run: |
+          cp pnpm-lock.yaml /tmp/lock.committed
+          pnpm install --lockfile-only >/dev/null 2>&1 || true
+          if diff -q /tmp/lock.committed pnpm-lock.yaml >/dev/null; then
+            echo "## Lockfile" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "In sync with package.json." >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## Lockfile"
+              echo
+              echo "Re-resolving produces a different lockfile — a range has moved upstream:"
+              echo '```diff'
+              diff -u /tmp/lock.committed pnpm-lock.yaml | head -40 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cp /tmp/lock.committed pnpm-lock.yaml

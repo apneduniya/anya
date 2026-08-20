@@ -41,21 +41,27 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v7
+      # Actions are pinned to full commit SHAs with the version in a trailing
+      # comment, not to `vN`. A major tag is mutable: whoever controls the
+      # repository can move it, and everything that resolves it then executes
+      # different code with this job's token and, once Phase 4 lands, in reach
+      # of a deploy credential. Dependabot bumps these (see dependabot.yml),
+      # so pinning costs a reviewable PR rather than manual tracking.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # pnpm/action-setup, NOT the newer pnpm/setup: that action "must resolve
       # to pnpm v11 or newer" (its own action.yml), and package.json pins
       # `pnpm@10.28.2`. Reading the version from packageManager rather than
       # hardcoding it here keeps CI and `corepack` on a developer machine from
       # ever disagreeing about which pnpm built the lockfile.
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
 
       # Order matters: setup-node's `cache: pnpm` shells out to pnpm to locate
       # the store directory, so pnpm has to exist by the time this runs.
       # node-version-file over a literal, for the same single-source-of-truth
       # reason as pnpm above — .node-version is what the repo already pins
       # (24.14.0) and what a local `fnm`/`nvm` reads.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
           cache: pnpm

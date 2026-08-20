@@ -1,0 +1,60 @@
+# Enables auto-merge on Dependabot's patch and minor PRs, so a green update
+# lands without a human in the loop. Majors always wait for a person.
+#
+# `pull_request_target`, not `pull_request`, and this is not a stylistic choice:
+# GitHub gives workflows triggered by Dependabot on `pull_request` a READ-ONLY
+# token regardless of the `permissions:` block, so the same file on
+# `pull_request` would fail to enable auto-merge with a permissions error. The
+# fetch-metadata action's own README documents this and uses
+# `pull_request_target` for exactly this reason.
+#
+# The standard `pull_request_target` hazard is running PR-authored code with an
+# elevated token. This workflow never checks the PR out — no `actions/checkout`
+# anywhere below, no build, no install. It reads metadata and calls the API.
+#
+# Note what "auto-merge" actually depends on: GitHub merges the PR when its
+# REQUIRED checks pass. With no required status check configured on the branch,
+# a PR is mergeable the moment it opens and this would merge it before CI had
+# started — worse than merging by hand. The ruleset requiring `verify` is the
+# other half of this feature, not an optional extra.
+name: Dependabot auto-merge
+
+on: pull_request_target
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The repository check keeps this inert on a fork, where the actor name
+    # could otherwise be arranged.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.repository == 'apneduniya/anya'
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      # Patch and minor only. A major is where a dependency gets to change its
+      # mind about behaviour, which is the case that needs reading.
+      - name: Enable auto-merge for patch and minor updates
+        if: >-
+          steps.meta.outputs.update-type == 'version-update:semver-patch' ||
+          steps.meta.outputs.update-type == 'version-update:semver-minor'
+        run: gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Explain why a major was left alone
+        if: steps.meta.outputs.update-type == 'version-update:semver-major'
+        run: |
+          {
+            echo "### Left for a human"
+            echo
+            echo "\`${{ steps.meta.outputs.dependency-names }}\` is a **major** update, so auto-merge was not enabled."
+          } >> "$GITHUB_STEP_SUMMARY"
