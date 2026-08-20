@@ -6,14 +6,28 @@
 #
 # GitHub honours this file automatically in its blame view.
 #
-# NOTE: these are post-merge SHAs on main. A rebase or squash merge rewrites
-# them, which silently voids every entry — the file keeps parsing, blame just
-# stops skipping anything. If a reformat lands via a rebased branch, re-read
-# the SHA from main afterwards rather than trusting the one recorded on the
-# branch. That is exactly what happened to the first entry here.
+# HOW AN ENTRY BREAKS, since one already did. Every SHA below is a *branch*
+# commit that survived into main because its pull request landed as a true
+# merge — 1be998f is literally parent-2 of the merge commit, not a rewritten
+# copy of anything. What kills an entry is a rewrite of the branch between
+# recording the SHA and merging it. A squash or rebase merge does that, but the
+# one that actually happened here was more mundane: a mid-PR rebase to refresh
+# the branch against main (see 1be998f's own subject line). A commit cannot
+# contain its own SHA, so the pin always lives in a later commit whose content
+# no rewrite can update.
+#
+# The failure is silent. `git blame --ignore-revs-file` exits 0 with no stderr
+# for a well-formed 40-character hex SHA that is not an object — it only
+# complains about a short or non-hex one. Blame simply stops skipping, and the
+# reformat quietly claims every line it touched.
+#
+# So: record the SHA by reading it from main after the merge, never from the
+# branch, and re-read it if the branch was rebased at any point.
 
-# Reformat with oxfmt: 62 files that never matched .oxfmtrc.json.
+# Reformat with oxfmt at the (then-effective) 80-column default: 59 files that
+# did not match .oxfmtrc.json.
 9a1e758d0477430458c84ce9f7f698c5f5eb6039
 
-# Reformat of files merged in while the branch above was open.
+# Reformat of the 20 further files that were merged in while the branch above
+# was still open.
 1be998fb251504c248a8ed1d172620598c63e165
