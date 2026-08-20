@@ -48,6 +48,11 @@ jobs:
       # of a deploy credential. Dependabot bumps these (see dependabot.yml),
       # so pinning costs a reviewable PR rather than manual tracking.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, for the blame-ignore check below: it asks whether a
+          # SHA is an ancestor of main, which a depth-1 clone cannot answer. The
+          # repo is small enough (~200 commits) that this is not measurable.
+          fetch-depth: 0
 
       # pnpm/action-setup, NOT the newer pnpm/setup: that action "must resolve
       # to pnpm v11 or newer" (its own action.yml), and package.json pins
@@ -71,6 +76,37 @@ jobs:
       # IS committed (ADR 0010, vendor/rocky-proxy/README.md) — this install
       # would fail immediately without it, which is the intended signal if it
       # ever stops being committed.
+      # Runs before Install because it needs no dependencies, and because the
+      # thing it catches is cheap to catch early.
+      #
+      # `git blame --ignore-revs-file` is SILENT about an entry that is not a
+      # real object: verified on git 2.48.1, a well-formed 40-hex SHA that is
+      # not reachable exits 0 with no stderr, and blame simply stops skipping.
+      # (It is loud only for a short or non-hex value.) That silence is why the
+      # entry added in #39 was dead from the moment it merged and nobody
+      # noticed. Prose in the file asking humans to re-read SHAs by hand does
+      # not survive contact with a rebase; this does.
+      #
+      # Checked against origin/main rather than HEAD on purpose. It catches both
+      # failure modes that way: an entry that has gone stale, and an entry
+      # pinning a commit that only exists on the branch — the latter being a
+      # trap you can only build by recording a SHA before it has merged.
+      - name: Blame-ignore SHAs are reachable from main
+        if: ${{ hashFiles('.git-blame-ignore-revs') != '' }}
+        run: |
+          git fetch --no-tags --quiet origin main
+          rc=0
+          while read -r sha; do
+            case "$sha" in ''|\#*) continue ;; esac
+            if git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
+              echo "ok: $sha"
+            else
+              echo "::error file=.git-blame-ignore-revs::$sha is not reachable from main; git ignores such an entry silently, so blame has stopped skipping that commit"
+              rc=1
+            fi
+          done < .git-blame-ignore-revs
+          exit "$rc"
+
       - name: Install
         id: install
         run: pnpm install --frozen-lockfile
