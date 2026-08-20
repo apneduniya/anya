@@ -328,7 +328,11 @@ export async function processTurnForBatch(
   entries: BatchGroup,
 ): Promise<void> {
   const message = mergeBatchMessages(entries);
-  const sourceMessageId = entries[entries.length - 1]!.sourceMessageId;
+  const lastEntry = entries.at(-1);
+  // `mergeBatchMessages` above already rejects an empty group, so this cannot
+  // be reached — kept as a guard rather than a `!` for the same reason.
+  if (!lastEntry) throw new Error("processTurnForBatch: empty batch group");
+  const sourceMessageId = lastEntry.sourceMessageId;
   // `null` for a deduplicated redelivery, which records no row — so this is
   // genuinely "rows this batch added", not simply `entries.length`.
   const recordedMessageIds = entries

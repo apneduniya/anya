@@ -193,7 +193,12 @@ export interface MessageBatcher {
  * no-ops on that either way).
  */
 export function mergeBatchMessages(group: BatchGroup): InboundMessage {
-  const last = group[group.length - 1]!.message;
+  const lastEntry = group.at(-1);
+  // A BatchGroup is never empty by construction; throwing rather than
+  // asserting means an invariant that ever breaks says so by name instead of
+  // surfacing as a TypeError on a property access.
+  if (!lastEntry) throw new Error("mergeBatchMessages: empty batch group");
+  const last = lastEntry.message;
   if (group.length === 1) return last;
 
   const text = group
@@ -253,8 +258,12 @@ function mergedRepliedTo(group: BatchGroup): RepliedToAccessor | null {
   const accessors = group
     .map((entry) => entry.message.repliedTo)
     .filter((r): r is RepliedToAccessor => r !== null);
-  if (accessors.length === 0) return null;
-  if (accessors.length === 1) return accessors[0]!;
+  const [firstAccessor] = accessors;
+  // Destructuring instead of `accessors[0]!`: the length checks below are what
+  // make the index safe, and TypeScript cannot see that — but a `const` from
+  // destructuring narrows for free.
+  if (!firstAccessor) return null;
+  if (accessors.length === 1) return firstAccessor;
 
   return async () => {
     let firstResolved: RepliedToMessage | null = null;
