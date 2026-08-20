@@ -478,7 +478,10 @@ function buildCapabilitySummaryBlock(
  * turn regardless of what else assembleContext finds, so `turn.ts` joins it
  * alongside the sticker/expression/retract/bubble instructions rather than
  * threading it through here. */
-export function buildCurrentTimeInstruction(now: Date, timezone: string): string {
+export function buildCurrentTimeInstruction(
+  now: Date,
+  timezone: string,
+): string {
   const formatted = new Intl.DateTimeFormat("en-IN", {
     timeZone: timezone,
     weekday: "long",

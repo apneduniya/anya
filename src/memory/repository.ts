@@ -539,7 +539,12 @@ export async function getRecordForSubject(
   limit = RECALL_LIMIT,
 ): Promise<RecallResult> {
   const { entitlement, room, live } = buildVisibilityClauses(asker, turn);
-  const visibleWhere = and(live, entitlement, room, eq(memories.subjectJid, subjectJid));
+  const visibleWhere = and(
+    live,
+    entitlement,
+    room,
+    eq(memories.subjectJid, subjectJid),
+  );
 
   const rows = await db
     .select()

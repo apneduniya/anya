@@ -118,7 +118,10 @@ export async function insertHistoricalMessagesBatch(
       .onConflictDoNothing({
         target: [messages.chatId, messages.providerMessageId],
       })
-      .returning({ id: messages.id, providerMessageId: messages.providerMessageId });
+      .returning({
+        id: messages.id,
+        providerMessageId: messages.providerMessageId,
+      });
 
     for (const row of rows) {
       if (row.providerMessageId) insertedIds.set(row.providerMessageId, row.id);

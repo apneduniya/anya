@@ -12,8 +12,14 @@ import {
 } from "./agent/handle-message.js";
 import { resolveBuildInfo } from "./lib/build-info.js";
 import { handleDeletedMessage } from "./agent/handle-delete.js";
-import { computeNextAutomationWake, runSchedulerTick } from "./scheduler/tick.js";
-import { createSchedulerWaker, type SchedulerWaker } from "./scheduler/waker.js";
+import {
+  computeNextAutomationWake,
+  runSchedulerTick,
+} from "./scheduler/tick.js";
+import {
+  createSchedulerWaker,
+  type SchedulerWaker,
+} from "./scheduler/waker.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
@@ -388,14 +394,21 @@ async function start({
           // (`AUTOMATION_SCHEDULER_INTERVAL_MS`) still catches it.
           const next = await computeNextAutomationWake(db, orgId).catch(
             (err: unknown) => {
-              log.error({ err }, "failed to compute the scheduler's next wake-up");
+              log.error(
+                { err },
+                "failed to compute the scheduler's next wake-up",
+              );
               return null;
             },
           );
           if (next) scheduleWaker?.wakeAt(next);
         });
     };
-    scheduleWaker = createSchedulerWaker({ clock: systemClock, log, onWake: runTick });
+    scheduleWaker = createSchedulerWaker({
+      clock: systemClock,
+      log,
+      onWake: runTick,
+    });
 
     log.info(
       { intervalMs: AUTOMATION_SCHEDULER_INTERVAL_MS },
@@ -407,7 +420,10 @@ async function start({
     // a minute for no reason. `identity/sync.ts`'s group-participant sync
     // just below already gets this right; the scheduler never did.
     runTick();
-    const schedulerTimer = setInterval(runTick, AUTOMATION_SCHEDULER_INTERVAL_MS);
+    const schedulerTimer = setInterval(
+      runTick,
+      AUTOMATION_SCHEDULER_INTERVAL_MS,
+    );
     schedulerTimer.unref();
   }
 

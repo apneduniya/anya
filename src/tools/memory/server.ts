@@ -277,9 +277,9 @@ function formatSubjectRecord(
   }
 
   const header = profile
-    ? `${profile.displayName}${profile.domainName ? ` — ${profile.domainName}` : ""}${
-        profile.bio ? `. ${profile.bio}` : ""
-      }`
+    ? `${profile.displayName}${
+        profile.domainName ? ` — ${profile.domainName}` : ""
+      }${profile.bio ? `. ${profile.bio}` : ""}`
     : "No directory entry for this person, but there are remembered facts about them:";
 
   // Same "say what must be done with it" posture as `formatOwnRecord`'s own
@@ -598,7 +598,9 @@ export async function startMemoryToolServer(
       inputSchema: {
         name: z
           .string()
-          .describe("The person's name, as it's known in this chapter's directory."),
+          .describe(
+            "The person's name, as it's known in this chapter's directory.",
+          ),
       },
     },
     async ({ name }) => {
@@ -614,9 +616,17 @@ export async function startMemoryToolServer(
       }
       const organizationId = input.organizationId;
 
-      const resolved = await resolvePersonTargetByName(db, organizationId, name, log);
+      const resolved = await resolvePersonTargetByName(
+        db,
+        organizationId,
+        name,
+        log,
+      );
       if (!resolved.ok) {
-        log.debug({ reason: resolved.reason }, "memory: who_is name resolution failed");
+        log.debug(
+          { reason: resolved.reason },
+          "memory: who_is name resolution failed",
+        );
         const text =
           resolved.reason === "ambiguous"
             ? `More than one person matches "${name}" in the directory, and I won't guess which one you meant — ask with their fuller name.`

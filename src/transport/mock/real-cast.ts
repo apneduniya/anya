@@ -80,7 +80,10 @@ export async function loadRealGroups(
   const result: MockGroup[] = [];
   for (const group of groups) {
     const participants = await db
-      .select({ jid: groupParticipants.contactJid, isAdmin: groupParticipants.isAdmin })
+      .select({
+        jid: groupParticipants.contactJid,
+        isAdmin: groupParticipants.isAdmin,
+      })
       .from(groupParticipants)
       .where(
         and(

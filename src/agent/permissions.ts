@@ -170,7 +170,10 @@ function sortKeysDeep(value: unknown): unknown {
  * `postTo.label` are untouched, since `withoutDescriptiveFields` only ever
  * deletes a key at the object's own top level, never recursively.
  */
-const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason", "label"]);
+const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set([
+  "reason",
+  "label",
+]);
 
 function withoutDescriptiveFields(input: unknown): unknown {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {

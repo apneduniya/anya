@@ -110,7 +110,7 @@ const triggerSchema = z.discriminatedUnion("kind", [
       .string()
       .describe(
         "An absolute ISO 8601 timestamp. Fires exactly once, then stops — never recurs. If the " +
-          "person said something relative (\"in 2 hours\", \"tomorrow at 9am\"), resolve it to an " +
+          'person said something relative ("in 2 hours", "tomorrow at 9am"), resolve it to an ' +
           "absolute timestamp yourself, using the current time and the chapter's timezone, before " +
           "calling this — never pass the relative phrase through as-is.",
       ),
@@ -221,7 +221,8 @@ function describeTrigger(config: AutomationTriggerConfig): string {
 export async function startAutomationsToolServer(
   input: AutomationsToolServerInput,
 ): Promise<{ readonly url: string; close(): Promise<void> }> {
-  const { db, callerJid, organizationId, groupJids, log, scheduleWaker } = input;
+  const { db, callerJid, organizationId, groupJids, log, scheduleWaker } =
+    input;
   const mcp = new McpServer({
     name: AUTOMATIONS_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -403,7 +404,10 @@ export async function startAutomationsToolServer(
           }
           triggerConfig = {
             source: `watch:${randomUUID()}`,
-            watch: { groupJid: watchGroupJid, keyword: trigger.keyword.trim().toLowerCase() },
+            watch: {
+              groupJid: watchGroupJid,
+              keyword: trigger.keyword.trim().toLowerCase(),
+            },
           };
           triggerKind = "event";
           break;

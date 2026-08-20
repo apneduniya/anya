@@ -230,10 +230,15 @@ export async function loadActiveWatchAutomations(
   organizationId: string,
   groupJid: string,
 ): Promise<
-  readonly { readonly automationId: string; readonly source: string; readonly keyword: string }[]
+  readonly {
+    readonly automationId: string;
+    readonly source: string;
+    readonly keyword: string;
+  }[]
 > {
   const active = await loadActiveAutomations(db, organizationId);
-  const watches: { automationId: string; source: string; keyword: string }[] = [];
+  const watches: { automationId: string; source: string; keyword: string }[] =
+    [];
   for (const automation of active) {
     if (automation.triggerKind !== "event") continue;
     const config = automation.triggerConfig;
@@ -311,7 +316,11 @@ export async function checkWatchTriggers(
   const trimmed = args.messageText.trim();
   if (trimmed.length === 0) return false;
 
-  const watches = await loadActiveWatchAutomations(db, organizationId, args.chatId);
+  const watches = await loadActiveWatchAutomations(
+    db,
+    organizationId,
+    args.chatId,
+  );
   if (watches.length === 0) return false;
 
   const haystack = trimmed.toLowerCase();

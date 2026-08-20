@@ -25,7 +25,10 @@ import { systemClock } from "../../lib/time.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { startAutomationsToolServer } from "./server.js";
-import { createSchedulerWaker, type SchedulerWaker } from "../../scheduler/waker.js";
+import {
+  createSchedulerWaker,
+  type SchedulerWaker,
+} from "../../scheduler/waker.js";
 
 const testLog = createLogger({ level: "silent", pretty: false });
 
@@ -288,7 +291,10 @@ describe("create_automation", () => {
       name: "create_automation",
       arguments: {
         label: "Past reminder",
-        trigger: { kind: "once", at: new Date(Date.now() - 60_000).toISOString() },
+        trigger: {
+          kind: "once",
+          at: new Date(Date.now() - 60_000).toISOString(),
+        },
         instructions: "Do something.",
         shareWith: [],
       },
@@ -321,7 +327,10 @@ describe("create_automation", () => {
   });
 
   it("a 'watch' trigger stores the group/keyword and refuses a group the creator isn't in", async () => {
-    const { client: aliceClient } = await startServerAs(alice, new Set([designGroupJid]));
+    const { client: aliceClient } = await startServerAs(
+      alice,
+      new Set([designGroupJid]),
+    );
     const ok = await aliceClient.callTool({
       name: "create_automation",
       arguments: {
@@ -343,8 +352,14 @@ describe("create_automation", () => {
         ),
       );
     expect(row?.triggerKind).toBe("event");
-    const config = row?.triggerConfig as { source: string; watch?: { groupJid: string; keyword: string } };
-    expect(config.watch).toEqual({ groupJid: designGroupJid, keyword: "sponsor" }); // lowercased
+    const config = row?.triggerConfig as {
+      source: string;
+      watch?: { groupJid: string; keyword: string };
+    };
+    expect(config.watch).toEqual({
+      groupJid: designGroupJid,
+      keyword: "sponsor",
+    }); // lowercased
     expect(config.source.startsWith("watch:")).toBe(true);
 
     // Bob is not a participant of designGroupJid.

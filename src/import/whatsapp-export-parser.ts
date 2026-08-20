@@ -71,7 +71,12 @@ function matchIos(line: string): TimestampGroups | null {
   if (!m) return null;
   const [, day, month, year, hour, minute, second, meridiem, rest] = m;
   if (
-    !day || !month || !year || !hour || !minute || !second ||
+    !day ||
+    !month ||
+    !year ||
+    !hour ||
+    !minute ||
+    !second ||
     rest === undefined
   ) {
     return null;
@@ -84,13 +89,11 @@ function toFullYear(y: string): number {
   return Number(y) + 2000;
 }
 
-function buildDate(
-  g: TimestampGroups,
-  dateOrder: DateOrder,
-): Date | null {
+function buildDate(g: TimestampGroups, dateOrder: DateOrder): Date | null {
   const dayNum = Number(g.day);
   const monthNum = Number(g.month);
-  const [day, month] = dateOrder === "DMY" ? [dayNum, monthNum] : [monthNum, dayNum];
+  const [day, month] =
+    dateOrder === "DMY" ? [dayNum, monthNum] : [monthNum, dayNum];
 
   let hour = Number(g.hour);
   if (g.meridiem) {
