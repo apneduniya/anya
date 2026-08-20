@@ -1,5 +1,10 @@
 # Dependencies
 node_modules/
+# Without the slashless form too, a *symlink* named node_modules is not ignored:
+# a trailing-slash pattern matches directories only. Committed by accident on
+# 2026-08-21 from a git worktree that symlinked the main checkout's install so
+# the gates could run there, and git happily recorded it as mode 120000.
+node_modules
 .pnpm-store/
 
 # Build output. Anchored to the repo root — Anya's own tsup output only.
