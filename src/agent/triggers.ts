@@ -22,6 +22,7 @@ import type { Logger } from "../lib/logger.js";
 import { createChatCooldown, type ChatCooldown } from "./cooldown.js";
 import { createMessageVolumeTracker, type MessageVolumeTracker } from "./message-volume.js";
 import { loadPersona } from "./persona/index.js";
+import type { ClassifierReadiness } from "./classifier-readiness.js";
 import { classifyNameMention, createRelevanceGate, type RelevanceGate } from "./relevance.js";
 import { createReplyDirectednessGate, type ReplyDirectednessGate } from "./reply-directedness.js";
 
@@ -415,7 +416,15 @@ export interface GroupTriggerSetup {
  */
 export async function buildGroupTriggerSetup(
   config: Config,
-  deps: { clock: Clock; log: Logger; db: Db },
+  deps: {
+    clock: Clock;
+    log: Logger;
+    db: Db;
+    /** The boot probe's verdict on the cheap model. Optional so the mock and
+     * tests can omit it, and treated as "not ready" when absent — the
+     * name-mention judge fails OPEN, so an unverified key must not build one. */
+    classifierReadiness?: ClassifierReadiness;
+  },
 ): Promise<GroupTriggerSetup> {
   const rules: TriggerRule[] = [mentionOrCommandRule];
 
@@ -455,20 +464,27 @@ export async function buildGroupTriggerSetup(
     // The judge needs the cheap-model key. Without it the rule keeps working on
     // the timer alone: a deployment with no OPENAI_API_KEY should lose the
     // judgement, not the trigger.
-    const nameJudge = config.model.openaiApiKey
-      ? createRelevanceGate({
-          apiKey: config.model.openaiApiKey,
-          model: config.model.cheap,
-          thresholdScore: config.relevance.nameKeywordThreshold,
-          cooldown: nameCooldown,
-          classify: classifyNameMention,
-        })
-      : null;
+    // A non-empty key is not the same as a working one. `classifyNameMention`
+    // fails open on purpose, so a revoked or unfunded key would answer every
+    // message containing her name for the whole life of the process — the exact
+    // runaway the cooldown floor is too short to bound. The boot probe already
+    // distinguishes these; this is the consumer that has to care.
+    const cheapModelUsable = deps.classifierReadiness?.kind === "ready";
+    const nameJudge =
+      config.model.openaiApiKey && cheapModelUsable
+        ? createRelevanceGate({
+            apiKey: config.model.openaiApiKey,
+            model: config.model.cheap,
+            thresholdScore: config.relevance.nameKeywordThreshold,
+            cooldown: nameCooldown,
+            classify: classifyNameMention,
+          })
+        : null;
     if (nameJudge === null) {
       deps.log.warn(
-        {},
-        "agent: no OPENAI_API_KEY — the name-keyword rule will fire on the cooldown " +
-          "alone rather than judging whether she was actually addressed",
+        { readiness: deps.classifierReadiness?.kind ?? "unchecked" },
+        "agent: the cheap model is not usable — the name-keyword rule falls back to the " +
+          "cooldown alone rather than judging whether she was actually addressed",
       );
     }
     rules.push(
