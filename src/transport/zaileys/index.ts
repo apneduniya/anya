@@ -13,7 +13,7 @@
 import qrcodeTerminal from "qrcode-terminal";
 import { isLidJid } from "zaileys";
 import type { Logger } from "../../lib/logger.js";
-import { toJid } from "../jid.js";
+import { isJid, toJid } from "../jid.js";
 import type {
   AuthStoreConfig,
   ConnectionState,
@@ -585,34 +585,39 @@ export function createZaileysTransport(
             // `loadGroupMemberships`, scope/visibility's group-scoped
             // reads, and every `tools/automations/server.ts` group-
             // widening check (`postTo`/`shareWith`/`watch`) all join on the
-            // phone-number JID and simply never match. Resolved here, at
-            // the one seam AGENTS.md rule 11 designates for a vendor's own
-            // quirks, via zaileys' `lidToPn` (backed by Baileys' real,
-            // WhatsApp-taught LID mapping store) — nothing outside
-            // `transport/zaileys/` needs to know `@lid` exists at all.
+            // phone-number JID and simply never match.
+            //
+            // **Fixed 2026-08-21, corrected root cause.** This used to
+            // resolve `@lid` exclusively via zaileys' `lidToPn` (Baileys'
+            // signal-repository LID-mapping cache), on the assumption that
+            // WhatsApp simply hadn't taught this account the mapping yet.
+            // A temporary diagnostic log proved that wrong: real members
+            // whose `lidToPn` call returned null had their real phone
+            // number sitting the whole time on the *same* participant
+            // object, in Baileys' own documented `Contact.phoneNumber`
+            // field ("ID in PN format") — `group.metadata()` already
+            // returns it, no cache lookup required. `lidToPn` is kept only
+            // as a fallback for the (so far unobserved, but not
+            // structurally impossible) case where WhatsApp omits that
+            // field — genuinely unresolvable participants still degrade to
+            // "record the `@lid` as-is," never fabricated.
             let jid = p.id;
             if (isLidJid(p.id)) {
-              const resolved = await client.lidToPn(p.id);
-              // TEMPORARY diagnostic (remove once the resolution gap is
-              // understood) — a persisted `<lidUser>_reverse.json` mapping
-              // was confirmed to exist on disk for LIDs this call reports as
-              // unresolved, so this logs the exact input/output of the one
-              // call in question to find out why it disagrees with what's on
-              // disk, without changing any behavior.
-              log.debug(
-                { rawParticipant: p, lidPassedIn: p.id, resolvedResult: resolved },
-                "zaileys: TEMP DIAGNOSTIC — lidToPn call for a group participant",
-              );
-              if (resolved) {
-                jid = resolved;
+              if (p.phoneNumber && isJid(p.phoneNumber)) {
+                jid = p.phoneNumber;
               } else {
-                // WhatsApp genuinely has no mapping yet for this account
-                // (this account has never exchanged messages with that
-                // number) — the same "record what we learned this pass,
-                // don't fabricate the rest" posture the empty-list case
-                // below already takes, rather than dropping a real member
-                // from the roster outright.
-                unresolvedLidCount += 1;
+                const resolved = await client.lidToPn(p.id);
+                if (resolved) {
+                  jid = resolved;
+                } else {
+                  // WhatsApp genuinely has no mapping yet for this account
+                  // (this account has never exchanged messages with that
+                  // number) — the same "record what we learned this pass,
+                  // don't fabricate the rest" posture the empty-list case
+                  // below already takes, rather than dropping a real member
+                  // from the roster outright.
+                  unresolvedLidCount += 1;
+                }
               }
             }
             return {
