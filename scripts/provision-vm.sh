@@ -41,6 +41,12 @@ NODE_MAJOR="24"
 # verified against.
 CLAUDE_CLI_VERSION="2.1.233"
 
+# Set for every `claude` invocation this script makes, matching what
+# deploy/anya.service and the Dockerfile already set for their own. Without it
+# the root-run calls below can autoupdate the global install off CLAUDE_CLI_VERSION
+# between runs, which is exactly what the pin exists to prevent.
+export DISABLE_AUTOUPDATER=1
+
 # Reads one value out of .env *through Node*, i.e. through the exact parser the
 # app itself uses (`node --env-file` and `process.loadEnvFile` share it). Every
 # previous version of this script picked values apart with
@@ -55,8 +61,25 @@ CLAUDE_CLI_VERSION="2.1.233"
 #
 # Only reachable after step 2 has installed Node, which is why this is a
 # function and not evaluated here.
+#
+# `env -i` is load-bearing, and its absence was a real fail-open. Node's
+# `process.loadEnvFile` only FILLS GAPS — it never overrides a key already
+# present in process.env. Verified on node v24.14.0: with `.env` containing
+# `ANTHROPIC_API_KEY=` and the shell exporting `ANTHROPIC_API_KEY=sk-ambient`,
+# the un-scrubbed form returns `sk-ambient` and the scrubbed one returns empty.
+# So an ambient variable in the provisioning shell (`sudo -E`, a key in root's
+# .profile, /etc/environment via pam_env, an `env_keep` entry) silently beat the
+# file, and the readiness gate below then judged a value the systemd service
+# will never see — it starts with a clean environment and `--env-file=.env`.
+# That inverted the gate's own "every branch fails CLOSED" contract: it took the
+# reassuring WARNING branch and enabled the units on precisely the box that
+# cannot boot. The grep this function replaced could not be fooled this way,
+# because it read the file and nothing else — so the rewrite was a regression on
+# this one axis while fixing five others, and needs both halves to be correct.
+#
+# `command -v node` rather than a bare `node`, because `env -i` clears PATH too.
 env_value() {
-  node -e '
+  env -i "$(command -v node)" -e '
     try { process.loadEnvFile(process.argv[1]); } catch { /* no .env yet */ }
     process.stdout.write(process.env[process.argv[2]] ?? "");
   ' "$INSTALL_DIR/.env" "$1"
@@ -115,8 +138,22 @@ corepack enable
 #    systemd that is the minimal default PATH, with no ~/.local/bin on it.
 #    NodeSource's npm puts the global symlink in /usr/bin, which is on that
 #    minimal PATH for every user including a `nologin` service account.
+#
+#    DISABLE_AUTOUPDATER=1 is exported once, near the top, rather than only set
+#    in deploy/anya.service and the Dockerfile. `npm install -g` puts the CLI in
+#    root-writable /usr/lib/node_modules, so the root-run `claude` calls in this
+#    script could move the box off the pin the same script just installed — and
+#    then the `!=` below would drag it back on the next run, oscillating between
+#    two versions with nothing in the journal to explain the behaviour change.
+#    Not hypothetical: the machine this was developed on already reports 2.1.238
+#    against a pin of 2.1.233.
+#
+#    `sort -V` rather than `!=`, so a NEWER CLI is left alone instead of being
+#    silently downgraded and re-downloaded (~310 MB) on a box where nothing
+#    changed. Only an older-or-missing one triggers an install.
 INSTALLED_CLAUDE_CLI="$(claude --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)"
-if [ "$INSTALLED_CLAUDE_CLI" != "$CLAUDE_CLI_VERSION" ]; then
+if [ -z "$INSTALLED_CLAUDE_CLI" ] ||
+   [ "$(printf '%s\n%s\n' "$CLAUDE_CLI_VERSION" "$INSTALLED_CLAUDE_CLI" | sort -V | head -1)" != "$CLAUDE_CLI_VERSION" ]; then
   echo "==> Installing Claude Code CLI $CLAUDE_CLI_VERSION (found: ${INSTALLED_CLAUDE_CLI:-none})"
   npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}"
 else
@@ -140,8 +177,41 @@ fi
 #    not an env flag, so there is nothing to read here to predict whether a
 #    given turn will need it — and unlike Chromium's ~650 MB these are a few
 #    hundred kilobytes.
+#
+#    `apt-get update` first, and it is not redundant. The only other thing that
+#    refreshes apt lists in this script is NodeSource's setup_24.x, which runs
+#    ONLY inside step 2's `if ! command -v node` branch — so on a re-run, or on
+#    an image that already ships Node >= 24, this install would hit whatever
+#    /var/lib/apt/lists happens to hold. On a minimal image with pruned lists
+#    that is `E: Unable to locate package bubblewrap`; on stale lists it is a
+#    404 on a rotated version. `-qq` hides the detail and `set -e` then aborts
+#    provisioning here, before the repo is even cloned.
 echo "==> Installing Claude CLI sandbox dependencies (bubblewrap, socat)"
+DEBIAN_FRONTEND=noninteractive apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap socat
+
+#    Presence is not operability, and this is the difference that cost a day.
+#    Ubuntu 24.04+ sets kernel.apparmor_restrict_unprivileged_userns=1, which
+#    permits unshare(CLONE_NEWUSER) but STRIPS CAPABILITIES from the resulting
+#    namespace (Anthropic's own sandbox-runtime documents this for the very
+#    sandbox Claude Code uses here). ADR 0004 targets a fresh AWS ap-south-1
+#    instance, where 24.04 is the default LTS image — so `command -v bwrap`
+#    succeeds, provisioning exits 0, and every use_shell turn still refuses with
+#    the same opaque `result ended with subtype=error`, because
+#    agent/exec-sandbox.ts sets failIfUnavailable: true rather than degrading.
+#
+#    A warning rather than a hard stop: use_shell is one capability among many,
+#    and a box that cannot sandbox a shell command is still a perfectly working
+#    Anya for every other turn. Blocking the whole deployment on it would be the
+#    wrong trade — but so is saying nothing, which is what happened last time.
+if ! sudo -u "$DEPLOY_USER" bwrap --ro-bind / / --unshare-all true 2>/dev/null; then
+  echo "==> WARNING: bwrap is installed but cannot create a usable namespace as $DEPLOY_USER."
+  echo "    Every 'use_shell' turn will refuse with 'result ended with subtype=error';"
+  echo "    all other turns are unaffected. On Ubuntu 24.04+ the usual cause is"
+  echo "    kernel.apparmor_restrict_unprivileged_userns=1 stripping capabilities"
+  echo "    from the new namespace. Check with:"
+  echo "      sysctl kernel.apparmor_restrict_unprivileged_userns"
+fi
 
 # 5. Clone or update the repo.
 #
@@ -321,11 +391,20 @@ EXPECTED_CLAUDE_CONFIG="$INSTALL_DIR/.anya-claude-config"
 #      - the mkdir/chown/chmod below run as root on whatever this resolves to.
 #        `ANYA_CLAUDE_CONFIG_DIR=/` resolved to `/`, and `chown -R` on that is
 #        not a configuration mistake, it is an outage.
+#    Normalised with `realpath -m` before comparing, which keeps the property
+#    above (`/` still resolves to `/` and is still refused) while no longer
+#    rejecting spellings that are the same directory. Without it, raw string
+#    equality refused `./.anya-claude-config` — the form AGENTS.md and
+#    agents/workflows/local-docker.md both instruct operators to use — plus any
+#    trailing slash or `//`, with a STOP naming two paths that differ by `/.`
+#    and printing the value the operator believes they already set. `-m` so it
+#    works before the directory exists.
 case "$CLAUDE_CONFIG_DIR_VALUE" in
   "")                        CLAUDE_CONFIG_ABS="" ;;
-  /*)                        CLAUDE_CONFIG_ABS="$CLAUDE_CONFIG_DIR_VALUE" ;;
-  *)                         CLAUDE_CONFIG_ABS="$INSTALL_DIR/$CLAUDE_CONFIG_DIR_VALUE" ;;
+  /*)                        CLAUDE_CONFIG_ABS="$(realpath -m "$CLAUDE_CONFIG_DIR_VALUE")" ;;
+  *)                         CLAUDE_CONFIG_ABS="$(realpath -m "$INSTALL_DIR/$CLAUDE_CONFIG_DIR_VALUE")" ;;
 esac
+EXPECTED_CLAUDE_CONFIG="$(realpath -m "$EXPECTED_CLAUDE_CONFIG")"
 
 if [ -n "$CLAUDE_CONFIG_ABS" ] && [ "$CLAUDE_CONFIG_ABS" != "$EXPECTED_CLAUDE_CONFIG" ]; then
   cat >&2 <<EOF
@@ -406,11 +485,29 @@ fi
 echo "==> Enabling units"
 systemctl enable anya.service anya-health-check.timer anya-watchdog.timer
 
+#    A re-provision of a LIVE box has to restart, and nothing here used to.
+#    `git reset --hard` + `pnpm build` replace dist/index.js on disk, but the
+#    running Node process already holds the old module graph; `daemon-reload`
+#    explicitly does not restart running services; and `systemctl start` on an
+#    already-active unit exits 0 and does nothing. So the documented redeploy
+#    flow ended with "Provisioning complete", a green `systemctl status`, and
+#    the previous commit still answering WhatsApp — including, on the first run
+#    of this very PR, the new PrivateTmp=yes and relocated StartLimit* that are
+#    its whole point.
+#
+#    `try-restart` rather than `restart`: restart only what is already running,
+#    so a fresh box is still started deliberately by the operator (below) after
+#    they have read the pairing instructions, rather than racing into a WhatsApp
+#    login nobody is watching.
+echo "==> Restarting any already-running units so the new build takes effect"
+systemctl try-restart anya.service anya-health-check.timer anya-watchdog.timer
+
 cat <<EOF
 
 ==> Provisioning complete.
 Next: cd "$INSTALL_DIR" && sudo -u $DEPLOY_USER pnpm run health-check
 Then: systemctl start anya.service anya-health-check.timer anya-watchdog.timer
+      (already-running units were restarted above; this is for a first boot)
 Then: journalctl -u anya.service -f              (watch for the WhatsApp pairing code)
 
 See agents/workflows/vm-deployment.md for first-boot pairing and verification.

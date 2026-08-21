@@ -51,10 +51,21 @@ RestartSec=10
 # The WhatsApp auth session (.wa-session/, ADR 0007) is the *only* state that
 # doesn't already live off-box (Postgres external, R2 external) — see
 # agents/workflows/vm-migration.md for what a VM swap actually needs to
-# carry vs re-pair. No other filesystem access is expected, but this
-# codebase's own shell/exec primitive (plan 0005 Phase 4) does not exist yet,
-# so no sandboxing assumption below should be read as "already relied upon
-# by a built feature" — it is deliberate headroom for when it lands.
+# carry vs re-pair. No other filesystem access is expected.
+#
+# The hardening below IS relied upon by a built feature, and this comment used
+# to say the opposite. src/agent/exec-sandbox.ts ships, `use_shell` is granted
+# on all four tiers in src/identity/organizations/chapter.ts, and a real
+# use_shell turn failing on a real box is why provisioning now installs
+# bubblewrap and socat. Nothing below is headroom.
+#
+# Checked, because the previous wording is exactly what would stop anyone
+# looking: NoNewPrivileges=true does NOT break bubblewrap. Debian and Ubuntu
+# ship bwrap non-setuid, bwrap calls prctl(PR_SET_NO_NEW_PRIVS) on itself, and
+# the kernel exempts AppArmor transitions from unconfined. Still open, and it
+# needs a real box to settle: whether ProtectSystem=strict + PrivateTmp=yes,
+# which already put this service in its own mount namespace, interact with
+# bwrap creating its own.
 ProtectSystem=strict
 # ProtectSystem=strict makes /tmp read-only along with everything else, and
 # that breaks the browser primitive outright: Playwright's very first act on

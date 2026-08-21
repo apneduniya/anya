@@ -85,6 +85,24 @@ ENV ANYA_BUILD_SHA=$ANYA_BUILD_SHA
 ENV DISABLE_AUTOUPDATER=1
 RUN npm install -g @anthropic-ai/claude-code@2.1.233
 
+# The CLI's sandbox dependencies, for the same reason provision-vm.sh installs
+# them: src/agent/exec-sandbox.ts builds every `use_shell` turn with
+# `failIfUnavailable: true` and `network: { tlsTerminate: {} }`, so a host
+# missing bwrap or socat does not degrade — it refuses the session and reports
+# only `result ended with subtype=error`.
+#
+# This image had exactly the bug that was just diagnosed on the VM, and it
+# mattered more here than there: scripts/start.sh advertises Docker as the
+# safer local mode *specifically* because it would contain the Bash tool, and
+# src/identity/organizations/chapter.ts grants `use_shell` on all four tiers —
+# so `make start` reproduced the VM's failure inside the environment you would
+# use to triage it. Note bwrap's own namespace setup may still be blocked by
+# Docker's default seccomp/AppArmor profiles; installing the packages is
+# necessary, not sufficient, and the same caveat applies here as on 24.04.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bubblewrap socat \
+    && rm -rf /var/lib/apt/lists/*
+
 # Full node_modules (including devDependencies) is copied deliberately, not
 # `pnpm prune --prod` — `docker compose exec anya pnpm <script>` (db:migrate,
 # seed:org, health-check, backup:workspaces, ...) all shell out through tsx

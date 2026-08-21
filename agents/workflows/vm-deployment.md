@@ -198,7 +198,7 @@ login didn't land where the probe looks.
    instance itself, not with Anya.
 2. Start it:
    ```
-   sudo systemctl start anya.service anya-health-check.timer
+   sudo systemctl start anya.service anya-health-check.timer anya-watchdog.timer
    sudo journalctl -u anya.service -f
    ```
 3. **If this is a genuinely first pairing** (no existing `.wa-session/` carried over — see
