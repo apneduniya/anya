@@ -17,10 +17,14 @@ nothing below should need to change based on which of those it actually is.
 - **Postgres (Neon) already exists and its connection string is in hand.** Nothing about
   provisioning creates a database — ADR 0004 constraint 1 keeps Postgres external on purpose, so
   the VM stays genuinely disposable. **Use the DIRECT endpoint, not the `-pooler` one** — leader
-  election takes a session-scoped advisory lock a transaction pooler cannot hold, and a pooled
-  `DATABASE_URL` leaks that lock permanently (a real two-hour outage, 2026-08-21). `src/index.ts`
-  now refuses to boot on a pooled URL, so the symptom is a loud startup failure naming this line
-  rather than the flapping restart loop it used to be. See `src/db/index.ts`'s module comment.
+  election takes a session-scoped advisory lock, and a transaction pooler does not release it when
+  the client disconnects, so a pooled `DATABASE_URL` leaks the lock permanently and nothing can
+  start again (a real two-hour outage, 2026-08-21). `src/index.ts` refuses to boot on a URL it can
+  *recognise* as pooled — Neon's `-pooler` host, a `.pooler.` host, port 6432 or 6543 — so those
+  fail loudly at startup naming this line instead of flapping. **That check is a net, not a
+  guarantee**: a PgBouncer on the default 5432, an RDS Proxy, or any pooler whose hostname does not
+  advertise itself passes it and boots. Read `src/db/index.ts`'s module comment before assuming
+  you are covered by the check rather than by this line being right.
 - **Every credential in `.env.example` is either obtained or deliberately left blank** (blank is a
   supported, absent-means-disabled state for most of them — see each field's own comment). Fill
   in `.env` *before* running the provisioning script's later steps; it will stop and tell you if

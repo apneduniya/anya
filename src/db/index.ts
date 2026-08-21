@@ -68,39 +68,78 @@ export interface DbHandle {
 }
 
 /**
- * Names why `databaseUrl` looks like a connection pooler, or null if it does
- * not. Only the leader-election boot path should care — an ordinary script
- * holds no session state and is perfectly happy pooled, which is why this is a
- * caller's check rather than something `connect` enforces.
- *
- * Deliberately a shape-match against the two poolers this deployment can
- * actually meet, not a general claim: there is no protocol-level way to ask
- * "am I behind a pooler", and the runtime check (`holdsLeadership`) provably
- * misses some pooled setups — see the module comment. A false negative here is
- * the expected failure mode, so treat this as one layer, not the answer.
+ * What a `DATABASE_URL` looks like from the outside. `"unknown"` is a real
+ * third answer, not an error: the URL may be a form `new URL` cannot parse
+ * (libpq's `host=... port=...` keyword string) or a pooler shape nobody has
+ * taught this function about, and the honest report is "could not tell" rather
+ * than a confident `"direct"`.
  */
-export function looksLikeConnectionPooler(databaseUrl: string): string | null {
+export type PoolerVerdict =
+  | { readonly kind: "pooled"; readonly reason: string }
+  | { readonly kind: "direct" }
+  | { readonly kind: "unknown"; readonly reason: string };
+
+/**
+ * Whether `databaseUrl` looks like it points at a connection pooler. Only the
+ * leader-election boot path should care — an ordinary script holds no session
+ * state and is perfectly happy pooled, which is why this is a caller's check
+ * rather than something `connect` enforces.
+ *
+ * Deliberately a shape-match against known pooler URL forms, not a general
+ * claim: there is no protocol-level way to ask "am I behind a pooler", and the
+ * runtime check (`holdsLeadership`) provably misses some pooled setups — see
+ * the module comment. **A false negative is the expected failure mode.** A
+ * PgBouncer on the default 5432, an RDS Proxy, or any pooler on a host that
+ * does not advertise itself in its name all return `"direct"` here and boot.
+ * Treat this as one cheap layer, never the answer; the `.env` being right is
+ * still what actually prevents the outage.
+ */
+export function looksLikeConnectionPooler(databaseUrl: string): PoolerVerdict {
   let url: URL;
   try {
     url = new URL(databaseUrl);
   } catch {
-    // Not this function's job to validate the URL — config already did.
-    return null;
+    // Config validates that DATABASE_URL is *present*, not that it parses
+    // (`z.string().min(1)`), and libpq keyword strings are legitimately
+    // unparseable here. Neither is this function's job — but silently
+    // answering "direct" would be a lie, so the caller gets to log it.
+    return { kind: "unknown", reason: "DATABASE_URL is not a parseable URL" };
   }
 
-  // Neon's pooled endpoint is the same host with `-pooler` appended to the
-  // endpoint id: `ep-xxx-pooler.<region>.aws.neon.tech`.
-  if (/-pooler\./.test(url.hostname)) {
-    return `the host ${url.hostname} is Neon's pooled endpoint (the direct one drops "-pooler")`;
+  // `new URL` only lowercases the host for *special* schemes (http, https,
+  // ws, ftp, file). `postgresql:` is not one of them, so the host case is
+  // preserved verbatim while DNS resolves it case-insensitively — i.e. a
+  // mixed-case pooler hostname connects perfectly and would slip straight
+  // past a case-sensitive match. Found in review, before this shipped.
+  const host = url.hostname.toLowerCase();
+
+  // Neon: the pooled endpoint is the same host with `-pooler` appended to the
+  // endpoint id, `ep-xxx-pooler.<region>.aws.neon.tech`.
+  if (host.includes("-pooler.")) {
+    return {
+      kind: "pooled",
+      reason: `the host ${url.hostname} is Neon's pooled endpoint (the direct one drops "-pooler")`,
+    };
   }
 
-  // PgBouncer's conventional port. A pooler on some other port slips through,
-  // which is the disclosed limit above.
-  if (url.port === "6432") {
-    return `port 6432 is PgBouncer's conventional port`;
+  // Supabase: a separate host entirely, `aws-0-<region>.pooler.supabase.com`.
+  if (host.includes(".pooler.")) {
+    return {
+      kind: "pooled",
+      reason: `the host ${url.hostname} is a pooler endpoint`,
+    };
   }
 
-  return null;
+  // PgBouncer's conventional port, and Supabase's transaction-mode port. A
+  // pooler on any other port slips through — see the disclosure above.
+  if (url.port === "6432" || url.port === "6543") {
+    return {
+      kind: "pooled",
+      reason: `port ${url.port} is a conventional connection-pooler port`,
+    };
+  }
+
+  return { kind: "direct" };
 }
 
 export function connect(databaseUrl: string): DbHandle {
@@ -108,7 +147,24 @@ export function connect(databaseUrl: string): DbHandle {
   // connection could hand a later query to a different backend that does not
   // hold the lock. This bounds *this client's* concurrency only; it cannot
   // undo a pooler sitting between here and Postgres. See the module comment.
-  const client = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+  //
+  // `max_lifetime: null` is not a tuning knob, it is required for correctness
+  // and was missing. postgres.js defaults it to `60 * (30 + Math.random() * 30)`
+  // seconds (`postgres/src/index.js`), so it retires a perfectly healthy
+  // connection every 30-60 minutes and silently opens a new backend — taking
+  // the session-scoped advisory lock with it, no error, no network fault.
+  // Measured against a real Postgres with the lifetime shortened: the lock
+  // simply vanished from `pg_locks` at the rollover. The leader would then
+  // hold no lock at all until the next 60s re-assert noticed, a window in
+  // which a second instance could legitimately acquire it and two Anyas run in
+  // one WhatsApp group. postgres.js's own internal LISTEN connection sets
+  // exactly this for exactly this reason: a session that means something must
+  // not be recycled underneath its owner.
+  const client = postgres(databaseUrl, {
+    max: 1,
+    max_lifetime: null,
+    onnotice: () => {},
+  });
   const db = drizzle(client, { schema });
 
   return {
@@ -127,6 +183,13 @@ export function connect(databaseUrl: string): DbHandle {
       // to exclusive because `pg_advisory_lock_shared` takes the *same* key in
       // a mode several sessions can hold at once — nothing here does that
       // today, and this makes sure it could never be read as leadership.
+      //
+      // The `database` filter is redundant here (our own backend is by
+      // definition in our own database) and load-bearing in
+      // `describeLockHolder`, which has no pid to scope by: advisory locks are
+      // per-database but `pg_locks` is cluster-wide, so the same key held in
+      // some *other* database on the same cluster shows up in this view.
+      // Written the same way in both so neither reads as an oversight.
       const rows = await client<{ held: boolean }[]>`
         SELECT EXISTS (
           SELECT 1
@@ -137,6 +200,7 @@ export function connect(databaseUrl: string): DbHandle {
             AND mode = 'ExclusiveLock'
             AND granted
             AND pid = pg_backend_pid()
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
         ) AS held
       `;
       return rows[0]?.held === true;
@@ -169,6 +233,7 @@ export function connect(databaseUrl: string): DbHandle {
           AND ((l.classid::bigint << 32) | l.objid::bigint) = ${LEADER_LOCK_KEY}
           AND l.mode = 'ExclusiveLock'
           AND l.granted
+          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
         LIMIT 1
       `;
       const row = rows[0];
