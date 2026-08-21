@@ -63,7 +63,11 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     await transport.start();
     await transport.send(groupJid, "hi there");
 
-    expect(transport.sentMessages).toEqual([{ chatId: groupJid, text: "hi there" }]);
+    expect(transport.sentMessages).toEqual([
+      // An unquoted send records `null`, not an absent field — the shape is
+      // uniform so a caller reading it never has to distinguish the two.
+      { chatId: groupJid, text: "hi there", replyToProviderMessageId: null },
+    ]);
 
     const participants = await transport.getGroupParticipants(groupJid);
     expect(participants).toEqual([{ jid: priyaJid, isAdmin: true }]);
