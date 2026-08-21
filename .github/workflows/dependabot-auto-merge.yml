@@ -61,10 +61,33 @@ jobs:
       # an unread PR in between as the only difference. Dependabot still opens
       # the PRs; a person still reads them.
       - name: Enable auto-merge for patch and minor updates
+        #
+        # Two further conditions, both bought with a real failure — PR #52,
+        # 2026-08-21.
+        #
+        # **Pre-1.0 is excluded.** Semver promises nothing below 1.0, so a
+        # "minor" there may change anything. #52 carried
+        # `oxfmt ^0.5.0 -> ^0.63.0` classified as `semver-minor`, which is
+        # literally correct and practically a major: bumping a *formatter*
+        # reformats the whole repository, and `format:check` duly failed on every
+        # file. Auto-merging it would have landed a repo-wide reformat with
+        # nobody reading it — and this repo has already paid for two of those.
+        #
+        # **Grouped PRs are excluded**, because the metadata cannot certify
+        # them. Read from that run's own log: for a PR bumping three packages,
+        # `previous-version` reported `0.116.0` — the first dependency only, not
+        # oxfmt's `0.5.0`. A version gate on a group therefore inspects one
+        # arbitrary member and vouches for the others. Grouping still earns its
+        # keep by holding PR volume down; it just means a person clicks merge.
+        #
+        # Both fail closed: whatever this cannot positively verify goes to a
+        # human, which is the only safe default for an *automatic* merge.
         if: >-
           steps.meta.outputs.package-ecosystem != 'github-actions' &&
           (steps.meta.outputs.update-type == 'version-update:semver-patch' ||
-           steps.meta.outputs.update-type == 'version-update:semver-minor')
+           steps.meta.outputs.update-type == 'version-update:semver-minor') &&
+          !contains(steps.meta.outputs.dependency-names, ',') &&
+          !startsWith(steps.meta.outputs.previous-version, '0.')
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -73,7 +96,9 @@ jobs:
       - name: Explain why auto-merge was not enabled
         if: >-
           steps.meta.outputs.update-type == 'version-update:semver-major' ||
-          steps.meta.outputs.package-ecosystem == 'github-actions'
+          steps.meta.outputs.package-ecosystem == 'github-actions' ||
+          contains(steps.meta.outputs.dependency-names, ',') ||
+          startsWith(steps.meta.outputs.previous-version, '0.')
         # NAMES goes through `env:` rather than being interpolated into the
         # script. `${{ }}` is substituted before bash parses the line, so a
         # metacharacter arriving in that output would be executed by this

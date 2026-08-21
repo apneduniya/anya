@@ -24,6 +24,14 @@ updates:
       minor-and-patch:
         applies-to: version-updates
         update-types: [minor, patch]
+        # The formatter and linter are kept OUT of the group, so they arrive as
+        # their own reviewable PRs. A bump to either can rewrite every file in
+        # the repo — `oxfmt ^0.5.0 -> ^0.63.0` in #52 did exactly that — and
+        # burying it among two innocuous library bumps is how a repo-wide
+        # reformat gets merged by accident.
+        exclude-patterns:
+          - oxfmt
+          - oxlint
     ignore:
       # The pinned WhatsApp transport. package.json carries the only exact
       # version in the file on purpose (agents/conventions/vendor-adapters.md);
