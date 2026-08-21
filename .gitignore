@@ -1,12 +1,23 @@
+# NO TRAILING SLASHES anywhere in this file, deliberately. A trailing-slash
+# pattern matches directories ONLY, so a *symlink* standing in for one is not
+# ignored and `git add -A` records it as mode 120000. That happened on
+# 2026-08-21 from a git worktree that symlinked the main checkout's install so
+# the gates could run there — and the same worktree practice is used for .env,
+# so the hole applied equally to every state directory below, including
+# .wa-session (committing which is an account compromise, not a mess) and
+# .anya-import-cache (real member names and phone numbers). Fixed as a class
+# rather than for the one pattern that happened to bite. .dockerignore already
+# used the slashless form.
+#
 # Dependencies
-node_modules/
-.pnpm-store/
+node_modules
+.pnpm-store
 
 # Build output. Anchored to the repo root — Anya's own tsup output only.
 # vendor/rocky-proxy/*/dist is a vendored build artifact, not this project's
 # own build output, and IS committed — see vendor/rocky-proxy/README.md.
 /dist/
-build/
+build
 *.tsbuildinfo
 
 # Environment & secrets — never commit these
@@ -18,29 +29,29 @@ build/
 credentials.json
 
 # WhatsApp auth state — contains a live session; committing it is an account compromise
-.wa-session/
-auth_info*/
+.wa-session
+auth_info*
 *.sqlite
 *.sqlite-journal
 
 # Per-scope filesystem workspaces (plan 0005 Phase 2) — real user/scope data
 # and browser profiles (cookies, login state), never source.
-.anya-workspaces/
+.anya-workspaces
 
 # A dedicated CLAUDE_CONFIG_DIR for spawned claude-cli sessions
 # (ANYA_CLAUDE_CONFIG_DIR, agent/turn.ts) — real, possibly credential-bearing
 # CLI profile state, never source.
-.anya-claude-config/
+.anya-claude-config
 
 # scripts/import-whatsapp-history.ts's cached Contacts export and any
 # WhatsApp export files staged for import — real names/phone numbers, never
 # source or committed.
-.anya-import-cache/
+.anya-import-cache
 _chat.txt
 *.export.txt
 
 # Logs
-logs/
+logs
 *.log
 npm-debug.log*
 pnpm-debug.log*
@@ -50,11 +61,11 @@ pnpm-debug.log*
 Thumbs.db
 
 # Editor
-.idea/
+.idea
 *.swp
 .vscode/*
 !.vscode/extensions.json
 
 # Test / coverage
-coverage/
-.vitest/
+coverage
+.vitest

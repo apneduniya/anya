@@ -17,6 +17,12 @@ nothing below should need to change based on which of those it actually is.
 - **Postgres (Neon) already exists and its connection string is in hand.** Nothing about
   provisioning creates a database — ADR 0004 constraint 1 keeps Postgres external on purpose, so
   the VM stays genuinely disposable.
+- **Decide the model provider before you provision, because it changes what "done" means.** With
+  `ANTHROPIC_API_KEY` blank, this deployment can only reply through a real `claude` CLI
+  subscription session, and `resolveDefaultProvider` (`src/agent/rocky/index.ts`) throws
+  `NoUsableClaudeProviderError` at boot if it can't find one — a crash-loop, not a degraded mode.
+  See "The Claude CLI" below; the provisioning script now stops with instructions rather than
+  letting that reach systemd.
 - **Every credential in `.env.example` is either obtained or deliberately left blank** (blank is a
   supported, absent-means-disabled state for most of them — see each field's own comment). Fill
   in `.env` *before* running the provisioning script's later steps; it will stop and tell you if
@@ -33,30 +39,166 @@ nothing below should need to change based on which of those it actually is.
    sudo ./provision-vm.sh <git-remote-url> [branch]
    ```
    It installs Node 24 and pnpm (matching `package.json`'s own `engines`/`packageManager` fields
-   exactly, not whatever the distro repos carry), creates a dedicated unprivileged `anya` service
-   user (never root — a compromised subprocess should hold only this one directory's permissions),
-   clones the repo to `/opt/anya`, installs dependencies, and builds.
+   exactly, not whatever the distro repos carry), installs the Claude Code CLI system-wide at the
+   version pinned in the script, creates a dedicated unprivileged `anya` service user (never root —
+   a compromised subprocess should hold only this one directory's permissions), clones the repo to
+   `/opt/anya`, installs dependencies, and builds.
 4. **It will stop here** if `/opt/anya/.env` doesn't exist yet. Copy `.env.example` to `.env`, fill
    in every value, `chown anya:anya .env && chmod 600 .env`, then re-run the same command — every
    step above is idempotent, so re-running is the intended flow, not a workaround.
-5. Re-running past that point: installs Playwright's Chromium *only* if `ANYA_BROWSER_ENABLED=true`
+5. **It will stop a second time** if `ANYA_CLAUDE_CONFIG_DIR` names a directory with no
+   `claude` login in it and `ANTHROPIC_API_KEY` is blank — see "The Claude CLI" below. Log in
+   once, then re-run.
+6. Re-running past that point: installs Playwright's Chromium *only* if `ANYA_BROWSER_ENABLED=true`
    is actually set (no point spending disk/bandwidth on an unused binary otherwise), runs pending
    database migrations against the external Postgres, installs and enables the systemd units
    (`anya.service` for the process itself, `anya-health-check.timer` for CD6's periodic resource
    check — every 5 minutes, see `scripts/health-check.ts`).
 
+## When the unit gives up, and what puts it back
+
+`deploy/anya.service` carries `StartLimitIntervalSec=300` / `StartLimitBurst=5` in `[Unit]`, where
+systemd actually reads them. They sat in `[Service]` until 2026-08-20 and were silently ignored —
+`systemd-analyze verify` was the only thing that said so — which meant the crash-loop detection this
+runbook tells you to look for could never have fired.
+
+Making them real has a consequence worth stating plainly: five failures fit inside ~50 seconds of
+that 300s window, so the unit reaches `failed` and, unaided, **stays there**. The failures that
+deserve a retry are all transient — a Neon scale-to-zero cold start, a `network-online.target` race
+at boot, or the deliberate leadership-lock exit when another instance holds the advisory lock. Under
+the previously-ignored config every one of those self-healed.
+
+`anya-watchdog.timer` is the other half. Every five minutes it checks `systemctl is-failed --quiet
+anya.service` and, only for the `failed` state, clears the limit and restarts. A unit you stopped
+deliberately is left alone. The point is not that it retries — deleting the start limit would do
+that — it is that **every attempt writes a journal line**, so a real misconfiguration reads as a
+repeating timestamped record of the box trying and failing rather than a silent restart loop:
+
+```
+journalctl -u anya-watchdog.service --since '1 hour ago'
+```
+
+A transient costs at most five minutes of silence in the group. A genuine fault is loud. If you see
+that line repeating, read `journalctl -u anya.service` — the watchdog is a symptom, not a fix.
+
+## Local state directories
+
+`deploy/anya.service` runs under `ProtectSystem=strict` and names three `ReadWritePaths`
+(`.wa-session`, `.anya-workspaces`, `.anya-claude-config`). **systemd refuses to start a unit whose
+`ReadWritePaths` point at a path that doesn't exist** — it fails while setting up the mount
+namespace, and what you see is a unit that never starts plus an error about namespacing, nothing
+that mentions Anya. All three are gitignored (they're runtime state, correctly absent from a fresh
+clone), and the app can't create them itself because `/opt/anya` is read-only by the time it runs.
+`provision-vm.sh` creates them; found on the first real run of this runbook, 2026-08-19.
+
+## The shell sandbox — bubblewrap and socat
+
+`agent/exec-sandbox.ts` builds every `use_shell` turn's settings with **`failIfUnavailable: true`**
+and `network: { tlsTerminate: {} }`. That refusal is the point — "sandboxed" is the promise
+`use_shell` makes, so a host that cannot deliver one must not run the command anyway. The
+consequence for deployment is that missing host tools do not degrade the feature, they **refuse the
+whole session**.
+
+The CLI's error surfaces inside the model backend, so all Anya can report is
+`agent: turn ended with a backend-surfaced error event` / `result ended with subtype=error`. Nothing
+in that message mentions sandboxing, a missing package, or `use_shell`.
+
+This is exactly how the first real deployment failed on 2026-08-21: **group turns worked and every
+DM failed.** The organiser-DM bypass grants the full capability set including `use_shell`, so only
+DMs attached the sandbox — and the box had `bubblewrap` but not `socat`. The diagnosis was a
+side-by-side of the two `agent: resolved this turn's tool surface` lines, where the DM's read
+`hasShellCapability: true, execSandboxAttached: true` and the group's read `false, false`.
+
+`provision-vm.sh` installs both unconditionally. Not gated the way Chromium is: `use_shell` is a
+per-turn capability rather than an env flag, so there is nothing to read at provisioning time that
+predicts whether a turn will need it — and these are a few hundred kilobytes against Chromium's
+~650 MB. To check a host by hand:
+
+```
+command -v bwrap socat
+```
+
+## The browser primitive
+
+`ANYA_BROWSER_ENABLED=true` is the one switch in `.env` that changes what the *host* needs, not
+just what Anya will do with a turn. Three things, all verified against a real box on 2026-08-20:
+
+- **`PrivateTmp=yes` is mandatory**, and it's in `deploy/anya.service` for this reason.
+  `ProtectSystem=strict` leaves `/tmp` read-only along with everything else, and Playwright's first
+  act on `launchPersistentContext` is an artifacts `mkdtemp` under `/tmp` — so without it the very
+  first browser tool call fails with `EROFS: read-only file system, mkdtemp
+  '/tmp/playwright-artifacts-…'` before Chromium is even spawned. Nothing about that error mentions
+  the browser, `/tmp`, or systemd hardening in a way that points at the cause.
+- **Provisioning installs Chromium in two steps, not one.** `playwright install --with-deps` cannot
+  work here: the deps half needs root (apt), and the browser half must *not* be root, because
+  Playwright caches browsers under the invoking user's `$HOME`. A root-owned cache in
+  `/root/.cache/ms-playwright` is unreadable to the service, which fails at runtime rather than at
+  provisioning time. Budget ~650 MB of disk for the two Chromium builds plus ffmpeg, on top of the
+  apt deps.
+- **Flipping this on an already-provisioned box means re-running provisioning**, not just
+  restarting the service — the browser isn't there until the script installs it.
+
+Resource-wise it is cheaper than it looks: measured under the real unit's cgroup with four pages
+open, peak was **234 MB**, comfortably inside `MemoryMax=1536M`. The `headless: true` path uses
+Playwright's `chrome-headless-shell`, and `NoNewPrivileges=true` did not block its sandbox. Note the
+per-scope browser profile lives *inside* that scope's workspace and counts against
+`ANYA_WORKSPACE_QUOTA_BYTES` (500 MB by default) — a long-lived profile is a real claim on that
+budget.
+
+## The Claude CLI
+
+Anya's main conversation runs through the `claude` binary whenever a real subscription is usable
+(`resolveDefaultProvider` prefers the `claude-cli` provider over billing `ANTHROPIC_API_KEY` — this
+codebase's "never bill a turn against API credits when a subscription is available" posture). Three
+things about that are specific to the VM path and easy to get wrong:
+
+- **It must be installed system-wide, not per-user.** `vendor/rocky-proxy/claude-cli/src/provider.ts`
+  invokes it by bare name (`run('claude', ['--version'])`), resolved from `PATH` — and under systemd
+  that's the minimal default `PATH`. The per-user native installer (`claude.ai/install.sh`) puts the
+  binary in the *invoking* account's `~/.local/bin`, which the `anya` service user cannot read and
+  systemd would not find anyway. `provision-vm.sh` uses `npm install -g`, whose symlink lands in
+  `/usr/bin`.
+- **`ANYA_CLAUDE_CONFIG_DIR` is effectively mandatory here**, despite `.env.example` describing it as
+  optional. `deploy/anya.service` runs under `ProtectSystem=strict`, so the whole filesystem is
+  read-only except its three `ReadWritePaths` — the service user's own `$HOME` included. A CLI
+  writing to the default `~/.claude` cannot work. Set it to `/opt/anya/.anya-claude-config`, which
+  the unit already whitelists for exactly this reason.
+- **The login must be performed as the service user, against that same directory.** `anya` has a
+  `nologin` shell, and `sudo` resets the environment, so:
+
+  ```
+  sudo -u anya env CLAUDE_CONFIG_DIR=/opt/anya/.anya-claude-config claude auth login
+  ```
+
+  Not the operator's own config dir — that one holds their entire Claude Code history across every
+  project, not just Anya (same reasoning `agents/workflows/local-docker.md` gives for the
+  container's dedicated dir).
+
+Verifying it worked is not `claude --version`. `isClaudeCliUsable` checks *both* the binary
+(`isAvailable()`) and `claude auth status` against `ANYA_CLAUDE_CONFIG_DIR` — the 2026-08-15 fix
+documented in its own doc comment exists because an earlier version probed a different directory
+than a real turn used, passed, and then failed every single turn. The honest confirmation is the
+boot log line `agent: using the claude CLI session` with `provider: claude-cli`; a
+`falling back to ANTHROPIC_API_KEY` warning or a boot-time `NoUsableClaudeProviderError` means the
+login didn't land where the probe looks.
+
 ## First start
 
 1. Sanity-check before starting the real service:
    ```
-   sudo -u anya pnpm --dir /opt/anya run health-check
+   cd /opt/anya && sudo -u anya pnpm run health-check
    ```
+   `--dir` is not enough and `cd` is not cosmetic: corepack resolves
+   `packageManager` from the *current working directory*, not from `--dir`, so run
+   from root's shell it dies on `EACCES ... open '/root/package.json'` before pnpm
+   ever starts. Verified on the first real run, 2026-08-21.
+
    Confirms the box itself (memory/load/disk) is in a reasonable state before Anya's own process
    ever touches it — a fresh VM failing this immediately points at something wrong with the
    instance itself, not with Anya.
 2. Start it:
    ```
-   sudo systemctl start anya.service anya-health-check.timer
+   sudo systemctl start anya.service anya-health-check.timer anya-watchdog.timer
    sudo journalctl -u anya.service -f
    ```
 3. **If this is a genuinely first pairing** (no existing `.wa-session/` carried over — see

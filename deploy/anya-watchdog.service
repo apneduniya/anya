@@ -1,0 +1,38 @@
+[Unit]
+# The other half of anya.service's StartLimit, and it does not exist without it.
+#
+# Moving StartLimitIntervalSec/StartLimitBurst into [Unit] made them effective
+# for the first time. That is what the unit's comment and
+# agents/workflows/vm-deployment.md both always claimed, but it changed real
+# behaviour in a direction worth naming: five failures fit inside ~50s of the
+# 300s window, so the unit reaches `failed` and — on its own — stays there
+# forever. Nothing in this repo cleared it. `systemctl reset-failed` appeared
+# nowhere, anya-health-check.service is Type=oneshot with no OnFailure=, and the
+# runbook's verification section never mentioned it.
+#
+# The failure modes that deserve a retry are real and transient: a Neon
+# scale-to-zero cold start, a network-online.target race at boot, and the
+# leadership-lock exit src/index.ts performs deliberately when another instance
+# holds the advisory lock. Under the *previously ignored* config those all
+# self-healed, because a 10s default window can never fit five restarts spaced
+# RestartSec=10 apart. Making the limit real without this would have traded
+# "retries forever, quietly" for "offline forever, quietly" — strictly worse for
+# a bot whose only user-visible symptom is silence in a WhatsApp group.
+#
+# So: the limit stays, and this clears it on a five-minute cadence. The
+# distinction that makes this different from just deleting the limit is
+# visibility — every recovery attempt writes a line to the journal, so a genuine
+# misconfiguration (a bad .env) shows up as a repeating, timestamped, greppable
+# record of the box trying and failing, rather than a silent restart loop. A
+# transient costs at most five minutes of downtime; a real fault is loud.
+Description=Recover anya.service from a start-limit lockout
+
+[Service]
+Type=oneshot
+# Root, not __DEPLOY_USER__: `reset-failed` and `start` are privileged, and the
+# service account deliberately holds nothing beyond its own directory.
+#
+# `is-failed --quiet` exits 0 only for the failed state — not for a unit that is
+# merely inactive — so an operator who stopped Anya on purpose is left alone.
+# Written without any $(...) because systemd, not bash, parses this line first.
+ExecStart=/bin/bash -c 'if systemctl is-failed --quiet anya.service; then echo "anya.service is failed - clearing the start limit and restarting"; systemctl reset-failed anya.service; systemctl start anya.service; else echo "anya.service is not failed - nothing to do"; fi'
