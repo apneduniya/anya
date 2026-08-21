@@ -24,7 +24,7 @@ import { createChatMessageQueue } from "./agent/message-queue.js";
 import { createMessageBatcher } from "./agent/message-batch.js";
 import { buildGroupTriggerSetup } from "./agent/triggers.js";
 import { loadConfig, type Config } from "./config/index.js";
-import { connect, type DbHandle } from "./db/index.js";
+import { connect, looksLikeConnectionPooler, type DbHandle, type LockHolder } from "./db/index.js";
 import { createOpenAiEmbedder } from "./embeddings/index.js";
 import { createOpenAiTranscriber } from "./voice/index.js";
 import type { ChapterGroup } from "./identity/groups.js";
@@ -89,6 +89,39 @@ async function main(): Promise<void> {
     });
   }
 
+  // As early as this can possibly run: it is a pure string test, and it gates
+  // a configuration mistake that produces a flapping "another instance holds
+  // leadership" restart loop with no second instance anywhere — the shape of a
+  // real two-hour outage, 2026-08-21. Leader election needs a session-stable
+  // connection, which a transaction pooler does not provide (it does not
+  // release the lock when a client disconnects, and it can route a later
+  // statement to a different backend).
+  //
+  // Placed above `resolveDefaultProvider` for the same reason that call's own
+  // comment gives for being placed above `connect()`: under `Restart=on-failure`
+  // a boot that is going to fail should fail before paying for two `claude`
+  // subprocesses and a billed OpenAI request. Measured before moving it — a
+  // pooled URL took 10 seconds and one OpenAI call to report a typo, on every
+  // restart cycle, forever.
+  const poolerVerdict = looksLikeConnectionPooler(config.databaseUrl);
+  if (poolerVerdict.kind === "pooled") {
+    log.fatal(
+      { reason: poolerVerdict.reason },
+      "DATABASE_URL points at a connection pooler, which cannot reliably hold the session-scoped advisory lock leader election needs — use the DIRECT endpoint; exiting",
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (poolerVerdict.kind === "unknown") {
+    // Never fatal: a libpq keyword string is a legitimate way to configure
+    // this, and refusing to boot on one would be a worse bug than the one this
+    // check exists for. But it must not pass silently as "direct" either.
+    log.warn(
+      { reason: poolerVerdict.reason },
+      "could not tell whether DATABASE_URL points at a connection pooler — leader election needs the DIRECT endpoint; continuing unchecked",
+    );
+  }
+
   // ADR 0010/0011: claude-cli + claude only, never codex — constructed once
   // here (the composition root), passed down as a dependency like db/clock,
   // never imported as a module-level singleton (agents/conventions/typescript.md).
@@ -146,10 +179,52 @@ interface StartDeps {
 }
 
 async function start({ config, log, handle, sessionFactory, provider }: StartDeps): Promise<void> {
-  const { db, acquireLeadership, close } = handle;
+  const { db, acquireLeadership, holdsLeadership, describeLockHolder, close } = handle;
+
+  /**
+   * The holder for a log line, or null. Deliberately not `.catch(() => null)`:
+   * that collapses "the diagnostic query failed" into "nobody holds the lock",
+   * which is the single most misleading thing this particular log line could
+   * say — a refusal reporting `holder: null` would claim the lock is both taken
+   * and free at once, in the exact situation (2026-08-21) where the operator is
+   * relying on it. A failure here is logged as a failure.
+   */
+  const readLockHolder = async (): Promise<LockHolder | null> => {
+    try {
+      return await describeLockHolder();
+    } catch (err: unknown) {
+      log.error(
+        { err },
+        "could not read who holds the leadership lock — the refusal below has no holder detail",
+      );
+      return null;
+    }
+  };
 
   if (!(await acquireLeadership())) {
-    log.error("another instance holds leadership; exiting");
+    // The holder's own identity, because "another instance holds leadership"
+    // on its own is not diagnosable: it reads as "a second Anya is running"
+    // when the real cause may be a *leaked* lock with no process behind it at
+    // all. A `client` of 127.0.0.1 means a pooler is in the path — see
+    // `db/index.ts`'s module comment.
+    const holder = await readLockHolder();
+    log.error({ holder }, "another instance holds leadership; exiting");
+    await close();
+    process.exitCode = 1;
+    return;
+  }
+
+  // `pg_try_advisory_lock` answering `true` is not proof that *this* connection
+  // holds the lock — behind a transaction pooler it lands on some pooled
+  // backend and leaks there. Refusing to boot is the right call rather than
+  // running with leader election that silently does nothing: two Anyas in one
+  // WhatsApp group is exactly what the lock exists to prevent.
+  if (!(await holdsLeadership())) {
+    const holder = await readLockHolder();
+    log.fatal(
+      { holder },
+      "took the leadership lock but this connection does not hold it — the most likely cause by far is that DATABASE_URL points at a connection pooler (Neon's `-pooler` endpoint, PgBouncer, or similar), which leader election cannot use; exiting",
+    );
     await close();
     process.exitCode = 1;
     return;
@@ -510,6 +585,11 @@ async function start({ config, log, handle, sessionFactory, provider }: StartDep
   }
 
   let shuttingDown = false;
+  // Assigned further down, where the re-assert it drives is defined; declared
+  // here because `shutdown` has to be able to stop it. `transport.stop()` alone
+  // can take up to SHUTDOWN_WATCHDOG_MS, which is long enough for a 60s tick to
+  // land mid-shutdown.
+  let leadershipTimer: NodeJS.Timeout | undefined;
   const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -519,6 +599,7 @@ async function start({ config, log, handle, sessionFactory, provider }: StartDep
       process.exit(1);
     }, SHUTDOWN_WATCHDOG_MS);
     watchdog.unref();
+    if (leadershipTimer !== undefined) clearInterval(leadershipTimer);
     scheduleWaker?.stop();
     await transport.stop();
     await close();
@@ -541,29 +622,67 @@ async function start({ config, log, handle, sessionFactory, provider }: StartDep
   // Defense against reconciliation.md case 9's real failure mode: db/index.ts
   // holds the advisory lock on a single (max: 1) connection; if Neon idle-drops
   // it and postgres.js transparently reconnects, the lock is silently released
-  // while this process keeps its WhatsApp socket open. A periodic re-check
-  // treats a failed re-assert as fatal rather than running headless — this
-  // needs empirical confirmation against Neon's actual idle-connection
-  // behaviour, not just this design guess.
+  // while this process keeps its WhatsApp socket open.
   //
-  // The `.catch` is load-bearing: this query is the one most likely to hit a
-  // transient network error, and an unhandled rejection here would kill the
+  // This must ask "do I hold it" (`holdsLeadership`), never "may I have it"
+  // (`acquireLeadership`). `pg_try_advisory_lock` is re-entrant, so re-asking
+  // succeeds both when nothing changed *and* when the connection was replaced
+  // and this call merely took a fresh lock on the new backend — it reports
+  // health in precisely the case it exists to detect, while stacking one more
+  // lock count every tick. Holder introspection has neither problem.
+  //
+  // A replaced connection is recoverable and ordinary (an idle drop, a Neon
+  // compute restart); another instance genuinely holding the lock is not.
+  // Re-acquiring tells the two apart, so a reconnect no longer costs a restart.
+  const reassertLeadership = async (): Promise<void> => {
+    // A tick already in flight when shutdown began must not re-take the lock
+    // after this process has committed to exiting — it would hand a fresh
+    // advisory lock to a dying instance and race `close()` for it, while the
+    // replacement is already trying to acquire.
+    if (shuttingDown) return;
+    if (await holdsLeadership()) return;
+
+    log.warn(
+      "leadership lock is not held by this connection — the database connection was replaced; re-acquiring",
+    );
+
+    if (!(await acquireLeadership())) {
+      const holder = await readLockHolder();
+      log.fatal({ holder }, "lost leadership — another instance may be running; shutting down");
+      // Non-zero: losing the lock is a fault, and reporting success to a
+      // supervisor here would suppress the restart this needs.
+      runShutdown("lock-lost", 1);
+      return;
+    }
+
+    if (!(await holdsLeadership())) {
+      // Deliberately *not* fatal, and deliberately not blamed on a pooler.
+      // postgres.js can silently replace the backend between two consecutive
+      // awaits — new pid, no rejection — so this state is reachable on a
+      // perfectly correct DIRECT url that simply reconnected twice in a row.
+      // Shutting down here with "DATABASE_URL points at a connection pooler"
+      // would send an operator to change a line that is already right, which
+      // is the exact misdirection this whole change exists to remove. The
+      // boot-time check is where that diagnosis belongs; here, the next tick
+      // is a better judge than this one.
+      log.warn(
+        "re-took the leadership lock but could not confirm this connection holds it — rechecking on the next tick",
+      );
+      return;
+    }
+
+    log.info("leadership re-acquired after the database connection was replaced");
+  };
+
+  // The `.catch` is load-bearing: these queries are the ones most likely to hit
+  // a transient network error, and an unhandled rejection here would kill the
   // process from inside the very timer whose purpose is surviving connection
-  // drops. A failed *re-assert* is not the same as a lost lock — log it and
-  // let the next tick decide.
-  const leadershipTimer = setInterval(() => {
-    void acquireLeadership()
-      .then((stillLeader) => {
-        if (!stillLeader) {
-          log.fatal("lost leadership — another instance may be running; shutting down");
-          // Non-zero: losing the lock is a fault, and reporting success to a
-          // supervisor here would suppress the restart this needs.
-          runShutdown("lock-lost", 1);
-        }
-      })
-      .catch((err: unknown) => {
-        log.error({ err }, "leadership re-assert failed — will retry on the next tick");
-      });
+  // drops. A failed *check* is not the same as a lost lock — log it and let the
+  // next tick decide.
+  leadershipTimer = setInterval(() => {
+    void reassertLeadership().catch((err: unknown) => {
+      log.error({ err }, "leadership re-assert failed — will retry on the next tick");
+    });
   }, LEADERSHIP_REASSERT_MS);
   leadershipTimer.unref();
 
