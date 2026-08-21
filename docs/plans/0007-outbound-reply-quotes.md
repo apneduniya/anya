@@ -70,7 +70,7 @@ suggestion.
 | 3 | Target is `retractedAt IS NOT NULL` | never quote a retracted message; send unquoted |
 | 4 | Target id from another chat | always scope the lookup by `chatId`; the unique index is composite for this reason |
 | 5 | Group quote of **her own** message | `participant` must be the live `selfJid`, which the table does not hold — thread it from transport state |
-| 6 | **`senderJid` is an unresolved `@lid` pseudonym** | today 63/63 participants are unresolved on this deployment. A `@lid` value as `participant` is not a phone JID; must be treated as unquotable rather than sent as a malformed key |
+| 6 | **`senderJid` is an unresolved `@lid` pseudonym** | ~~today 63/63 participants are unresolved~~ — **retired 2026-08-21** by the `Contact.phoneNumber` fix (#54): every participant now resolves to a real phone JID. Still handled, because rare is not impossible — a `@lid` author is treated as unquotable rather than sent as a malformed key |
 | 7 | Very old target message | attempt it; a stub-rendered quote is acceptable degradation, not an error |
 | 8 | Target predates a re-pair (new session) | same as 7 — attempt, never crash |
 | 9 | Multi-bubble reply (`[[break]]`) | quote on the **first** bubble only; quoting every bubble is spam |
@@ -79,17 +79,40 @@ suggestion.
 | 12 | DM | quoting is noise in a two-party chat — off by default (see 6) |
 | 13 | Mock transport | must implement the flag and record the quote, or the contract suite fails |
 | 14 | Adapter reports `replyQuotes: false` | caller checks the flag and sends unquoted; never a throw |
-| 15 | `reply()` throws at send time | **fall back to an unquoted send.** Losing a reply because its decoration failed is strictly worse than an unquoted reply |
+| 15 | `reply()` throws at send time | ~~fall back to an unquoted send~~ — **this was wrong, corrected during stage 3.** The throw happens on `await builder`, which *is* the send, so a retry cannot distinguish "WhatsApp rejected the quote" from "the send succeeded and its response failed to parse" — and in the second case the retry delivers the message **twice**. A duplicate reply in a group of 51 is worse than an unquoted one. The fallback lives at **key-resolution** time instead, where it costs nothing and cannot double-send |
 | 16 | `ANYA_DRY_RUN=true` | `dryRun: would reply` must name the quote target id, or dry-run stops being a faithful preview |
 | 17 | Sticker reply | `sticker` is already a distinct outbound path; out of scope, flag explicitly |
 | 18 | Quoted target is media (image/poll, no text) | quoting works by key regardless of the target's content type |
 
+## 4b. Reactions — the same feature, discovered late
+
+Asked for alongside the outbound half, 2026-08-21: *"she can also react to other people msgs… depending upon
+humor or need like stickers and all but meaningful"*. It belongs in this plan rather than its own,
+because it turned out to share the entire foundation:
+
+- zaileys exposes `reactToMessage(socket, key: WAMessageKey, emoji: string)`
+  (`dist/builder/mutations.d.ts:12`) — the **same key** `reply()` needs, so
+  `resolveQuoteTarget` serves both and is why stage 2 is named for neither.
+- **Inbound reactions are dropped entirely.** Nothing reaction-shaped exists in
+  `src/transport/` or `src/db/schema.ts`, so she cannot see a reaction either — the
+  gap is symmetrical with the reply-quote one.
+- Every row of the section 4 matrix applies unchanged, plus: never react to a
+  retracted message (it drags attention back to something withdrawn), and never
+  react twice to the same message.
+
+Decided with the operator: reactions are **model-decided**, not rule-driven — a tool she may
+choose to call, governed by the persona layer with a mechanical assertion in the persona suite,
+rather than a threshold in `.env`. And a reaction does **not** count against
+`ANYA_MAX_PROACTIVE_PER_DAY`: a cap that silences her because she reacted three times is the wrong
+trade. Reactions get their own cooldown instead.
+
 ## 5. Open questions for the operator
 
-### 5.1 When should she quote? — **unresolved, blocking**
+### 5.1 When should she quote? — **resolved 2026-08-21: model-decided**
 
 The mechanism is easy; the policy is the whole feature. A bot that quotes every message reads as
-robotic, and one that never quotes is the status quo. Candidates:
+robotic, and one that never quotes is the status quo. The operator chose **model-decided** — she
+quotes when she judges it adds clarity, the same way she chooses a sticker. Candidates considered:
 
 - **Deterministic distance rule.** Quote when ≥N messages have arrived in the chat since the message
   being answered. Cheap, predictable, testable, no model call.
