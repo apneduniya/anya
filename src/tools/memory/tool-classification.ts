@@ -5,8 +5,8 @@
  * misread, so this is a plain, reviewed mapping rather than provenance-
  * tracked data.
  *
- * `whatdoyouknow` needs no confirmation — it's a read, and a low-stakes one
- * (the asker can only ever see their own record; the safety property is
+ * `who_can_see` needs no confirmation — it's a read, and a low-stakes one
+ * (the asker can only ever audit their own record; the safety property is
  * enforced in `memory/repository.ts`, not here). `forget` IS classified
  * "write" and goes through the same confirmation gate Notion writes do
  * (ADR 0011 §5, "reusing the same mechanism the future promote/demote
@@ -38,7 +38,7 @@ export type MemoryToolClassification = "read" | "write" | "immediate";
  * invoked. That is precisely the hole the `permittedTools`/`preApprovedTools`
  * split was written to close, left open by the thing feeding it.
  */
-const READ_TOOLS = new Set(["whatdoyouknow", "who_can_see", "who_is"]);
+const READ_TOOLS = new Set(["who_can_see"]);
 
 /**
  * Mutating, but deliberately **not** gated — the same judgement `[[retract]]`

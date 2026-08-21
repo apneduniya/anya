@@ -1,12 +1,18 @@
 /**
- * Proves the actual safety property behind exposing `/forget` and
- * `/whatdoyouknow` as real, model-callable tools: that a real MCP client —
- * standing in for what a session actually does — cannot make either tool
- * act on anyone but the `callerJid` the server was started with, because
- * there is no parameter through which to try. Talks to a real HTTP server
- * (the actual `startMemoryToolServer`) and a real Postgres, not a mock of
- * either — the whole point is proving the wire protocol and the DB queries
- * compose correctly, not just that the pure logic typechecks.
+ * Proves the actual safety property behind exposing `/forget` as a real,
+ * model-callable tool: that a real MCP client — standing in for what a
+ * session actually does — cannot make it act on anyone but the `callerJid`
+ * the server was started with, because there is no parameter through which
+ * to try. Talks to a real HTTP server (the actual `startMemoryToolServer`)
+ * and a real Postgres, not a mock of either — the whole point is proving
+ * the wire protocol and the DB queries compose correctly, not just that the
+ * pure logic typechecks.
+ *
+ * `whatdoyouknow`'s own equivalent proof — this server's tool until
+ * 2026-08-21 — now lives in `tools/recall/server.live.test.ts`, since
+ * `recall` (its replacement) is a different MCP server. Verification here
+ * that a `forget` actually removed something reads `getOwnRecord` directly
+ * rather than round-tripping through a tool call this server no longer has.
  */
 import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -134,7 +140,7 @@ describe("startMemoryToolServer (live)", () => {
   let server: MemoryToolServerHandle;
   let client: Client;
 
-  it("starts, and whatdoyouknow reports what was inserted for THIS caller", async () => {
+  it("starts, and forget tombstones a real, freshly-inserted memory by id", async () => {
     server = await startMemoryToolServer({
       db: handle.db,
       callerJid: priya,
@@ -142,34 +148,10 @@ describe("startMemoryToolServer (live)", () => {
       organizationId: null,
       turn: { kind: "dm", peerJid: priya },
       hasShareCapability: false,
-      hasRapportCapability: false,
       log: createLogger({ level: "silent", pretty: false }),
     });
     client = await connectClient(server.url);
 
-    const content = `live server test fact ${randomUUID()}`;
-    await insertMemory(handle.db, {
-      subjectJid: priya,
-      scope: "group",
-      scopeGroupJid: toJid(chatId),
-      kind: "fact",
-      content,
-      sourceMessageId,
-      authoredByJid: priya,
-      observedAt: new Date(),
-    });
-
-    const result = await client.callTool({
-      name: "whatdoyouknow",
-      arguments: {},
-    });
-    const text = (result.content as Array<{ type: string; text?: string }>)
-      .map((c) => c.text ?? "")
-      .join("\n");
-    expect(text).toContain(content);
-  });
-
-  it("forget tombstones the caller's own memory when given its id", async () => {
     const row = await insertMemory(handle.db, {
       subjectJid: priya,
       scope: "group",
@@ -181,6 +163,9 @@ describe("startMemoryToolServer (live)", () => {
       observedAt: new Date(),
     });
 
+    const before = await getOwnRecord(handle.db, priya);
+    expect(before.rows.map((r) => r.id)).toContain(row.id);
+
     const result = await client.callTool({
       name: "forget",
       arguments: { memoryId: row.id, reason: "test cleanup" },
@@ -190,14 +175,8 @@ describe("startMemoryToolServer (live)", () => {
       .join("\n");
     expect(text).toContain("forgotten");
 
-    const stillVisible = await client.callTool({
-      name: "whatdoyouknow",
-      arguments: {},
-    });
-    const stillText = (stillVisible.content as Array<{ type: string; text?: string }>)
-      .map((c) => c.text ?? "")
-      .join("\n");
-    expect(stillText).not.toContain(row.content);
+    const after = await getOwnRecord(handle.db, priya);
+    expect(after.rows.map((r) => r.id)).not.toContain(row.id);
   });
 
   it("has no parameter through which a caller-jid could be supplied at all — the forget schema only accepts memoryId and reason", async () => {
@@ -210,7 +189,7 @@ describe("startMemoryToolServer (live)", () => {
     expect(properties.sort()).toEqual(["memoryId", "reason"]);
   });
 
-  it("a server started for a DIFFERENT caller cannot see or forget rahul's memories through priya's server, and vice versa", async () => {
+  it("a server started for priya cannot forget rahul's memory through her own server, even given his real, valid id", async () => {
     const rahulRow = await insertMemory(handle.db, {
       subjectJid: rahul,
       scope: "group",
@@ -222,18 +201,10 @@ describe("startMemoryToolServer (live)", () => {
       observedAt: new Date(),
     });
 
-    // priya's own server/client from the earlier tests — asking it for
-    // "whatdoyouknow" must never surface rahul's fact, and "forget" against
-    // rahul's memory id (even though it's a real, valid id) must no-op.
-    const priyaView = await client.callTool({
-      name: "whatdoyouknow",
-      arguments: {},
-    });
-    const priyaText = (priyaView.content as Array<{ type: string; text?: string }>)
-      .map((c) => c.text ?? "")
-      .join("\n");
-    expect(priyaText).not.toContain(rahulRow.content);
-
+    // priya's own server/client from the earlier tests — "forget" against
+    // rahul's memory id (even though it's a real, valid id) must no-op,
+    // since `callerJid` (priya) is closed over and there is no parameter
+    // through which a different subject could be named.
     const attempt = await client.callTool({
       name: "forget",
       arguments: {
@@ -248,27 +219,8 @@ describe("startMemoryToolServer (live)", () => {
 
     // Rahul's fact must still be intact, unaffected by priya's server ever
     // being asked to touch it.
-    const rahulServer = await startMemoryToolServer({
-      db: handle.db,
-      callerJid: rahul,
-      asker: askerFor(rahul),
-      organizationId: null,
-      turn: { kind: "dm", peerJid: rahul },
-      hasShareCapability: false,
-      hasRapportCapability: false,
-      log: createLogger({ level: "silent", pretty: false }),
-    });
-    const rahulClient = await connectClient(rahulServer.url);
-    const rahulView = await rahulClient.callTool({
-      name: "whatdoyouknow",
-      arguments: {},
-    });
-    const rahulText = (rahulView.content as Array<{ type: string; text?: string }>)
-      .map((c) => c.text ?? "")
-      .join("\n");
-    expect(rahulText).toContain(rahulRow.content);
-    await rahulClient.close();
-    await rahulServer.close();
+    const rahulRecord = await getOwnRecord(handle.db, rahul);
+    expect(rahulRecord.rows.map((r) => r.id)).toContain(rahulRow.id);
   });
 
   afterAll(async () => {
@@ -277,9 +229,9 @@ describe("startMemoryToolServer (live)", () => {
   });
 });
 
-/** The `share` tool needs an `Asker`; these two tests exercise `whatdoyouknow`
- * and `forget`, neither of which reads it. Empty sets are the honest value: no
- * group memberships and no role tiers, so no grant could reach anything. */
+/** The `share` tool needs an `Asker`; the tests above exercise `forget`,
+ * which doesn't read it. Empty sets are the honest value: no group
+ * memberships and no role tiers, so no grant could reach anything. */
 function askerFor(jid: Jid) {
   return {
     jid,
@@ -289,7 +241,7 @@ function askerFor(jid: Jid) {
   };
 }
 
-describe("whatdoyouknow in a group is room-filtered, not withheld (P0)", () => {
+describe("getOwnRecord in a group is room-filtered, not withheld (P0) — the read path both `forget` and `recall`'s own-record mode rely on", () => {
   it("shows this group's rows, hides private ones, and says how many it withheld", async () => {
     const groupJid = toJid("120363000000000201@g.us");
 
@@ -382,7 +334,6 @@ describe("share (multi-target, plan 0006 D10)", () => {
       organizationId,
       turn: { kind: "dm", peerJid: priya },
       hasShareCapability: true,
-      hasRapportCapability: false,
       log: createLogger({ level: "silent", pretty: false }),
     });
     const client = await connectClient(server.url);

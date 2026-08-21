@@ -20,6 +20,8 @@
  */
 import { ARCHIVE_MCP_SERVER_NAME, ARCHIVE_TOOL_NAMES } from "../tools/archive/server.js";
 import { MEMORY_MCP_SERVER_NAME, MEMORY_TOOL_NAMES } from "../tools/memory/server.js";
+import { RECALL_MCP_SERVER_NAME, RECALL_TOOL_NAMES } from "../tools/recall/server.js";
+import { ROSTER_MCP_SERVER_NAME, ROSTER_TOOL_NAMES } from "../tools/roster/server.js";
 import { ROLES_MCP_SERVER_NAME, ROLES_TOOL_NAMES } from "../tools/roles/server.js";
 import {
   CONNECTIONS_MCP_SERVER_NAME,
@@ -45,6 +47,8 @@ export type { SessionToolConfig } from "../tools/accounts/types.js";
 const KNOWN_MCP_SERVER_NAMES = [
   MEMORY_MCP_SERVER_NAME,
   ARCHIVE_MCP_SERVER_NAME,
+  RECALL_MCP_SERVER_NAME,
+  ROSTER_MCP_SERVER_NAME,
   ROLES_MCP_SERVER_NAME,
   CONNECTIONS_MCP_SERVER_NAME,
   AUTOMATIONS_MCP_SERVER_NAME,
@@ -56,6 +60,8 @@ const KNOWN_MCP_SERVER_NAMES = [
 export {
   MEMORY_TOOL_NAMES,
   ARCHIVE_TOOL_NAMES,
+  RECALL_TOOL_NAMES,
+  ROSTER_TOOL_NAMES,
   ROLES_TOOL_NAMES,
   CONNECTIONS_TOOL_NAMES,
   AUTOMATIONS_TOOL_NAMES,
