@@ -41,21 +41,32 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v7
+      # Actions are pinned to full commit SHAs with the version in a trailing
+      # comment, not to `vN`. A major tag is mutable: whoever controls the
+      # repository can move it, and everything that resolves it then executes
+      # different code with this job's token and, once Phase 4 lands, in reach
+      # of a deploy credential. Dependabot bumps these (see dependabot.yml),
+      # so pinning costs a reviewable PR rather than manual tracking.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, for the blame-ignore check below: it asks whether a
+          # SHA is an ancestor of main, which a depth-1 clone cannot answer. The
+          # repo is small enough (~200 commits) that this is not measurable.
+          fetch-depth: 0
 
       # pnpm/action-setup, NOT the newer pnpm/setup: that action "must resolve
       # to pnpm v11 or newer" (its own action.yml), and package.json pins
       # `pnpm@10.28.2`. Reading the version from packageManager rather than
       # hardcoding it here keeps CI and `corepack` on a developer machine from
       # ever disagreeing about which pnpm built the lockfile.
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
 
       # Order matters: setup-node's `cache: pnpm` shells out to pnpm to locate
       # the store directory, so pnpm has to exist by the time this runs.
       # node-version-file over a literal, for the same single-source-of-truth
       # reason as pnpm above — .node-version is what the repo already pins
       # (24.14.0) and what a local `fnm`/`nvm` reads.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -110,3 +121,53 @@ jobs:
       - name: Build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm build
+
+      # Last, and deliberately not gated on the install step: this needs no
+      # dependencies, and it must not sit in front of the gates that people
+      # actually read. Placed before Install in its first version, a dead SHA in
+      # a text file skipped Install and therefore every real check with it —
+      # reproducing, one step earlier, exactly the masking problem the
+      # steps.install.outcome guard was added to fix.
+      #
+      # `git blame --ignore-revs-file` is SILENT about an entry that is not a
+      # real object: verified on git 2.48.1, a well-formed 40-hex SHA that is
+      # not reachable exits 0 with no stderr, and blame simply stops skipping.
+      # (It is loud only for a short or non-hex value.) That silence is why the
+      # entry added in #39 was dead from the moment it merged and nobody
+      # noticed. Prose in the file asking humans to re-read SHAs by hand does
+      # not survive contact with a rebase; this does.
+      #
+      # Checked against origin/main rather than HEAD on purpose. It catches both
+      # failure modes that way: an entry that has gone stale, and an entry
+      # pinning a commit that only exists on the branch — the latter being a
+      # trap you can only build by recording a SHA before it has merged.
+      - name: Blame-ignore SHAs are reachable from main
+        if: ${{ !cancelled() && hashFiles('.git-blame-ignore-revs') != '' }}
+        run: |
+          git fetch --no-tags --quiet origin main
+          rc=0
+          # Two details, both verified against real git 2.48.1, and both cases
+          # where a naive `while read -r sha` disagrees with git itself:
+          #
+          #   - A final line with no trailing newline IS honoured by
+          #     `git blame --ignore-revs-file`, but POSIX `read` returns
+          #     non-zero on a partial last line, so the loop body never runs
+          #     for it. `|| [ -n "$line" ]` is what keeps a `printf >>` append
+          #     from slipping a dead SHA past this check with a green build —
+          #     which would be this step's own failure mode, reproduced.
+          #   - An inline `# comment` after a SHA is documented, working
+          #     syntax ("Whitespace and comments beginning with # are ignored",
+          #     `git help config`). Stripping it is what stops this step going
+          #     red with a false message about an entry git is honouring.
+          while read -r line || [ -n "$line" ]; do
+            sha=${line%%#*}
+            sha=$(printf '%s' "$sha" | tr -d '[:space:]')
+            [ -z "$sha" ] && continue
+            if git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
+              echo "ok: $sha"
+            else
+              echo "::error file=.git-blame-ignore-revs::$sha is not reachable from main; git ignores such an entry silently, so blame has stopped skipping that commit"
+              rc=1
+            fi
+          done < .git-blame-ignore-revs
+          exit "$rc"
