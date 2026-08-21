@@ -17,7 +17,7 @@ somewhere durable:
 | Third-party OAuth (Notion, Gmail, ...) | Pipedream, external | Yes, automatically |
 | Per-scope filesystem workspaces | **Local disk** — `.anya-workspaces/` | Only via backup/restore, below |
 | WhatsApp auth session | **Local disk** — `.wa-session/` | No — re-pair instead, below |
-| Dedicated Claude CLI config dir | **Local disk** — `.anya-claude-config/` | Doesn't need to — regenerate fresh |
+| Dedicated Claude CLI config dir | **Local disk** — `.anya-claude-config/` | Don't copy it — but the new box needs a fresh `claude auth login` before it will start (step 5) |
 | `.env` itself | **Wherever you put it** | Only if you kept a copy off-box |
 
 So a migration is: stand up the new box the normal way, bring the two things that need bringing,
@@ -70,11 +70,21 @@ and re-pair the one thing that can't be brought.
    the phone first (Settings → Linked Devices) so the old session can't come back and race the
    new one.
 
-5. **Do not bring `.anya-claude-config/`.** It holds no durable state worth preserving — it exists
-   purely to give `claude-cli` sessions an isolated config directory (see that field's own doc
-   comment in `src/config/index.ts`), and `scripts/provision-vm.sh` doesn't create it explicitly
-   either; the process creates it on first use. A fresh, empty one on the new box is the correct,
-   intended state, not something to migrate.
+5. **Do not bring `.anya-claude-config/` — but do not expect a fresh one to be enough either.**
+   It holds no durable state worth preserving, so nothing in it should be copied. What changed on
+   2026-08-20: `scripts/provision-vm.sh` now creates the directory explicitly (step 8, alongside
+   `.wa-session` and `.anya-workspaces` — systemd refuses to start a unit whose `ReadWritePaths`
+   name a path that does not exist), and step 12 **stops provisioning outright** when that directory
+   holds no `claude` login and `ANTHROPIC_API_KEY` is blank, because `resolveDefaultProvider` throws
+   `NoUsableClaudeProviderError` at boot in exactly that state. So a swap onto the subscription path
+   carries one interactive step this document used to say it did not:
+
+   ```
+   sudo -u anya env CLAUDE_CONFIG_DIR=/opt/anya/.anya-claude-config claude auth login
+   ```
+
+   It takes a minute and it is unavoidable — but it is not "regenerate fresh and carry on", and ADR
+   0004 constraint 3 ("a written migration path stays current") requires this file to say so.
 
 6. **Confirm and decommission.** Send a real message through the new box, confirm the reply and a
    clean `journalctl` turn, confirm `pnpm health-check` passes. Only then terminate/hand back the

@@ -177,7 +177,6 @@ beforeAll(async () => {
     // permits with no capability at all. Left false deliberately so the gate is
     // the only thing standing between the request and the effect.
     hasShareCapability: false,
-    hasRapportCapability: false,
     log: createLogger({ level: "silent", pretty: false }),
   });
 

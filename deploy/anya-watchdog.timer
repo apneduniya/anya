@@ -1,0 +1,13 @@
+[Unit]
+Description=Check every 5 minutes whether anya.service is stuck in a failed state
+
+[Timer]
+# 3min after boot, deliberately later than anya-health-check.timer's 2min: if a
+# boot-time race is what knocked the unit over, the retries have to have run out
+# first for there to be anything to recover from.
+OnBootSec=3min
+OnUnitActiveSec=5min
+Unit=anya-watchdog.service
+
+[Install]
+WantedBy=timers.target

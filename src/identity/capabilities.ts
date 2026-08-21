@@ -58,8 +58,8 @@ export const CAPABILITY_KEYS = [
   /** Widen a memory's scope (e.g. private -> group). */
   "memory_promote",
   /** Query a `rapport`-kind memory ABOUT SOMEONE ELSE. Never gates a
-   * person's own record — self-inspection (`whatdoyouknow`) always shows a
-   * subject their own rapport rows regardless of this capability
+   * person's own record — self-inspection (`recall`'s `about: "me"` mode)
+   * always shows a subject their own rapport rows regardless of this capability
    * (agents/architecture/memory.md, "the rapport exception"). */
   "ask_rapport_memory",
   /**
@@ -127,8 +127,8 @@ function isCapabilityKey(value: string): value is CapabilityKey {
  * Unions capabilities across every currently-active (non-revoked) grant a
  * contact holds, for a given organization and optional domain context.
  *
- * `domainId` absent → only org-wide grants count (e.g. `/whatdoyouknow`,
- * asked with no domain in play). `domainId` present → org-wide grants AND
+ * `domainId` absent → only org-wide grants count (e.g. `recall`, asked with
+ * no domain in play). `domainId` present → org-wide grants AND
  * grants scoped to that specific domain both count — a top lead's org-wide
  * grant should still cover a Web3-tagged action; a Web3-only grant should
  * not leak into a Design-tagged one.

@@ -325,7 +325,7 @@ export async function markRetracted(
  * `turn.ts` has lazily transcribed it — the same "never processed until the
  * trigger gate says so" timing `InboundImage.download()` already follows.
  * This closes that gap for the archive: once a transcript exists, later
- * `search_chat_history` reads and `agent/history.ts`'s recent-history recall
+ * `recall` reads and `agent/history.ts`'s recent-history recall
  * see the real words, not the placeholder `"[sent an audio message]"`
  * rendering that would otherwise persist forever for a message nobody
  * addressed her about at the time.
