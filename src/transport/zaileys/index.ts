@@ -14,6 +14,7 @@ import qrcodeTerminal from "qrcode-terminal";
 import { isLidJid } from "zaileys";
 import type { Logger } from "../../lib/logger.js";
 import { isJid, toJid } from "../jid.js";
+import type { QuoteTarget } from "../quote-target.js";
 import type {
   AuthStoreConfig,
   ConnectionState,
@@ -22,6 +23,7 @@ import type {
   InboundMessage,
   SendAttachmentOptions,
   SendOptions,
+  Jid,
   SendResult,
   WhatsAppTransport,
 } from "../types.js";
@@ -52,6 +54,56 @@ const BAD_SESSION_WINDOW_MS = 10 * 60 * 1000;
  * doesn't leave "typing…" showing for more than a few seconds past it. */
 const TYPING_AUTO_CLEAR_MS = 15_000;
 
+/**
+ * `QuoteTarget` (vendor-neutral, from the port) to the message key zaileys'
+ * `reply()` and `reactToMessage()` both want.
+ *
+ * The shape is declared here rather than imported. `WAMessageKey` lives in
+ * `baileys`, which is zaileys' own transitive dependency and not this project's
+ * — importing it would add an undeclared direct dependency on a package
+ * `package.json` never asked for, and pin this file to a version resolved for
+ * somebody else. Declared structurally, TypeScript still checks it against
+ * whatever `reply()` actually accepts at the call site, which is the assurance
+ * that matters.
+ *
+ * Returns `null` when the key would be incomplete, which the caller must read
+ * as "send unquoted", never as an error. The one case that can fail here and
+ * not in `resolveQuoteTarget`: a group quote of Anya's own message needs her
+ * real JID, and if the transport has not seen a `connect` event yet there is
+ * nothing to substitute. `send` already refuses while disconnected, so this is
+ * defensive rather than reachable — but a key with a missing `participant`
+ * renders as an empty stub on every recipient's client, which is exactly the
+ * silent wrongness worth one branch to avoid.
+ */
+export interface QuotedMessageKey {
+  remoteJid: string;
+  id: string;
+  fromMe?: boolean;
+  participant?: string;
+}
+
+export function toWaMessageKey(
+  target: QuoteTarget,
+  chatId: Jid,
+  selfJid: string | null,
+): QuotedMessageKey | null {
+  const fromMe = target.authorJid === null && target.isGroup;
+  if (!target.isGroup) {
+    // A DM key needs no participant: two parties make `remoteJid` + `id`
+    // unambiguous. `fromMe` is deliberately not asserted — the port cannot know
+    // it for a DM and WhatsApp does not need it to resolve the quote.
+    return { remoteJid: chatId, id: target.providerMessageId };
+  }
+  const participant = target.authorJid ?? selfJid;
+  if (participant === null) return null;
+  return {
+    remoteJid: chatId,
+    id: target.providerMessageId,
+    fromMe,
+    participant,
+  };
+}
+
 export function createZaileysTransport(
   config: ZaileysTransportConfig,
   deps: ZaileysTransportDeps,
@@ -78,7 +130,14 @@ export function createZaileysTransport(
     for (const handler of stateHandlers) handler(next);
   }
 
+  // Held because `QuoteTarget.authorJid === null` means "you are the author":
+  // `recordOutboundMessage` stores the synthetic ANYA_CONTACT_JID, so this is
+  // the only place Anya's real JID is knowable, and a group quote of her own
+  // message needs it as the key's `participant`.
+  let selfJid: string | null = null;
+
   client.on("connect", ({ me }) => {
+    selfJid = me.id;
     log.info({ selfJid: me.id }, "transport: connected");
     setState({ status: "connected", since: new Date() });
   });
@@ -271,11 +330,9 @@ export function createZaileysTransport(
       attachments: true,
       deleteForEveryone: true,
       readReceipts: true,
-      // Both false until the adapter actually wires them. A capability flag
-      // that overstates what the adapter does is worse than no flag: callers
-      // are required to trust it (vendor-adapters.md rule 4), so a premature
-      // `true` turns "check the flag" into a lie they cannot detect.
-      replyQuotes: false,
+      // Wired: `send` attaches `builder.reply(key)` whenever a complete key can
+      // be built from `SendOptions.replyTo`, and sends unquoted when it cannot.
+      replyQuotes: true,
       reactions: false,
       typingIndicator: true,
     },
@@ -325,10 +382,26 @@ export function createZaileysTransport(
         if (options?.mentions && options.mentions.length > 0) {
           builder = builder.mentions([...options.mentions]);
         }
-        // NOTE: options.replyToId is accepted by the port for future callers but
-        // not wired here — zaileys' reply() needs a full WAMessageKey (id +
-        // remoteJid + fromMe), which a bare message-id string cannot
-        // reconstruct, and this phase's echo scaffold never quotes a reply.
+        // The quote is attached only if a complete key can be built, and the
+        // decision is made HERE rather than by retrying a failed send.
+        //
+        // Plan 0007 originally said to fall back to an unquoted send when
+        // `reply()` throws. That is wrong on reflection: the throw happens on
+        // `await builder`, which *is* the send, so a retry cannot distinguish
+        // "WhatsApp rejected the quote" from "the send succeeded and the
+        // response failed to parse" — and in the second case the retry delivers
+        // the message twice. A duplicate reply in a group of 51 is a worse
+        // outcome than an unquoted one. So the fallback is at key-resolution
+        // time, where it costs nothing and cannot double-send.
+        const quoteKey = options?.replyTo ? toWaMessageKey(options.replyTo, chatId, selfJid) : null;
+        if (quoteKey !== null) {
+          builder = builder.reply(quoteKey);
+        } else if (options?.replyTo) {
+          log.debug(
+            { chatId, providerMessageId: options.replyTo.providerMessageId },
+            "transport: could not build a quote key for this reply — sending unquoted",
+          );
+        }
         const key = await builder;
         return { providerMessageId: key.id ?? null };
       } catch (cause) {

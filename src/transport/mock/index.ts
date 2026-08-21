@@ -137,7 +137,14 @@ export interface MockTransport extends WhatsAppTransport {
   readonly replyableMessages: readonly ReplyableMessageRecord[];
   readonly contacts: readonly MockContact[];
   readonly groups: readonly MockGroup[];
-  readonly sentMessages: readonly { chatId: Jid; text: string }[];
+  readonly sentMessages: readonly {
+    chatId: Jid;
+    text: string;
+    /** The message this send quoted, or `null`. Recorded so a test can assert
+     * that a quote was *requested*, which is the only half a mock can honestly
+     * verify — whether WhatsApp renders it is not this adapter's to claim. */
+    replyToProviderMessageId: string | null;
+  }[];
   readonly sentStickers: readonly { chatId: Jid; source: Buffer }[];
   readonly sentAttachments: readonly {
     chatId: Jid;
@@ -157,11 +164,9 @@ const MOCK_CAPABILITIES: TransportCapabilities = {
   attachments: true,
   deleteForEveryone: true,
   readReceipts: true,
-  // Both false until the adapter actually wires them. A capability flag
-  // that overstates what the adapter does is worse than no flag: callers
-  // are required to trust it (vendor-adapters.md rule 4), so a premature
-  // `true` turns "check the flag" into a lie they cannot detect.
-  replyQuotes: false,
+  // Honoured: `send` records what was quoted. Reactions are still false — the
+  // mock has no reaction surface yet.
+  replyQuotes: true,
   reactions: false,
   typingIndicator: true,
 };
@@ -182,7 +187,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const receivedMessages: ReceivedMessageRecord[] = [];
   const replyableMessages: ReplyableMessageRecord[] = [];
-  const sent: { chatId: Jid; text: string }[] = [];
+  const sent: { chatId: Jid; text: string; replyToProviderMessageId: string | null }[] = [];
   const sentStickers: { chatId: Jid; source: Buffer }[] = [];
   const deletedMessages: { chatId: Jid; providerMessageId: string }[] = [];
   const sentAttachments: {
@@ -227,7 +232,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       return () => deleteHandlers.delete(handler);
     },
 
-    async send(chatId: Jid, text: string, _options?: SendOptions): Promise<SendResult> {
+    async send(chatId: Jid, text: string, options?: SendOptions): Promise<SendResult> {
       if (state.status !== "connected") {
         throw new VendorError({
           vendor: "mock",
@@ -236,7 +241,11 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
           context: { chatId, status: state.status },
         });
       }
-      sent.push({ chatId, text });
+      sent.push({
+        chatId,
+        text,
+        replyToProviderMessageId: options?.replyTo?.providerMessageId ?? null,
+      });
       const providerMessageId = randomUUID();
       replyableMessages.push({
         id: providerMessageId,
