@@ -12,8 +12,11 @@ name: Maintenance
 
 on:
   schedule:
-    # Mondays, 06:00 UTC — after Dependabot's Monday run, so the report reflects
-    # whatever it just opened.
+    # Mondays, 06:00 UTC — after Dependabot's Monday run, so the report
+    # reflects whatever it just opened. That ordering only holds because
+    # dependabot.yml now pins `time: "04:00"`; without it GitHub assigns the
+    # weekly run a random time of day and this report would some weeks be
+    # generated against pre-Dependabot state.
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
@@ -33,23 +36,37 @@ jobs:
           cache: pnpm
 
       - name: Install
+        id: install
         run: pnpm install --frozen-lockfile
 
       # `pnpm audit` exits non-zero whenever it finds anything at all, so the
       # `|| true` is load-bearing rather than defensive — without it this job
       # goes red for the existence of an advisory, which is the failure mode
       # this whole workflow is written to avoid.
+      #
+      # `head`, NOT `tail`. Advisories print highest-severity-first, so `tail`
+      # drops precisely the ones worth reading — measured against this repo's
+      # real tree, `tail -40` of a 45-line report discarded the table header
+      # and the only HIGH finding's severity, title and package name, leaving
+      # a summary that began mid-table with no indication anything was cut.
+      #
+      # `!cancelled()` rather than the implicit `success()`: an Install failure
+      # must not silently skip all three reports and leave a red run with an
+      # empty summary — the exact "red for reasons nobody acts on" outcome the
+      # header above rejects. Same reasoning as ci.yml's own gates.
       - name: Audit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           {
             echo "## Audit"
             echo
             echo '```'
-            pnpm audit 2>&1 | tail -40 || true
+            pnpm audit 2>&1 | head -60 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Outdated
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           {
             echo "## Outdated"
@@ -65,10 +82,32 @@ jobs:
       # published version moved under a range that is still nominally
       # satisfied. Restores the lockfile afterwards so nothing leaks between
       # steps.
+      #
+      # `pnpm update`, NOT `pnpm install`. pnpm's install is sticky: with
+      # package.json unchanged — the normal state on main — it will not
+      # re-resolve an already-satisfied range, so `install --lockfile-only`
+      # cannot ever produce a different lockfile and this step reported "in
+      # sync" 100% of the time. Verified with a fixture (`^7.5.0` in
+      # package.json, 7.5.0 in the lockfile, 7.8.5 published and in range):
+      # `install --lockfile-only` says in sync, `update --lockfile-only`
+      # catches it immediately.
+      #
+      # The `|| true` here also has to stay narrow: without capturing the exit
+      # status, a registry outage leaves the lockfile untouched and is reported
+      # as "in sync", which is indistinguishable from a real all-clear.
       - name: Lockfile drift
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           cp pnpm-lock.yaml /tmp/lock.committed
-          pnpm install --lockfile-only >/dev/null 2>&1 || true
+          if ! pnpm update --lockfile-only >/dev/null 2>&1; then
+            {
+              echo "## Lockfile"
+              echo
+              echo "Could not re-resolve (registry error or pnpm failure) — drift is UNKNOWN this week, not clean."
+            } >> "$GITHUB_STEP_SUMMARY"
+            cp /tmp/lock.committed pnpm-lock.yaml
+            exit 0
+          fi
           if diff -q /tmp/lock.committed pnpm-lock.yaml >/dev/null; then
             echo "## Lockfile" >> "$GITHUB_STEP_SUMMARY"
             echo "" >> "$GITHUB_STEP_SUMMARY"

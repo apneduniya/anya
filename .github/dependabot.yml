@@ -10,6 +10,11 @@ updates:
     schedule:
       interval: weekly
       day: monday
+      # Pinned, not decorative. Without `time:` GitHub assigns the weekly run a
+      # RANDOM time of day, so maintenance.yml's 06:00 Monday report — whose
+      # comment claims it runs "after Dependabot's Monday run" — would on some
+      # weeks be generated against pre-Dependabot state.
+      time: "04:00"
     open-pull-requests-limit: 5
     # Grouped so a quiet week is one PR rather than nine. Majors are
     # deliberately NOT grouped and NOT auto-merged (see
@@ -23,10 +28,26 @@ updates:
       # The pinned WhatsApp transport. package.json carries the only exact
       # version in the file on purpose (agents/conventions/vendor-adapters.md);
       # a bot moving it would undo that decision silently.
+      #
+      # `versions: [">= 0"]` is load-bearing, not belt-and-braces. A bare
+      # `dependency-name:` with no `versions:` does NOT suppress *security*
+      # updates: dependabot-core's IgnoreCondition#ignored_versions returns the
+      # (empty) versions list rather than ">= 0" when security_updates_only is
+      # set, so completely_ignored? is false and the PR is still raised — and
+      # fetch-metadata labels it patch/minor like any other, so the auto-merge
+      # workflow would move this exact pin with nobody reading it.
       - dependency-name: zaileys
+        versions: [">= 0"]
       # Node's own types track the runtime, which .node-version pins. Bumping
       # the major here without moving that is how a typecheck starts failing
       # for reasons unrelated to any change.
+      #
+      # Same caveat as above, and it cannot be closed the same way: on a
+      # security run dependabot discards `update-types` entirely, so a major
+      # security bump is still allowed through here. Left as-is deliberately —
+      # narrowing this to `versions: [">= 0"]` would suppress patch security
+      # fixes for @types/node too, which is worse. The auto-merge gate is the
+      # place to stop it if that ever matters.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 
@@ -35,6 +56,11 @@ updates:
     schedule:
       interval: weekly
       day: monday
+      # Pinned, not decorative. Without `time:` GitHub assigns the weekly run a
+      # RANDOM time of day, so maintenance.yml's 06:00 Monday report — whose
+      # comment claims it runs "after Dependabot's Monday run" — would on some
+      # weeks be generated against pre-Dependabot state.
+      time: "04:00"
     open-pull-requests-limit: 5
     groups:
       actions:

@@ -19,7 +19,15 @@
 # other half of this feature, not an optional extra.
 name: Dependabot auto-merge
 
-on: pull_request_target
+on:
+  pull_request_target:
+    # Scoped to main deliberately. Auto-merge waits only for REQUIRED checks,
+    # and the ruleset makes `verify` required on the default branch only — so
+    # on a PR into any other base this would merge with no real gate at all,
+    # inverting the whole premise stated above. Not reachable today (no
+    # `target-branch:` is set, so Dependabot targets main), but adding one
+    # later, or retargeting a PR's base, would silently open it.
+    branches: [main]
 
 permissions:
   contents: write
@@ -39,22 +47,48 @@ jobs:
         id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
-      # Patch and minor only. A major is where a dependency gets to change its
-      # mind about behaviour, which is the case that needs reading.
+      # Patch and minor only, and npm only. A major is where a dependency gets
+      # to change its mind about behaviour, which is the case that needs
+      # reading.
+      #
+      # The `package-ecosystem != 'github-actions'` clause is the important
+      # one. Action updates rewrite `uses: <action>@<sha>` across all three
+      # workflow files — including this one, which holds `contents: write` and
+      # runs on `pull_request_target`. Auto-merging those would hand back
+      # exactly the trust that pinning to a SHA was added to remove (ci.yml:
+      # "whoever controls the repository can move it, and everything that
+      # resolves it then executes different code with this job's token"), with
+      # an unread PR in between as the only difference. Dependabot still opens
+      # the PRs; a person still reads them.
       - name: Enable auto-merge for patch and minor updates
         if: >-
-          steps.meta.outputs.update-type == 'version-update:semver-patch' ||
-          steps.meta.outputs.update-type == 'version-update:semver-minor'
+          steps.meta.outputs.package-ecosystem != 'github-actions' &&
+          (steps.meta.outputs.update-type == 'version-update:semver-patch' ||
+           steps.meta.outputs.update-type == 'version-update:semver-minor')
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ github.token }}
 
-      - name: Explain why a major was left alone
-        if: steps.meta.outputs.update-type == 'version-update:semver-major'
+      - name: Explain why auto-merge was not enabled
+        if: >-
+          steps.meta.outputs.update-type == 'version-update:semver-major' ||
+          steps.meta.outputs.package-ecosystem == 'github-actions'
+        # NAMES goes through `env:` rather than being interpolated into the
+        # script. `${{ }}` is substituted before bash parses the line, so a
+        # metacharacter arriving in that output would be executed by this
+        # `contents: write` job — GitHub's documented script-injection
+        # anti-pattern. Not reachable today (npm's own package-name rules
+        # reject all 24 shell metacharacters, and fetch-metadata requires a
+        # verified dependabot[bot] signature), but that safety depends
+        # entirely on a third party's naming rules holding.
+        env:
+          NAMES: ${{ steps.meta.outputs.dependency-names }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
         run: |
           {
             echo "### Left for a human"
             echo
-            echo "\`${{ steps.meta.outputs.dependency-names }}\` is a **major** update, so auto-merge was not enabled."
+            echo "\`$NAMES\` ($ECOSYSTEM, $UPDATE_TYPE) was not auto-merged."
           } >> "$GITHUB_STEP_SUMMARY"
