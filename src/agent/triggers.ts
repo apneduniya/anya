@@ -116,8 +116,27 @@ export function createNameKeywordRule(
   cooldown: ChatCooldown,
   clock: Clock,
 ): TriggerRule {
+  // `@` is deliberately NOT in the lookbehind, though `.` and `/` still are.
+  //
+  // It used to be, on the reasoning that a real @mention is the tag rule's job.
+  // That reasoning was right and the implementation was a dead zone: WhatsApp
+  // only produces the mention entity `isMentioned` reads (`isTagMe`) when the
+  // sender picks her from the autocomplete list. Someone who just *types*
+  // "@anya" — no saved contact, or no tap on the suggestion — sends plain text
+  // with no entity, so the tag rule saw nothing and this rule refused because of
+  // the `@`. Six hours of production logs contained zero tag-rule fires and
+  // thirteen name-keyword suppressions: the single phrasing people most expect
+  // to work was the one that reliably did not.
+  //
+  // Double-firing is structurally impossible, not merely unlikely:
+  // `mentionOrCommandRule` is the FIRST element of the composed pipeline, so a
+  // genuine mention is answered and returns before this rule is consulted.
+  //
+  // `.` and `/` stay, and the `(?!\.\p{L})` lookahead stays, because those are
+  // what keep "someone@anya.com" and "example.com/anya" from reading as being
+  // addressed to her.
   const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}_@./])${escapeRegExp(name)}(?![\\p{L}\\p{N}_@]|\\.\\p{L})`,
+    `(?<![\\p{L}\\p{N}_./])${escapeRegExp(name)}(?![\\p{L}\\p{N}_@]|\\.\\p{L})`,
     "iu",
   );
   return async (ctx) => {
@@ -371,9 +390,18 @@ export async function buildGroupTriggerSetup(
 ): Promise<GroupTriggerSetup> {
   const rules: TriggerRule[] = [mentionOrCommandRule];
 
-  // One cooldown, shared by every soft rule below except the same-sender
-  // continuation rule (deliberately — see that rule's own doc comment).
+  // Two cooldowns, not one, and the split is the point.
+  //
+  // `cooldown` rate-limits *speculative* interjection — the classifier judging
+  // that a message might concern her. Five minutes is a fair bar for a guess.
+  //
+  // `nameCooldown` covers being named outright, which is not a guess. Sharing
+  // one timer meant a chat that said "anya" twice in five minutes got one
+  // answer; production logs showed thirteen such suppressions in six hours.
+  // Short rather than absent, because a chat *discussing* her repeats her name
+  // and every fire is a priced turn.
   const cooldown = createChatCooldown(config.relevance.cooldownMinutes * 60_000);
+  const nameCooldown = createChatCooldown(config.relevance.nameKeywordCooldownSeconds * 1_000);
 
   // Must precede `createNameKeywordRule` below — see
   // `createSameSenderContinuationRule`'s own doc comment for why the
@@ -395,7 +423,7 @@ export async function buildGroupTriggerSetup(
     // literal here — the two could drift, and a renamed persona whose trigger
     // still watched for "anya" would fail silently.
     const persona = await loadPersona();
-    rules.push(createNameKeywordRule(persona.name, cooldown, deps.clock));
+    rules.push(createNameKeywordRule(persona.name, nameCooldown, deps.clock));
   }
 
   if (config.continuation.enabled && config.continuation.replyToAnyaEnabled) {

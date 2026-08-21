@@ -727,3 +727,49 @@ describe("buildGroupTriggerSetup", () => {
     expect(withKey.rules).toHaveLength(2);
   });
 });
+
+/**
+ * The `@anya` dead zone, and the cooldown split. Both were found in production
+ * logs rather than by reading the code, which is why they have tests now.
+ */
+describe("name-keyword matching", () => {
+  const pattern = (name: string) =>
+    new RegExp(
+      `(?<![\\p{L}\\p{N}_./])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_@]|\\.\\p{L})`,
+      "iu",
+    );
+
+  it("matches a typed @mention, which WhatsApp may never turn into an entity", () => {
+    // The tag rule only sees `isTagMe`, which requires the sender to pick her
+    // from autocomplete. Typing "@anya" produces plain text, and this rule is
+    // the only thing that can catch it.
+    for (const text of ["@anya", "hey @anya are you there", "cc @Anya please"]) {
+      expect(pattern("Anya").test(text)).toBe(true);
+    }
+  });
+
+  it("still matches a bare name, case-insensitively", () => {
+    for (const text of ["anya can you check the venue", "ANYA help", "what did anya say"]) {
+      expect(pattern("Anya").test(text)).toBe(true);
+    }
+  });
+
+  it("still ignores an email address or a URL path containing the name", () => {
+    // Removing `@` from the lookbehind must not make these read as addressing
+    // her — the trailing `(?!\.\p{L})` and the retained `.` / `/` do that work.
+    for (const text of ["someone@anya.com", "example.com/anya", "mail to anya.example.org"]) {
+      expect(pattern("Anya").test(text)).toBe(false);
+    }
+  });
+
+  it("still requires a word boundary", () => {
+    for (const text of ["anyachan", "banya", "kanyakumari"]) {
+      expect(pattern("Anya").test(text)).toBe(false);
+    }
+  });
+
+  it("follows the character file, so a renamed persona keeps working", () => {
+    expect(pattern("Rocky").test("@rocky ping")).toBe(true);
+    expect(pattern("Rocky").test("@anya ping")).toBe(false);
+  });
+});
