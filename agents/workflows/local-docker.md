@@ -219,6 +219,48 @@ instead of `exec`:
 docker compose run --rm anya pnpm db:migrate
 ```
 
+## Testing with `pnpm mock:whatsapp` — a real, separate database
+
+**Never point `pnpm mock:whatsapp` at the same database as this container.** A real incident
+(2026-08-20/21) is why this is not just a style preference: `mock:whatsapp` used to share
+`DATABASE_URL` with real production, and eleven fabricated test messages ended up as real rows in
+the real chapter group's real chat history — one of them was later recalled by the live production
+Anya and repeated to an actual chapter member as if it had really happened. `scripts/
+sync-mock-db.ts`'s header has the full incident writeup.
+
+The fix is `MOCK_DATABASE_URL` — a required, separate database `mock:whatsapp` refuses to start
+without (`scripts/mock-whatsapp.ts`'s `assertMockDatabaseIsSeparate`). One free local one, isolated
+from the container above entirely:
+
+```
+docker compose --profile mock-db up -d mock-db
+```
+
+This is `pgvector/pgvector:pg17`, not plain `postgres:17-alpine` — the schema's embeddings column
+needs the `vector` extension (ADR 0014), which the bare image doesn't ship.
+
+Before the first run, create `.env.mock-db.local` in the repo root (gitignored, matching the
+`.env.*` pattern already in `.gitignore` — `docker-compose.yml`'s `mock-db` service reads it via
+`env_file:`). It needs three lines, one per credential this Postgres image itself expects — its own
+image docs name the three variables (user, password, database name); pick any values, since this
+container is localhost-only and holds no real chat content regardless. Deliberately not documented
+here as a literal `KEY=value` example, and not given a checked-in `.example` file with even a
+placeholder value either — see `docker-compose.yml`'s own comment on why any such line, anywhere in
+a tracked file, reads as a hardcoded secret to a git-history scanner regardless of what the value
+actually is. Once that file exists, point `MOCK_DATABASE_URL` at the matching
+`postgresql://<user>:<password>@localhost:5433/<database name>`.
+
+Then, once (and again whenever real people/roles/groups change):
+
+```
+pnpm sync:mock-db
+```
+
+This copies real names, roles, and group membership into the mock database — never chat content,
+memories, automations, or credentials, so `pnpm mock:whatsapp` still tests against a realistic cast
+without ever being able to touch, or be confused with, anything real production reads. `docker
+compose --profile mock-db down -v` wipes it for a clean re-sync.
+
 ## Verifying end-to-end
 
 Same bar as `vm-deployment.md`'s: send a real message into the configured group or organiser DM,
@@ -242,6 +284,16 @@ inconsistency entirely and keeps one config-loading code path across `pnpm dev`,
 
 ## Known gaps and deliberate trade-offs, stated plainly
 
+- **`pnpm mock:whatsapp` still uses real Pipedream credentials.** `MOCK_DATABASE_URL` (above) closes
+  the database side of the isolation incident completely — a test turn cannot write into anything
+  real production reads. It does not touch `tools/pipedream/`: `connect_app`/`create_automation`
+  calls made during a mock session still mint real Pipedream connect tokens against the real
+  project configured in `.env`. Smaller blast radius than the database incident (a connection is
+  scoped to whoever's real JID initiated it, gated by real ownership checks, and doesn't get
+  recalled into a stranger's conversation the way shared chat history does) but not zero — avoid
+  actually completing a real OAuth connect flow from a mock testing session. A fully separate mock
+  Pipedream project is the analogous fix if this ever causes a real problem; not built yet because
+  it hasn't.
 - **The container runs as root.** `Dockerfile` never adds a `USER` directive. This is an accepted
   local-dev trade-off for bind-mount permission simplicity, not something carried into production —
   the VM path (`scripts/provision-vm.sh`) creates and runs as a dedicated unprivileged `anya` user

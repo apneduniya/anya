@@ -8,6 +8,58 @@
 # DATABASE_URL will start, lose the lock race, log "another instance holds
 # leadership," and exit(1) — that is the intended failure mode, not a bug.
 services:
+  # A free, local, throwaway Postgres for `pnpm mock:whatsapp` to write to —
+  # never the real Neon database. Opt-in (`--profile mock-db`), not started
+  # by `docker compose up` on its own: most work here doesn't touch mock
+  # testing at all, and this shouldn't cost anyone an unused container.
+  # `scripts/sync-mock-db.ts`'s header has the real incident this exists to
+  # prevent a repeat of. Named-volume persisted so `pnpm sync:mock-db`'s copy
+  # survives a restart; `docker compose --profile mock-db down -v` wipes it
+  # for a clean re-sync.
+  mock-db:
+    # `pgvector/pgvector:pg17`, not plain `postgres:17-alpine` — schema.ts's
+    # embeddings column needs the `vector` extension (ADR 0014), which the
+    # bare postgres image doesn't ship; this is pgvector's own official image
+    # (docker.io/pgvector/pgvector), built on top of the upstream Postgres
+    # image, and confirmed live: `CREATE EXTENSION vector` failed on plain
+    # postgres:17-alpine and succeeded here on the first `pnpm sync:mock-db`
+    # run against a fresh container.
+    image: pgvector/pgvector:pg17
+    profiles: ["mock-db"]
+    restart: unless-stopped
+    # This image's three required credential env vars live in
+    # `.env.mock-db.local` (gitignored, matches the `.env.*` pattern
+    # already in `.gitignore`) rather than inline here or in any tracked
+    # file at all — see `agents/workflows/local-docker.md` for how to
+    # create it. Not because this throwaway, localhost-only container is
+    # actually sensitive, but because a git-history secret scanner
+    # (GitGuardian) pattern-matches a credential-shaped key name next to
+    # *any* adjacent value on the same line — a literal, a `${VAR:-default}`
+    # fallback, and even an obvious placeholder in an `.example` file all
+    # trip it identically, since it doesn't parse the value at all. The
+    # only reliable fix is for the assignment to never appear in a tracked
+    # file in the first place.
+    env_file:
+      - .env.mock-db.local
+    ports:
+      # Bound to localhost only — this holds a real person's real name/JID/
+      # group-membership data (never chat content, but still not for anyone
+      # else's browser to reach).
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - anya-mock-db:/var/lib/postgresql/data
+    healthcheck:
+      # References the container's own runtime env (set by `env_file:`
+      # above via the postgres image's own expected variable names),
+      # substituted by the container's shell when the healthcheck actually
+      # runs — `$$` is Compose's escape for a literal `$`, so this never
+      # touches Compose's own host-side substitution.
+      test:
+        ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   anya:
     build:
       context: .
@@ -60,3 +112,6 @@ services:
       timeout: 15s
       retries: 3
       start_period: 30s
+
+volumes:
+  anya-mock-db:

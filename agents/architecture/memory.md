@@ -94,7 +94,9 @@ provenance discipline as everything else on this page.
 
 The chapter group contains real people who did not sign up to be profiled. Non-negotiable:
 
-- **`whatdoyouknow`** — a model-callable tool (`tools/memory/server.ts`), not a slash command; asked
+- **`recall`'s `about: "me"` mode** (`tools/recall/server.ts` — moved here 2026-08-21 from
+  `tools/memory/server.ts`'s now-removed `whatdoyouknow`) — a model-callable tool, not a slash
+  command; asked
   for in plain conversation, and Anya lists everything she holds about the asker, with sources. If a
   person cannot inspect their own record, the record should not exist.
 - **`forget <id>`** — same server, same natural-language invocation; tombstones a memory
@@ -125,7 +127,7 @@ generally:
   (`gdg.example.ts`), withheld from `member`. This is an asker-side restriction, resolved through
   `identity/capabilities.ts`'s existing per-org capability map (ADR 0008) — never a hardcoded tier
   name, since tier names are fully custom per organization.
-- **Self-inspection stays absolute regardless of the above.** `whatdoyouknow` shows a person every
+- **Self-inspection stays absolute regardless of the above.** `recall`'s `about: "me"` mode shows a person every
   `rapport` row where *they* are the subject, with no capability check — the asker-tier gate only
   ever applies to asking about *other* people. This follows directly from this document's own
   non-negotiable two sections up ("if a person cannot inspect their own record, the record should

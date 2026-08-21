@@ -11,8 +11,8 @@
  *   `context.ts` calls every turn. This is the one that must never leak a
  *   scope the asker isn't entitled to; get it wrong and Anya becomes a
  *   gossip channel (memory.md's own words).
- * - `getOwnRecord` / `forgetMemory` — the consent-command path
- *   (`/whatdoyouknow`, `/forget`). Both are subject-scoped by construction:
+ * - `getOwnRecord` / `forgetMemory` — the consent-command path (`recall`'s
+ *   `about: "me"` mode, `forget`). Both are subject-scoped by construction:
  *   `getOwnRecord` only ever takes the caller's own JID as the subject to
  *   look up, `forgetMemory` requires the caller's JID to match the row's
  *   `subjectJid` before it will touch it — neither can be pointed at
@@ -680,7 +680,8 @@ async function countRoomBlocked(
 }
 
 /**
- * `/whatdoyouknow` — every currently-valid row where the caller IS the
+ * `recall`'s `about: "me"` mode (and `forget`'s own before/after check) —
+ * every currently-valid row where the caller IS the
  * subject, with no capability or scope check at all, including `rapport`
  * rows about them. Excludes `scope: "internal"` — those are Anya's own
  * operational notes, not a personal record about the subject in the sense

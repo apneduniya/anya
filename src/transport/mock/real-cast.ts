@@ -1,22 +1,30 @@
 /**
- * Loads a real, already-seeded organization's own people and groups for
- * `scripts/mock-whatsapp.ts`, as an alternative to `fixtures.ts`'s
- * fabricated "anya-mock" cast.
+ * Loads real-looking people and groups for `scripts/mock-whatsapp.ts`, as an
+ * alternative to `fixtures.ts`'s fabricated "anya-mock" cast.
  *
- * Once a deployment has real data (a seeded organization, real contacts,
- * real `chapter_groups`/`group_participants`), testing against a separate
- * synthetic org risks exactly the confusion this exists to avoid — a
- * developer reading `mock:whatsapp` output can no longer tell at a glance
- * whether a name/capability/group is real or fixture-only. `mock-
- * whatsapp.ts` prefers this loader whenever a real organization is
- * configured, and only falls back to `fixtures.ts`'s fabricated cast when
- * none exists yet (a fresh deployment with nothing seeded).
+ * Testing against a separate, fully-synthetic cast risks exactly the
+ * confusion this exists to avoid — a developer reading `mock:whatsapp`
+ * output can no longer tell at a glance whether a name/capability/group is
+ * real or fixture-only. `mock-whatsapp.ts` prefers this loader whenever the
+ * database it's connected to (`MOCK_DATABASE_URL` — **never** the real
+ * production `DATABASE_URL`, see that file's own header) has an
+ * organization row, and only falls back to `fixtures.ts`'s fabricated cast
+ * when it doesn't yet — a mock database `pnpm sync:mock-db` has never
+ * populated.
+ *
+ * `db: Db` is passed in, generic over whichever database that is — this
+ * module has no opinion of its own about which one, on purpose: it reads
+ * whatever `directory_profiles`/`chapter_groups`/`group_participants` rows
+ * exist in the connection it's given, real production data if pointed at
+ * one (never do this — see `scripts/mock-whatsapp.ts`'s header) or a
+ * `pnpm sync:mock-db` copy (the intended, safe use). It is the *caller's*
+ * job to ensure that's the mock database, not this one's.
  *
  * Read-only: this module never writes to `contacts`/`directory_profiles`/
- * `group_participants` — those are populated by real onboarding
- * (`tools/roles/`) and real periodic sync (`identity/sync.ts`), same as in
- * production. A group with no synced participants yet is reflected
- * honestly as empty here, not backfilled with a guess.
+ * `group_participants` — in the intended setup those are populated by
+ * `pnpm sync:mock-db`, not by this module. A group with no synced
+ * participants yet is reflected honestly as empty here, not backfilled with
+ * a guess.
  */
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Db } from "../../db/index.js";

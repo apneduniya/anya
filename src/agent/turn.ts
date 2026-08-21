@@ -13,6 +13,8 @@ import {
   qualifyMcpTool,
   ARCHIVE_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
+  RECALL_TOOL_NAMES,
+  ROSTER_TOOL_NAMES,
   resolveDisallowedBuiltinTools,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
@@ -35,6 +37,8 @@ import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
+import { classifyRecallTool } from "../tools/recall/tool-classification.js";
+import { classifyRosterTool } from "../tools/roster/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
 import { checkClaudePermissionMode } from "./rocky/index.js";
 import type { SessionFactory } from "./rocky/index.js";
@@ -64,6 +68,16 @@ import {
   startMemoryToolServer,
   type MemoryToolServerHandle,
 } from "../tools/memory/server.js";
+import {
+  RECALL_MCP_SERVER_NAME,
+  startRecallToolServer,
+  type RecallToolServerHandle,
+} from "../tools/recall/server.js";
+import {
+  ROSTER_MCP_SERVER_NAME,
+  startRosterToolServer,
+  type RosterToolServerHandle,
+} from "../tools/roster/server.js";
 import {
   ROLES_MCP_SERVER_NAME,
   ROLES_TOOL_NAMES,
@@ -172,7 +186,7 @@ export interface RunTurnDeps {
    * `connect_app`: a Pipedream connect link is capability-bearing and must
    * reach the connector's own DM directly, never by way of the model's own
    * reply text (plan 0003 §5, edge case 4). `null` disables both of those
-   * tools for this turn (`search_chat_history` still works) rather than
+   * tools for this turn (`recall` still works) rather than
    * failing the turn. */
   readonly whatsapp: Pick<
     WhatsAppTransport,
@@ -715,9 +729,9 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
   // that hadn't existed for days.
   //
   // Safe by construction rather than by permission: `callerJid` is closed over,
-  // so `whatdoyouknow` and `forget` can only ever reach the caller's own rows;
-  // the room filter decides what may be read out here; and `share` of someone
-  // else's row still needs `memory_promote`, passed separately below.
+  // so `forget` can only ever reach the caller's own rows; the room filter
+  // decides what may be read out here; and `share` of someone else's row
+  // still needs `memory_promote`, passed separately below.
   let memoryServer: MemoryToolServerHandle | null = null;
   try {
     memoryServer = await startMemoryToolServer({
@@ -738,9 +752,6 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
       // mechanism, so this reuses that key rather than minting a second one
       // for one concept.
       hasShareCapability: input.capabilities.has("memory_promote"),
-      // `who_is` reuses the exact same rapport gate `agent/context.ts`'s own
-      // `recallRelevantMemories` call already applies — same capability key.
-      hasRapportCapability: input.capabilities.has("ask_rapport_memory"),
     });
   } catch (err: unknown) {
     deps.log.error(
@@ -774,6 +785,59 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
         "agent: failed to start the per-turn archive tool server — continuing without it",
       );
     }
+  }
+
+  // `recall` — one consolidated retrieval tool replacing `whatdoyouknow`/
+  // `who_is`/`search_chat_history` (2026-08-21, see `tools/recall/server.ts`'s
+  // own header for the real incident and the research behind consolidating
+  // rather than adding a fourth narrow tool). Mounted unconditionally, same
+  // "self-inspection is a right" posture the old `whatdoyouknow` had — its
+  // chat-history fan-out is what stays gated on `ask_chat_history`, checked
+  // internally rather than by omitting the whole tool.
+  let recallServer: RecallToolServerHandle | null = null;
+  try {
+    recallServer = await startRecallToolServer({
+      db: deps.db,
+      callerJid: input.senderJid,
+      asker: {
+        jid: input.senderJid,
+        isOrganiser: input.capabilities.has("organiser_scope"),
+        groupJids,
+        roleTierIds,
+      },
+      organizationId: deps.organizationId,
+      turn: turnScope,
+      hasRapportCapability: input.capabilities.has("ask_rapport_memory"),
+      hasChatHistoryCapability: input.capabilities.has("ask_chat_history"),
+      workspaceBaseDir: deps.workspaceBaseDir,
+      workspaceQuotaBytes: deps.workspaceQuotaBytes,
+      embedder: deps.embedder,
+      log: deps.log,
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, senderJid: input.senderJid },
+      "agent: failed to start the per-turn recall tool server — continuing without it",
+    );
+  }
+
+  // `roster` — structured group/role questions, universal for the same
+  // reason `recall`'s `about` mode is (a WhatsApp group's own member list is
+  // already visible to any member through WhatsApp's native UI; a role
+  // tier's holders are a leadership-structure fact, not a secret this tool
+  // would newly expose). See `tools/roster/server.ts`'s own header.
+  let rosterServer: RosterToolServerHandle | null = null;
+  try {
+    rosterServer = await startRosterToolServer({
+      db: deps.db,
+      organizationId: deps.organizationId,
+      log: deps.log,
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, senderJid: input.senderJid },
+      "agent: failed to start the per-turn roster tool server — continuing without it",
+    );
   }
 
   // Gated on `manage_roles` at layer 1 (server omission) — someone with no
@@ -936,6 +1000,22 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
           },
         }
       : {}),
+    ...(recallServer
+      ? {
+          [RECALL_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: recallServer.url,
+          },
+        }
+      : {}),
+    ...(rosterServer
+      ? {
+          [ROSTER_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: rosterServer.url,
+          },
+        }
+      : {}),
     ...(rolesServer
       ? {
           [ROLES_MCP_SERVER_NAME]: {
@@ -1011,6 +1091,8 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
       senderJid: input.senderJid,
       memoryServer: memoryServer !== null,
       archiveServer: archiveServer !== null,
+      recallServer: recallServer !== null,
+      rosterServer: rosterServer !== null,
       rolesServer: rolesServer !== null,
       connectionsServer: connectionsServer !== null,
       automationsServer: automationsServer !== null,
@@ -1041,6 +1123,18 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     ? ARCHIVE_TOOL_NAMES.map((name) => ({
         qualified: qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name),
         classification: classifyArchiveTool(name),
+      }))
+    : [];
+  const recallTools = recallServer
+    ? RECALL_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(RECALL_MCP_SERVER_NAME, name),
+        classification: classifyRecallTool(name),
+      }))
+    : [];
+  const rosterTools = rosterServer
+    ? ROSTER_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(ROSTER_MCP_SERVER_NAME, name),
+        classification: classifyRosterTool(name),
       }))
     : [];
   const rolesTools = rolesServer
@@ -1077,6 +1171,8 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
   const selfHostedTools = [
     ...memoryTools,
     ...archiveTools,
+    ...recallTools,
+    ...rosterTools,
     ...rolesTools,
     ...connectionsTools,
     ...automationsTools,
@@ -1323,6 +1419,18 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
       deps.log.error(
         { err, senderJid: input.senderJid },
         "agent: failed to close the per-turn archive tool server",
+      );
+    });
+    await recallServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn recall tool server",
+      );
+    });
+    await rosterServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn roster tool server",
       );
     });
     await rolesServer?.close().catch((err: unknown) => {

@@ -96,6 +96,23 @@ const schema = z.object({
   databaseUrl: required("DATABASE_URL"),
 
   /**
+   * A real, standing incident (2026-08-20/21) is why this exists: `pnpm
+   * mock:whatsapp`'s own `real-cast.ts` reads real `directory_profiles`/
+   * `chapter_groups` for realistic test names, but the *writes* a test turn
+   * makes — `recordInboundMessage`/`recordOutboundMessage`, memory
+   * extraction, `create_automation` — used to land in that exact same
+   * database. Eleven fabricated test messages ended up in the real 51-member
+   * chapter group's real `messages` rows, one of them later recalled by the
+   * *real* production Anya and repeated to a *real* chapter member as if it
+   * had actually happened — see `scripts/sync-mock-db.ts`'s header for the
+   * full incident writeup and the fix. Optional and unset by default:
+   * `scripts/mock-whatsapp.ts` refuses to start without it rather than ever
+   * silently falling back to `databaseUrl` (`describeMockDbSafetyError` in
+   * that same file is the one place this gets checked).
+   */
+  mockDatabaseUrl: blankAsUnset(z.string().optional()),
+
+  /**
    * Optional (ADR 0008): the self-deploy-per-org model means a deployment's
    * database normally holds exactly one organization, seeded by
    * `pnpm seed:org`, and it's found without naming it. Set this only to
@@ -535,6 +552,7 @@ function read(env: NodeJS.ProcessEnv) {
     buildSha: env.ANYA_BUILD_SHA,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
+    mockDatabaseUrl: env.MOCK_DATABASE_URL,
     organizationSlug: env.ORGANIZATION_SLUG,
     safety: {
       dryRun: env.ANYA_DRY_RUN,
