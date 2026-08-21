@@ -19,7 +19,7 @@ which wraps the Claude Agent SDK behind a provider-agnostic session contract.
 > `agent/` + `tools/pipedream/` + `tools/roles/` + `tools/connections/` (ADR 0011 + plan 0003 — stateless per-turn sessions,
 > capability→tool mapping, a generalized write-confirmation gate), sticker sending + inbound
 > images + `transport/mock/` (ADR 0012), an extensible trigger-rule pipeline
-> (`agent/triggers.ts` — mention/command, free same-sender continuation, free name-keyword,
+> (`agent/triggers.ts` — mention/command, free same-sender continuation, classifier-judged name-keyword,
 > classifier-judged reply-to-Anya, opt-in relevance classifier; ADR 0013, amended 2026-08-15 for
 > the two continuation rules), `tools/automations/` + `agent/automation-turn.ts` + a first `src/scheduler/`
 > (plan 0004 — standing, chat-created automations: a schedule/event trigger, a narrow-tool-surface

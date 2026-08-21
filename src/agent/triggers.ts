@@ -15,7 +15,7 @@
 import type { Config } from "../config/index.js";
 import { isTriggered } from "../identity/trigger.js";
 import type { Db } from "../db/index.js";
-import { ANYA_CONTACT_JID, isContinuationOfAnyaReply } from "../transport/repository.js";
+import { isContinuationOfAnyaReply } from "../transport/repository.js";
 import type { InboundMessage, Jid } from "../transport/types.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
@@ -172,9 +172,30 @@ export function createNameKeywordRule(
       return { triggered: true, rule: "name_keyword" };
     }
 
-    // The gate owns the floor cooldown, the hold-before-await and the
-    // threshold comparison — reused rather than reimplemented, so a burst of
-    // named messages cannot each pay for a call and each fire.
+    // Free pre-filter before spending anything, mirroring what
+    // `createReplyToAnyaRule` already does: if somebody else was explicitly
+    // tagged, that is a stronger and already-computed signal of who is being
+    // addressed than her name appearing in the text. `mentionOrCommandRule` is
+    // first in the pipeline, so reaching here means she was *not* tagged — any
+    // mention present therefore belongs to someone else.
+    //
+    // `return null` rather than a definitive decline, so later rules may still
+    // consider the message. It does mean "@Rahul anya what do you think" is not
+    // answered by this rule; that is the accepted cost of preferring an explicit
+    // tag over a name in prose.
+    if (ctx.message.mentionedJids.length > 0) {
+      return null;
+    }
+
+    // The gate owns the floor cooldown and the threshold comparison — reused
+    // rather than reimplemented.
+    //
+    // Its hold-before-await is NOT what protects a burst here, contrary to what
+    // this comment used to claim: `handle-message.ts` already wraps the whole
+    // evaluation in `messageQueue.enqueue(chatId, ...)`, so two evaluations for
+    // one chat cannot overlap and `inFlight` is unreachable from this path. The
+    // real consequence of that serialisation is the opposite worry — see the
+    // note on cost and latency in the composer below.
     const verdict = await judgement.gate.evaluate(
       clock,
       judgement.log,
@@ -216,7 +237,8 @@ export function createNameKeywordRule(
  * Must run **before** `createNameKeywordRule` in the composed pipeline
  * (`buildGroupTriggerSetup`) — that rule returns a *definitive*
  * `{triggered: false, detail: "on cooldown"}` when the text says her name
- * but the shared cooldown is open, and `evaluateTriggers` stops at the first
+ * but its own cooldown is open (no longer the shared one — see
+ * `buildGroupTriggerSetup`), and `evaluateTriggers` stops at the first
  * non-null verdict. Running this rule first sidesteps that entirely, since
  * it never consults the shared cooldown at all.
  *
@@ -307,7 +329,16 @@ export function createReplyToAnyaRule(deps: {
     const { message } = ctx;
     if (message.repliedTo === null || message.text === null) return null;
 
-    if (message.mentionedJids.some((jid) => jid !== ANYA_CONTACT_JID)) {
+    // `isMentioned`, not a JID comparison. This read
+    // `mentionedJids.some((jid) => jid !== ANYA_CONTACT_JID)`, and
+    // ANYA_CONTACT_JID is the *synthetic* "anya@s.whatsapp.net" that
+    // `recordOutboundMessage` writes — it never appears in inbound
+    // `mentionedJids`, which `normalise.ts` fills with real WhatsApp JIDs. So
+    // the predicate was true whenever anyone at all was tagged, including a
+    // genuine tag of Anya, and this rule skipped exactly the case it was
+    // written to serve. `isMentioned` is the field that actually means "was
+    // Anya tagged" (transport/types.ts).
+    if (message.mentionedJids.length > 0 && !message.isMentioned) {
       deps.log.debug(
         { chatId: message.chatId },
         "agent: reply-to-Anya rule skipped — another person was explicitly @-mentioned",

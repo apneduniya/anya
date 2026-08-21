@@ -482,10 +482,18 @@ describe("createReplyToAnyaRule", () => {
   });
 
   it("does not skip when Anya herself is the only mentioned JID", async () => {
+    // The fixture used to put the SYNTHETIC "anya@s.whatsapp.net" in
+    // `mentionedJids`. That value only ever exists on outbound rows
+    // (`recordOutboundMessage`); `normalise.ts` fills inbound mentions with real
+    // WhatsApp JIDs, and a real tag of Anya also sets `isMentioned`. The old
+    // fixture was unreachable in production, and it is why the rule's
+    // `jid !== ANYA_CONTACT_JID` predicate looked correct while being wrong for
+    // every real message. Realistic now: her live JID plus isMentioned.
     const verdict = await freshRule()({
       message: message({
         text: "@anya thanks, got it",
-        mentionedJids: [toJid("anya@s.whatsapp.net")],
+        mentionedJids: [toJid("916290501098@s.whatsapp.net")],
+        isMentioned: true,
         repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
       }),
       recentMessageCount: 1,
@@ -783,7 +791,8 @@ describe("name-keyword judgement", () => {
   // `clock` is the module-level `() => new Date(0)` — Clock is a function, not
   // an object, and a frozen one is exactly right for asserting the timer path.
   const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
-  const ctxFor = (text: string) => ({ message: { chatId: "g@g.us", text } }) as never;
+  const ctxFor = (text: string) =>
+    ({ message: { chatId: "g@g.us", text, mentionedJids: [] } }) as never;
 
   const gateReturning = (triggered: boolean, score: number) => ({
     evaluate: async () => ({ triggered, score, reason: "stub" }),
@@ -838,5 +847,42 @@ describe("name-keyword judgement", () => {
     });
     expect(await rule(ctxFor("what time is the event"))).toBeNull();
     expect(called).toBe(0);
+  });
+});
+
+describe("name-keyword pre-filter on explicit mentions", () => {
+  const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
+  const ctxFor = (text: string, mentionedJids: string[]) =>
+    ({ message: { chatId: "g@g.us", text, mentionedJids } }) as never;
+
+  it("does not pay for a judge when someone else was explicitly tagged", async () => {
+    // mentionOrCommandRule is first in the pipeline, so reaching this rule means
+    // Anya was not tagged — any mention present belongs to another person, which
+    // is a stronger and already-computed signal of the addressee.
+    let called = 0;
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: {
+        evaluate: async () => (called++, { triggered: true, score: 99, reason: "x" }),
+      } as never,
+      log,
+    });
+    const out = await rule(
+      ctxFor("@rahul can you check with anya about the venue", ["919876500011@s.whatsapp.net"]),
+    );
+    expect(out).toBeNull();
+    expect(called).toBe(0);
+  });
+
+  it("still judges a named message when nobody else was tagged", async () => {
+    let called = 0;
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: {
+        evaluate: async () => (called++, { triggered: true, score: 88, reason: "x" }),
+      } as never,
+      log,
+    });
+    const out = await rule(ctxFor("anya can you check the venue", []));
+    expect(out?.triggered).toBe(true);
+    expect(called).toBe(1);
   });
 });
