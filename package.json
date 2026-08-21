@@ -1,6 +1,6 @@
 {
   "name": "anya",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "WhatsApp-native operations agent for a GDG chapter",
   "license": "Apache-2.0",
