@@ -16,7 +16,11 @@ nothing below should need to change based on which of those it actually is.
   not on whoever administers the host. Tell them before it runs, not after.
 - **Postgres (Neon) already exists and its connection string is in hand.** Nothing about
   provisioning creates a database — ADR 0004 constraint 1 keeps Postgres external on purpose, so
-  the VM stays genuinely disposable.
+  the VM stays genuinely disposable. **Use the DIRECT endpoint, not the `-pooler` one** — leader
+  election takes a session-scoped advisory lock a transaction pooler cannot hold, and a pooled
+  `DATABASE_URL` leaks that lock permanently (a real two-hour outage, 2026-08-21). `src/index.ts`
+  now refuses to boot on a pooled URL, so the symptom is a loud startup failure naming this line
+  rather than the flapping restart loop it used to be. See `src/db/index.ts`'s module comment.
 - **Every credential in `.env.example` is either obtained or deliberately left blank** (blank is a
   supported, absent-means-disabled state for most of them — see each field's own comment). Fill
   in `.env` *before* running the provisioning script's later steps; it will stop and tell you if
