@@ -66,7 +66,21 @@ Repo root:
   provisioning — plain bash against a plain Debian-family box, not AWS-specific IaC, so it applies
   to ADR 0004's AWS target, ADR 0003's Hetzner fallback, or a later chapter-owned box unchanged);
   `health-check.ts` (`pnpm health-check` — real memory/load/disk via `node:os`/`node:fs`, no new
-  dependency, CD6); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
+  dependency, CD6; **plus liveness and alerting, added 2026-08-21**, because host resources alone
+  demonstrably do not catch an outage — memory/load/disk logged `ok` every five minutes through the
+  entire two-hour one. `evaluateLeadership` is the check that does work, and the two obvious
+  alternatives were rejected on evidence from that outage rather than on taste: `systemctl
+  is-active` was true on most samples (the unit flapped on a 10s restart cycle), and "does the lock
+  have a holder" was true for the whole outage (a leaked pooler backend held it with no process
+  behind it — the state that looks healthiest and is worst). What discriminates is the *holder's
+  last activity*: a live leader re-asserts every 60s, a leaked lock had been idle for hours.
+  `ANYA_ALERT_COMMAND` is the notification hook — a shell command, absent-means-disabled, message
+  passed in `$ANYA_ALERT_MESSAGE` rather than interpolated, since it carries database-sourced
+  values. Deliberately not a vendor: this repo has never chosen one. Deliberately **not** wired to
+  `OnFailure=` on `anya.service` either — under `Restart=on-failure` that unit only reaches
+  `failed` once the start limit is exhausted, so it would have fired three times in eight minutes
+  during the outage while `anya-watchdog` kept clearing it, alerting on the wrong event. Still
+  uncovered, and needing a vendor decision: nothing on the VM can alert when the VM is gone); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
   `broker_credentials` row under a new key inside one transaction with a per-row round-trip check,
   CD5's hardest rotation, live-verified against real Postgres).
 - `deploy/` - **Added 2026-08-14, plan 0005 Phase 7.** systemd unit templates
@@ -115,7 +129,23 @@ Application layout — **built** vs *planned*:
 
 - **`src/config/`** - Environment schema (zod). The only reader of `process.env`.
 - **`src/lib/`** - Logger, errors, time. Depends on nothing internal.
-- **`src/db/`** - Drizzle schema, migrations, repositories.
+- **`src/db/`** - Drizzle schema, migrations, repositories, and leader election. **Leader election
+  requires a session-stable connection — never a pooler, and never a recycled one.** Two separate
+  defects here caused a two-hour outage on 2026-08-21, both worth knowing before touching
+  `connect()`. First, `DATABASE_URL` pointed at Neon's `-pooler` endpoint (which `.env.example`
+  recommended at the time): `pg_try_advisory_lock` is *session*-scoped, a transaction pooler does
+  not release it when the client disconnects, so it leaked with no process behind it and every
+  restart was refused with "another instance holds leadership" — with no second instance anywhere.
+  Second, and independent of the endpoint, postgres.js defaults `max_lifetime` to 30-60 minutes, so
+  it silently retires a healthy connection on a timer and the lock goes with it; measured directly,
+  the lock simply vanishes from `pg_locks` at the rollover with no error. `connect()` now sets
+  `max_lifetime: null` (what postgres.js's own internal LISTEN connection does, for the same
+  reason). `holdsLeadership()` asks `pg_locks` who holds the key rather than re-calling
+  `pg_try_advisory_lock`, which is re-entrant and so reported health in exactly the case it existed
+  to detect; `describeLockHolder()` names the holder so a refusal is diagnosable;
+  `looksLikeConnectionPooler()` fails the boot on a recognisable pooled URL and is explicitly a net
+  rather than a guarantee (a PgBouncer on 5432 or an RDS Proxy passes it). Ordinary scripts are
+  fine pooled and are not gated — only `src/index.ts` takes the lock.
 - **`src/transport/`** - WhatsApp connection, session persistence, inbound normalisation, outbound
   send. `WhatsAppTransport` port in `types.ts`; the `zaileys` adapter is the only place that
   library may be imported (`.oxlintrc.json`-enforced); a `fake` adapter backs the shared contract

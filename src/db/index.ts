@@ -44,6 +44,20 @@ export interface LockHolder {
   readonly state: string | null;
   /** ISO 8601, not a `Date`: see `describeLockHolder`. */
   readonly backendStartedAt: string | null;
+  /**
+   * When this session last changed state — i.e. last ran a query. ISO 8601.
+   *
+   * This is the liveness signal, and it is the reason `describeLockHolder`
+   * reports more than a pid. A holder *existing* proves very little: during
+   * the 2026-08-21 outage a leaked pooler backend held the lock for two hours
+   * with no process behind it, so "somebody holds it" was true the entire time
+   * Anya was down. What discriminates is that a live leader re-asserts every
+   * `LEADERSHIP_REASSERT_MS`, so its `state_change` is always seconds old —
+   * measured on the real deployment: 09:38:44 then 09:39:44, exactly 60s apart.
+   * A stale holder is a leaked lock or a wedged process, either way not a
+   * healthy leader.
+   */
+  readonly lastActivityAt: string | null;
 }
 
 export interface DbHandle {
@@ -219,13 +233,15 @@ export function connect(databaseUrl: string): DbHandle {
           client_addr: string | null;
           state: string | null;
           backend_started_at: string | null;
+          last_activity_at: string | null;
         }[]
       >`
         SELECT
           a.pid,
           host(a.client_addr) AS client_addr,
           a.state,
-          to_json(a.backend_start) #>> '{}' AS backend_started_at
+          to_json(a.backend_start) #>> '{}' AS backend_started_at,
+          to_json(a.state_change) #>> '{}' AS last_activity_at
         FROM pg_locks l
         JOIN pg_stat_activity a ON a.pid = l.pid
         WHERE l.locktype = 'advisory'
@@ -243,6 +259,7 @@ export function connect(databaseUrl: string): DbHandle {
         clientAddr: row.client_addr,
         state: row.state,
         backendStartedAt: row.backend_started_at,
+        lastActivityAt: row.last_activity_at,
       };
     },
     async close(): Promise<void> {

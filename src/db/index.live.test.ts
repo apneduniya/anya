@@ -134,6 +134,14 @@ describe.skipIf(!optedIn || !lockIsFree)("leader election", () => {
     expect(holder?.pid).toBe(leaderPid);
     // ISO 8601, so a log line is unambiguous about the timezone.
     expect(holder?.backendStartedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+
+    // The liveness field `scripts/health-check.ts` reads. It must be a real,
+    // recent timestamp — we queried on this connection moments ago — because a
+    // health check that silently receives `null` degrades to "holder exists",
+    // which is exactly the check that stayed green through the outage.
+    expect(holder?.lastActivityAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    const idleMs = Date.now() - new Date(holder?.lastActivityAt ?? 0).getTime();
+    expect(idleMs).toBeLessThan(60_000);
   });
 
   it("is re-entrant on acquire, and that does not create a second holder", async () => {

@@ -87,6 +87,26 @@ const schema = z.object({
   buildSha: z.string().optional(),
 
   /**
+   * Shell command run by `scripts/health-check.ts` when a check fails, or when
+   * the script itself cannot run. Absent means no alerting, the same
+   * absent-means-disabled posture every other optional credential here takes.
+   *
+   * A command rather than a vendor, deliberately. `health-check.ts`'s own doc
+   * comment refuses to pick an alerting vendor — "adding one without being
+   * asked would be exactly the dependency-without-a-recorded-reason AGENTS.md
+   * warns against" — and that reasoning survives: a `curl` to whatever the
+   * deployment already uses is the operator's choice, made in `.env`, with no
+   * new dependency in this repo.
+   *
+   * The failure text is passed to the command in `ANYA_ALERT_MESSAGE`, never
+   * interpolated into the command string. That is not a style preference: the
+   * message contains a lock holder's client address and other values read out
+   * of the database, and splicing those into a shell string is command
+   * injection with extra steps.
+   */
+  alertCommand: blankAsUnset(z.string().optional()),
+
+  /**
    * All human-facing date arithmetic happens in this zone, never UTC. "T-1 day"
    * means one day before the event *in the chapter's timezone*.
    * See agents/architecture/reconciliation.md case 14.
@@ -550,6 +570,7 @@ function read(env: NodeJS.ProcessEnv) {
     logLevel: env.LOG_LEVEL,
     logPretty: env.LOG_PRETTY,
     buildSha: env.ANYA_BUILD_SHA,
+    alertCommand: env.ANYA_ALERT_COMMAND,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
     mockDatabaseUrl: env.MOCK_DATABASE_URL,
