@@ -121,6 +121,7 @@ function turnInput(senderJid: (typeof jids)[keyof typeof jids]): AgentTurnInput 
     sourceMessageId: null,
     sentAt: new Date(),
     isGroup: false,
+    repliedTo: null,
   };
 }
 
