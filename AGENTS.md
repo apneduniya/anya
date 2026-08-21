@@ -839,10 +839,17 @@ Application layout — **built** vs *planned*:
   enforced access control), nothing else stands between a raw query and every scope-protected row this
   codebase has. Live-tested end to end via `pnpm mock:whatsapp` against real, synced chapter data
   (not a fixture) — confirmed working: group headcount questions, the teach→recall→forget→recall
-  round trip, and recovering a link from a saved workspace note by asking a natural question. Also
-  confirmed, live, that `recall`'s chat-history fan-out and ordinary members' ability to DM Anya at
-  all are both still blocked by the `@lid` bug until that already-merged fix is actually deployed —
-  see `transport/zaileys/index.ts`'s own note and `agent/handle-message.ts`'s `isFromKnownMemberDm`.
+  round trip, and recovering a link from a saved workspace note by asking a natural question. This
+  entry used to end by saying `recall`'s chat-history fan-out and ordinary members' ability to DM
+  Anya at all were "both still blocked by the `@lid` bug until that already-merged fix is actually
+  deployed" — **no longer true as of 2026-08-21**, and left here as a correction rather than
+  silently deleted, since a stale "this is broken" claim is what stops anyone re-testing. The fix
+  (#54, resolving `@lid` participants from Baileys' own `Contact.phoneNumber`) is deployed.
+  Verified in the live journal rather than assumed: 66 `unresolvedLidCount` warnings in the four
+  hours before that deploy, **zero** in the hours since, with the last one at 09:11:46 — 48 seconds
+  before the restart that carried the fix. All three chapter groups (51/8/4 participants) now
+  resolve fully. See `transport/zaileys/index.ts`'s own note and `agent/handle-message.ts`'s
+  `isFromKnownMemberDm`.
 - **`src/tools/roster/`** (added 2026-08-21, alongside `tools/recall/`) - `roster`, one tool for
   structured group/role membership questions ("who's in X", "how many hold role Y"), resolving
   `target` against this chapter's configured groups first (`resolveGroupTargetByLabel`, exact
