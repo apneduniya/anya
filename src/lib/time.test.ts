@@ -19,12 +19,8 @@ describe("time", () => {
   it("treats an overdue checkpoint as stale past its window", () => {
     const scheduled = new Date("2026-09-13T09:00:00Z");
     const sixHours = 6 * 60 * 60 * 1000;
-    expect(isStale(scheduled, new Date("2026-09-13T14:00:00Z"), sixHours)).toBe(
-      false,
-    );
-    expect(isStale(scheduled, new Date("2026-09-16T09:00:00Z"), sixHours)).toBe(
-      true,
-    );
+    expect(isStale(scheduled, new Date("2026-09-13T14:00:00Z"), sixHours)).toBe(false);
+    expect(isStale(scheduled, new Date("2026-09-16T09:00:00Z"), sixHours)).toBe(true);
   });
 
   it("validates timezones", () => {

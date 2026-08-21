@@ -1399,6 +1399,73 @@ Pipedream's own page directly — not used here, and not included in this codeba
 Confirm directly against a real Pipedream invoice or account rep before ever trusting a number for
 this specific line.
 
+## 30. Neon branching — considered and not used for mock-test isolation (verified 2026-08-21)
+
+A real incident (2026-08-20/21, see `scripts/sync-mock-db.ts`'s header) needed `pnpm mock:whatsapp`
+moved off the real production database entirely. Neon's own branching feature was the first
+candidate — verified directly against Neon's own docs and pricing page, not assumed:
+
+- **Branches are genuinely, fully isolated.** Neon's docs state a branch "is isolated from its
+  originating data" via copy-on-write, and writes to a branch are saved as a delta that never
+  reaches the parent — "does not increase load on the parent branch or affect it in any way."
+  <https://neon.com/docs/introduction/branching>
+- **Creation is one CLI command**: `neon branches create` returns a ready-to-use connection string
+  directly in its response. <https://neon.com/docs/guides/branching-neon-cli>
+- **Free-tier limit: 10 branches per project, 0.5 GB storage per project** — confirmed on Neon's own
+  pricing page, not a third-party summary. <https://neon.com/pricing>
+
+**Not used, for one reason: branch storage is shared with the parent project.** A Neon branch
+containing this deployment's real `messages`/`memories` would count against the *same* 0.5 GB/project
+quota `AGENTS.md` already treats as a live, actively-managed constraint (`EMBEDDING_DIMENSIONS` was
+chosen specifically to fit inside it). A full-database branch also means real chat content
+physically exists in a second location — more data than mock testing actually needs, and exactly the
+category of thing this org's confidentiality rules single out. `scripts/sync-mock-db.ts` copies only
+`organizations`/`domains`/`role_tiers`/`contacts`/`directory_profiles`/`chapter_groups`/
+`group_participants`/`role_grants` into a genuinely separate, tiny database instead (a free local
+`pgvector/pgvector:pg17` container by default) — smaller footprint, and portable to any Postgres, not
+Neon-specific. Branching remains the right tool for a different job this codebase doesn't have yet
+(schema-migration testing, a preview deploy per PR) — revisit if one comes up.
+
+## 31. Dead-man's-switch monitoring — healthchecks.io (verified 2026-08-21)
+
+The 2026-08-21 outage went two hours before a human noticed. `scripts/health-check.ts` now covers
+liveness and can run an operator-supplied `ANYA_ALERT_COMMAND`, but that command runs **on the VM**,
+so it is silent in exactly the case it is most needed: the box itself being gone. Closing that needs
+an external service that alerts on the *absence* of a signal. Verified against the vendor's own
+docs and pricing page, not a third-party summary:
+
+- **Free tier ("Hobbyist", $0/month): 20 checks, 100 log entries per check.** Comfortably more than
+  one deployment needs. The next tier, "Supporter" at $5/month, is explicitly the same feature set —
+  a voluntary-support option, not an upgrade; the first tier with real differences is "Business" at
+  $20/month, which adds SMS/WhatsApp credits and email support. <https://healthchecks.io/pricing/>
+- **Ping API**: `https://hc-ping.com/<uuid>` for success, `/<uuid>/fail` for failure, plus `/start`
+  and `/log`. "HEAD, GET, and POST request methods" are all accepted. On POST, "If the request body
+  looks like a UTF-8 string, Healthchecks.io stores the request body (limited to the first 100 kB
+  for each received ping)" — which is why `pingHealthMonitor` POSTs the failure summary rather than
+  sending a bare ping: the monitor's own log then shows *why*, not merely that something broke.
+  <https://healthchecks.io/docs/http_api/>
+- **Rate limit**: "If you ping a check more than 5 times per minute, some of the requests may get
+  rate limited and not recorded to the database," with repeated violations risking an IP block.
+  `anya-health-check.timer` fires every 5 minutes — one ping per run, 25× under the limit.
+  <https://healthchecks.io/docs/http_api/>
+- **Open source, BSD 3-clause, self-hostable.** The official repository states "Healthchecks is
+  licensed under the BSD 3-clause license" and ships "a reference Dockerfile and prebuilt Docker
+  images for every release." <https://github.com/healthchecks/healthchecks>
+
+**Why this vendor.** The last point is the one that decided it, against this codebase's own
+vendor-mortality rule (§21's Proxycurl precedent, and rule 11's "no vendor type crosses a module
+boundary"). Every alternative considered — Better Stack, UptimeRobot, Cronitor — is closed SaaS,
+where the failure mode is the monitoring disappearing and taking the only outage signal with it.
+healthchecks.io being BSD-licensed and self-hostable means the exit path is running the same
+software ourselves, not re-integrating a different vendor. It also costs nothing here in module
+terms: the integration is one `fetch` to a URL from `.env`, no SDK, no dependency, and swapping to
+any other ping-on-success service is a URL change.
+
+**The ping URL is capability-bearing** — anyone holding it can mark the check healthy, which is a
+silent way to disable the alarm. Treated as a credential: it lives only in `.env`, is never logged
+(`pingHealthMonitor` reports the HTTP status, never the URL), and belongs in the rotation list
+alongside every other secret.
+
 ## Sources for platform-policy claims
 
 - Meta Groups API (8 participants, OBA, invite-only, 10k groups/number, 1 Cloud API business

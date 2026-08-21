@@ -34,10 +34,21 @@ export interface BuildInfo {
  * `configuredSha` comes from config (the only reader of `process.env` in this
  * codebase — hence a parameter rather than a lookup here).
  *
- * Deliberately no `package.json` version reported alongside the commit. It is
- * a static `0.1.0` that nothing bumps, so it would distinguish nothing while
- * implying it does — and reading it out of a bundled `dist/` means guessing at
- * a path that moves. The commit is the whole answer.
+ * Deliberately no `package.json` version reported alongside the commit — but
+ * the reason changed on 2026-08-21 and the old one no longer applies, so it is
+ * restated rather than left to rot. It used to be "a static `0.1.0` that
+ * nothing bumps, so it would distinguish nothing while implying it does."
+ * Releases are versioned and tagged now (`v0.2.0` onward), so that is simply
+ * untrue.
+ *
+ * What survives is the part that was always the real argument: the commit is
+ * strictly more precise. A tag resolves to a commit, but a version does not
+ * resolve to anything between releases — every build from the same tag to the
+ * next one reports an identical version while being different code, which is
+ * exactly the drift this module exists to settle. Reading the version out of a
+ * bundled `dist/` also still means guessing at a path that moves; getting it in
+ * honestly needs a build-time `define` plus a separate fallback for `tsx` runs.
+ * Worth doing the day someone needs the version in a log line, not before.
  */
 export function resolveBuildInfo(configuredSha: string | null): BuildInfo {
   if (configuredSha !== null && configuredSha.length > 0) {

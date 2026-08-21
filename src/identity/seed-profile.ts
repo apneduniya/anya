@@ -28,12 +28,7 @@
  */
 import { and, eq, notInArray } from "drizzle-orm";
 import type { Db } from "../db/index.js";
-import {
-  chapterGroups,
-  domains,
-  organizations,
-  roleTiers,
-} from "../db/schema.js";
+import { chapterGroups, domains, organizations, roleTiers } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
 import {
   assertValidRoleTierRanks,
@@ -89,9 +84,7 @@ export async function seedOrganizationProfile(
 ): Promise<SeedResult> {
   assertValidRoleTierRanks(profile);
   const duplicateRanks = findDuplicateRoleTierRanks(profile);
-  const result = await db.transaction((tx) =>
-    seedWithinTransaction(tx, profile),
-  );
+  const result = await db.transaction((tx) => seedWithinTransaction(tx, profile));
   return { ...result, duplicateRanks };
 }
 
@@ -179,8 +172,7 @@ async function seedWithinTransaction(
   // entirely and means "I have nothing to say about groups", so we touch
   // nothing. An explicit `groups: []` is a statement: "no groups", and
   // converges to zero rows like any other value would.
-  if (profile.groups === undefined)
-    return { organization: org, removedGroups: [] };
+  if (profile.groups === undefined) return { organization: org, removedGroups: [] };
 
   // Normalise every JID *before* writing anything. Convergence is a set
   // comparison on this column, so an un-normalised JID doesn't just store
@@ -209,10 +201,7 @@ async function seedWithinTransaction(
     let domainId: string | null = null;
     if (group.domainSlug) {
       const domainRow = await tx.query.domains.findFirst({
-        where: and(
-          eq(domains.organizationId, org.id),
-          eq(domains.slug, group.domainSlug),
-        ),
+        where: and(eq(domains.organizationId, org.id), eq(domains.slug, group.domainSlug)),
       });
       if (!domainRow) {
         throw new Error(

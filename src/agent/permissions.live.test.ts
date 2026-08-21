@@ -129,15 +129,11 @@ afterAll(async () => {
   await handle.db
     .delete(pendingConfirmations)
     .where(inArray(pendingConfirmations.contactJid, jidValues));
-  await handle.db
-    .delete(pipedreamToolCache)
-    .where(eq(pipedreamToolCache.appSlug, "test_app"));
+  await handle.db.delete(pipedreamToolCache).where(eq(pipedreamToolCache.appSlug, "test_app"));
   await handle.db
     .delete(pipedreamConnections)
     .where(eq(pipedreamConnections.organizationId, organizationId));
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, jidValues));
   await handle.close();
 });
@@ -189,12 +185,7 @@ describe("buildPermissionHandler", () => {
     });
     const decision = await handler(toolRequest(readToolName()));
     expect(decision.behavior).toBe("allow");
-    const open = await loadOpenConfirmation(
-      handle.db,
-      fixedClock(now),
-      jids.readAllowed,
-      testChat,
-    );
+    const open = await loadOpenConfirmation(handle.db, fixedClock(now), jids.readAllowed, testChat);
     expect(open).toBeNull();
   });
 
@@ -209,19 +200,12 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
     });
-    const decision = await handler(
-      toolRequest(writeToolName(), { title: "New task" }),
-    );
+    const decision = await handler(toolRequest(writeToolName(), { title: "New task" }));
     expect(decision.behavior).toBe("deny");
     if (decision.behavior === "deny") {
       expect(decision.message).toContain("confirmation");
     }
-    const open = await loadOpenConfirmation(
-      handle.db,
-      fixedClock(now),
-      jids.writeDenied,
-      testChat,
-    );
+    const open = await loadOpenConfirmation(handle.db, fixedClock(now), jids.writeDenied, testChat);
     // Stored qualified, not bare — plan 0003 §5 edge case 6: two Pipedream
     // connections can share a bare tool name, and keying on the bare name
     // would let an approval for one silently unlock the other.
@@ -547,8 +531,6 @@ describe("the confirmation row is readable after the fact", () => {
     // needs it.
     expect(row?.description).not.toContain("memoryId");
     expect(row?.description).not.toContain("abc-123");
-    expect((row?.inputSnapshot as { memoryId?: string } | null)?.memoryId).toBe(
-      "abc-123",
-    );
+    expect((row?.inputSnapshot as { memoryId?: string } | null)?.memoryId).toBe("abc-123");
   });
 });

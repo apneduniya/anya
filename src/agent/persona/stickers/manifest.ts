@@ -59,8 +59,7 @@ function stickerPath(fileName: string): string {
 
 export const STICKER_MANIFEST: Readonly<Record<string, StickerEntry>> = {
   surprised: {
-    description:
-      "Wide-eyed, mouth open — caught off guard by something unexpected.",
+    description: "Wide-eyed, mouth open — caught off guard by something unexpected.",
     path: stickerPath("surprised.webp"),
   },
   content: {
@@ -68,28 +67,23 @@ export const STICKER_MANIFEST: Readonly<Record<string, StickerEntry>> = {
     path: stickerPath("content.webp"),
   },
   excited: {
-    description:
-      "Bright wide eyes, holding something up eagerly — enthusiastic anticipation.",
+    description: "Bright wide eyes, holding something up eagerly — enthusiastic anticipation.",
     path: stickerPath("excited.webp"),
   },
   delighted: {
-    description:
-      "Big open grin, bright eyes — genuinely thrilled about something.",
+    description: "Big open grin, bright eyes — genuinely thrilled about something.",
     path: stickerPath("delighted.webp"),
   },
   amused: {
-    description:
-      "Hand over mouth, eyes closed happily — quietly giggling at something.",
+    description: "Hand over mouth, eyes closed happily — quietly giggling at something.",
     path: stickerPath("amused.webp"),
   },
   smug: {
-    description:
-      "Sly, closed-eye grin — pleased with herself, a little mischievous.",
+    description: "Sly, closed-eye grin — pleased with herself, a little mischievous.",
     path: stickerPath("smug.webp"),
   },
   confused: {
-    description:
-      "Both hands up, puzzled expression — genuinely doesn't understand something.",
+    description: "Both hands up, puzzled expression — genuinely doesn't understand something.",
     path: stickerPath("confused.webp"),
   },
   affectionate: {
@@ -102,18 +96,15 @@ export const STICKER_MANIFEST: Readonly<Record<string, StickerEntry>> = {
     path: stickerPath("mind_reading.webp"),
   },
   determined: {
-    description:
-      "Fist raised, focused expression — resolved to do something, motivated.",
+    description: "Fist raised, focused expression — resolved to do something, motivated.",
     path: stickerPath("determined.webp"),
   },
   cozy: {
-    description:
-      "Hugging a stuffed toy, eyes closed — comforted, settled, at ease.",
+    description: "Hugging a stuffed toy, eyes closed — comforted, settled, at ease.",
     path: stickerPath("cozy.webp"),
   },
   playful: {
-    description:
-      "Sliding around on a couch, small and silly — being goofy, not serious.",
+    description: "Sliding around on a couch, small and silly — being goofy, not serious.",
     path: stickerPath("playful.webp"),
   },
   anticipation: {
@@ -130,33 +121,27 @@ export const STICKER_MANIFEST: Readonly<Record<string, StickerEntry>> = {
     path: stickerPath("shocked.webp"),
   },
   panicked: {
-    description:
-      "Extremely wide, distressed eyes — overwhelmed, close to losing composure.",
+    description: "Extremely wide, distressed eyes — overwhelmed, close to losing composure.",
     path: stickerPath("panicked.webp"),
   },
   annoyed: {
-    description:
-      "Clenched fist, mild frown — grumpy or mildly irritated, not furious.",
+    description: "Clenched fist, mild frown — grumpy or mildly irritated, not furious.",
     path: stickerPath("annoyed.webp"),
   },
   admiring: {
-    description:
-      "Sparkly wide eyes, soft blush — impressed or in awe of something.",
+    description: "Sparkly wide eyes, soft blush — impressed or in awe of something.",
     path: stickerPath("admiring.webp"),
   },
   sneaky: {
-    description:
-      "Peeking with a cheeky grin — up to something a little mischievous.",
+    description: "Peeking with a cheeky grin — up to something a little mischievous.",
     path: stickerPath("sneaky.webp"),
   },
   calm: {
-    description:
-      "Neutral stance, hands together — waiting patiently, nothing urgent.",
+    description: "Neutral stance, hands together — waiting patiently, nothing urgent.",
     path: stickerPath("calm.webp"),
   },
   grateful: {
-    description:
-      "Hands clasped as if praying, soft smile — sincerely thankful.",
+    description: "Hands clasped as if praying, soft smile — sincerely thankful.",
     path: stickerPath("grateful.webp"),
   },
   relaxed: {
@@ -167,9 +152,7 @@ export const STICKER_MANIFEST: Readonly<Record<string, StickerEntry>> = {
 
 export type StickerMood = keyof typeof STICKER_MANIFEST;
 
-export const STICKER_MOODS = Object.keys(
-  STICKER_MANIFEST,
-) as readonly StickerMood[];
+export const STICKER_MOODS = Object.keys(STICKER_MANIFEST) as readonly StickerMood[];
 
 export function isStickerMood(value: string): value is StickerMood {
   return Object.hasOwn(STICKER_MANIFEST, value);

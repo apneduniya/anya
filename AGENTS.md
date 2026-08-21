@@ -66,7 +66,27 @@ Repo root:
   provisioning — plain bash against a plain Debian-family box, not AWS-specific IaC, so it applies
   to ADR 0004's AWS target, ADR 0003's Hetzner fallback, or a later chapter-owned box unchanged);
   `health-check.ts` (`pnpm health-check` — real memory/load/disk via `node:os`/`node:fs`, no new
-  dependency, CD6); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
+  dependency, CD6; **plus liveness and alerting, added 2026-08-21**, because host resources alone
+  demonstrably do not catch an outage — memory/load/disk logged `ok` every five minutes through the
+  entire two-hour one. `evaluateLeadership` is the check that does work, and the two obvious
+  alternatives were rejected on evidence from that outage rather than on taste: `systemctl
+  is-active` was true on most samples (the unit flapped on a 10s restart cycle), and "does the lock
+  have a holder" was true for the whole outage (a leaked pooler backend held it with no process
+  behind it — the state that looks healthiest and is worst). What discriminates is the *holder's
+  last activity*: a live leader re-asserts every 60s, a leaked lock had been idle for hours.
+  `ANYA_ALERT_COMMAND` is the notification hook — a shell command, absent-means-disabled, message
+  passed in `$ANYA_ALERT_MESSAGE` rather than interpolated, since it carries database-sourced
+  values. Deliberately not a vendor: this repo has never chosen one. Deliberately **not** wired to
+  `OnFailure=` on `anya.service` either — under `Restart=on-failure` that unit only reaches
+  `failed` once the start limit is exhausted, so it would have fired three times in eight minutes
+  during the outage while `anya-watchdog` kept clearing it, alerting on the wrong event. The half an on-VM
+  command structurally cannot cover — the VM itself being gone — is `ANYA_HEALTH_PING_URL`, a
+  dead-man's switch pinged on every run (plain URL on success, `/fail` on failure) so the monitor
+  alerts on the *absence* of pings. healthchecks.io, chosen against this codebase's own
+  vendor-mortality rule specifically because it is BSD-licensed and self-hostable, so the exit path
+  is running the same software rather than re-integrating a different vendor — verified limits and
+  sources in `docs/research/platform-research.md` §31. Both values are credentials: the ping URL is
+  capability-bearing (holding it lets anyone mark the check healthy) and is never logged); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
   `broker_credentials` row under a new key inside one transaction with a per-row round-trip check,
   CD5's hardest rotation, live-verified against real Postgres).
 - `deploy/` - **Added 2026-08-14, plan 0005 Phase 7.** systemd unit templates
@@ -78,6 +98,20 @@ Repo root:
 - `vendor/rocky-proxy/` - `@rocky-proxy/{core,claude,claude-cli,codex,sdk}` vendored in full
   (ADR 0010) — unpublished, workspace-only in its own repo, so Anya carries a complete,
   independently-buildable copy rather than depending on the sibling `rocky` repo existing.
+- `viewer/` (ADR 0020, added 2026-08-21) - a local, read-only web UI over Anya's own database:
+  every stored chat rendered like WhatsApp (text/images/video/audio/documents/stickers, retracted
+  messages shown with what they originally said), plus memory records — both scoped to the open
+  chat and, via clicking any sender's name, everything stored about that person across every scope.
+  A fully separate project (its own `package.json`, its own `pnpm install`) rather than a workspace
+  member or a route on the main app — ADR 0001 named "a web dashboard" as the specific trigger for
+  treating something as a second deployable, and this is that trigger firing. `server/` (Hono, bound
+  to `127.0.0.1` only, no write endpoint of any kind) reuses `src/db/schema.ts` and
+  `src/attachments/r2.ts` directly via plain relative imports rather than duplicating either;
+  `web/` is a Vite+React SPA. Reads from either the real `DATABASE_URL` or the mock database
+  (`scripts/sync-mock-db.ts`) via a live-switchable source selector, with an always-visible,
+  loudly-colored banner naming which one is active — the same "mock and real must never be
+  confused" reasoning `scripts/sync-mock-db.ts`'s own incident writeup already established, applied
+  here to a *viewing* tool instead of a *writing* one. See `viewer/README.md`.
 - `.claude/skills/` (plan 0005 Phase 6) - `SKILL.md` files (Claude Code's own Agent Skills
   format — `name`/`description` frontmatter, progressive disclosure), auto-discovered by the
   `claude` CLI from this directory with **no code in this repo doing any loading** — confirmed
@@ -101,7 +135,23 @@ Application layout — **built** vs *planned*:
 
 - **`src/config/`** - Environment schema (zod). The only reader of `process.env`.
 - **`src/lib/`** - Logger, errors, time. Depends on nothing internal.
-- **`src/db/`** - Drizzle schema, migrations, repositories.
+- **`src/db/`** - Drizzle schema, migrations, repositories, and leader election. **Leader election
+  requires a session-stable connection — never a pooler, and never a recycled one.** Two separate
+  defects here caused a two-hour outage on 2026-08-21, both worth knowing before touching
+  `connect()`. First, `DATABASE_URL` pointed at Neon's `-pooler` endpoint (which `.env.example`
+  recommended at the time): `pg_try_advisory_lock` is *session*-scoped, a transaction pooler does
+  not release it when the client disconnects, so it leaked with no process behind it and every
+  restart was refused with "another instance holds leadership" — with no second instance anywhere.
+  Second, and independent of the endpoint, postgres.js defaults `max_lifetime` to 30-60 minutes, so
+  it silently retires a healthy connection on a timer and the lock goes with it; measured directly,
+  the lock simply vanishes from `pg_locks` at the rollover with no error. `connect()` now sets
+  `max_lifetime: null` (what postgres.js's own internal LISTEN connection does, for the same
+  reason). `holdsLeadership()` asks `pg_locks` who holds the key rather than re-calling
+  `pg_try_advisory_lock`, which is re-entrant and so reported health in exactly the case it existed
+  to detect; `describeLockHolder()` names the holder so a refusal is diagnosable;
+  `looksLikeConnectionPooler()` fails the boot on a recognisable pooled URL and is explicitly a net
+  rather than a guarantee (a PgBouncer on 5432 or an RDS Proxy passes it). Ordinary scripts are
+  fine pooled and are not gated — only `src/index.ts` takes the lock.
 - **`src/transport/`** - WhatsApp connection, session persistence, inbound normalisation, outbound
   send. `WhatsAppTransport` port in `types.ts`; the `zaileys` adapter is the only place that
   library may be imported (`.oxlintrc.json`-enforced); a `fake` adapter backs the shared contract
@@ -721,25 +771,28 @@ Application layout — **built** vs *planned*:
   mounts **one server per connection**, never per app — two connections of the same app (a
   member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
   name, or whichever loaded last would silently win.
-- **`src/tools/memory/`** (plan 0001, extended plan 0006) - `whatdoyouknow`/`forget`/`share`/
+- **`src/tools/memory/`** (plan 0001, extended plan 0006) - `forget`/`share`/
   `who_can_see`/`undo_last_change`, all natural-language-invocable (the model calls these as tools;
-  there is no slash command to type). `share` takes `targets` — an array of one or more
+  there is no slash command to type). **`whatdoyouknow` and `who_is` moved out 2026-08-21** into
+  `tools/recall/`'s consolidated `recall` tool (see that entry below) — what remains here is
+  write/audit-shaped, a different question from "search for something." `share` takes `targets` — an
+  array of one or more
   group/person/role targets in a single call (plan 0006 D10), each independently resolved and
   gated (never pre-resolved-and-trusted the way `automations.shareTargets` is), with per-target
   outcomes reported individually rather than collapsed into one pass/fail; it is
   `scope/grants.ts`'s `insertGrant` gated by `memory_promote`; `who_can_see` is its read-side
   counterpart (audit a memory's current audience); `undo_last_change` reverses the most recent
-  grant/scope change. Every row `whatdoyouknow` renders carries a reference id needed for later
+  grant/scope change. Every row `recall`'s `about: "me"` mode renders carries a reference id needed
+  for later
   `forget`/`share`/`who_can_see` calls, but the tool description and the rendered text both
   instruct the model never to read that id aloud or repeat it in a reply — refer to a fact by its
   content instead (plan 0006, closing a real observed failure: a shortened, wrong copy of an id
   quoted into chat propagated into an actual mismatched tool call on a later turn). Started fresh
-  per turn, closed over the real asker's identity — `whatdoyouknow`/`forget` can only ever reach
-  the caller's own rows by construction, not by permission check. Mounted for everyone, no
-  capability gate: self-inspection is a right, not a privilege (`agents/architecture/memory.md` —
-  "if a person cannot inspect their own record, the record should not exist").
-- **`src/tools/archive/`** (chat archive plan) - `search_chat_history`/`send_attachment` over the raw
-  `messages`/`attachments` tables — a group message is visible only to an asker who is **currently a
+  per turn, closed over the real asker's identity — `forget` can only ever reach
+  the caller's own rows by construction, not by permission check.
+- **`src/tools/archive/`** (chat archive plan) - `send_attachment` over the raw
+  `attachments` table. **`search_chat_history` moved out 2026-08-21** into `tools/recall/`'s
+  consolidated `recall` tool — a group message is visible only to an asker who is **currently a
   member of that same group** (`archive/repository.ts`'s `visibilityFor`: `and(isGroup, inArray(
   chatId, asker.groupJids))`, membership read fresh per turn, plus `scope_grants` widening); a DM
   message is visible
@@ -748,8 +801,8 @@ Application layout — **built** vs *planned*:
   DM bypass existed here once and was deliberately removed 2026-08-12 as "the largest privacy surface
   in the system"; this line previously, wrongly, still described that removed bypass as current,
   corrected 2026-08-16 after a capability audit caught the mismatch against `archive/repository.ts`'s
-  own code), enforced regardless of the `ask_chat_history` capability (which gates whether the tool
-  exists at all — every seed profile so far grants it to everyone, a profile convention, not a code
+  own code), enforced regardless of the `ask_chat_history` capability (which gates whether the fan-out
+  runs at all — every seed profile so far grants it to everyone, a profile convention, not a code
   guarantee). **The group half of that sentence was wrong until 2026-08-20** — it read "a group
   message is visible to any asker", which was true only back when a deployment had exactly one group
   and everyone in the org was in it (pre-ADR 0013's `chapter_groups`). It stopped being true the
@@ -761,7 +814,57 @@ Application layout — **built** vs *planned*:
   a reminder that "visible to any asker" phrasing in this file is worth re-checking against
   `visibilityFor` rather than trusted. `send_attachment` retrieves through `attachments/`'s
   `AttachmentStore` port and re-sends
-  via the injected `whatsapp` transport.
+  via the injected `whatsapp` transport, independently re-checking visibility rather than trusting
+  whatever `recall` already showed.
+- **`src/tools/recall/`** (added 2026-08-21) - one general retrieval tool, `recall`, replacing three
+  narrow ones (`whatdoyouknow`, `who_is`, `search_chat_history`) — a real incident showed the cost of
+  the narrow shape directly: asked to check the real group's chat history, Anya could only ever see
+  her own DM with the asker (the `@lid` bug, see `transport/zaileys/index.ts`), and separately, asked
+  a structured membership question ("how many members"), no tool existed that could answer it at all
+  (see `tools/roster/` below). Verified against how comparable systems actually solve this before
+  building anything: OpenClaw exposes one general `memory_search` plus one `sessions_search`; Hermes
+  Agent's memory providers stay in the single digits, one (Holographic) is a *single* tool with
+  sub-operations as parameters rather than separate tools per operation; ElizaOS's entire retrieval
+  surface is three functions; Anthropic's own published tool-design guidance recommends exactly this
+  consolidation. `about` (a person, resolved via `identity/roles-repository.ts`'s
+  `resolvePersonTargetByNameLoose` — tokenized prefix matching, added the same day after live testing
+  against real chapter data showed the exact-match resolver failing on messy, auto-imported display
+  names like "Krish Goenka BTech TIU"; "me"/"yourself" are checked first as deterministic
+  self-referents, never fuzzy-matched) and/or `query` (a topic, fanning out to memory, chat history —
+  gated on `ask_chat_history`, the fan-out only, not the whole tool — and a non-recursive keyword scan
+  of the ambient workspace's top-level files) — give at least one. Never raw store access: every
+  fan-out calls an already scope-checked function (`recallRelevantMemories`, `getRecordForSubject`,
+  `searchArchive`, a workspace read confined to the ambient scope) — a generic raw-SQL tool over
+  Anya's own database was considered and rejected before, since unlike a Pipedream connection (vendor-
+  enforced access control), nothing else stands between a raw query and every scope-protected row this
+  codebase has. Live-tested end to end via `pnpm mock:whatsapp` against real, synced chapter data
+  (not a fixture) — confirmed working: group headcount questions, the teach→recall→forget→recall
+  round trip, and recovering a link from a saved workspace note by asking a natural question. This
+  entry used to end by saying `recall`'s chat-history fan-out and ordinary members' ability to DM
+  Anya at all were "both still blocked by the `@lid` bug until that already-merged fix is actually
+  deployed" — **no longer true as of 2026-08-21**, and left here as a correction rather than
+  silently deleted, since a stale "this is broken" claim is what stops anyone re-testing. The fix
+  (#54, resolving `@lid` participants from Baileys' own `Contact.phoneNumber`) is deployed.
+  Verified in the live journal rather than assumed: 66 `unresolvedLidCount` warnings in the four
+  hours before that deploy, **zero** in the hours since, with the last one at 09:11:46 — 48 seconds
+  before the restart that carried the fix. All three chapter groups (51/8/4 participants) now
+  resolve fully. See `transport/zaileys/index.ts`'s own note and `agent/handle-message.ts`'s
+  `isFromKnownMemberDm`.
+- **`src/tools/roster/`** (added 2026-08-21, alongside `tools/recall/`) - `roster`, one tool for
+  structured group/role membership questions ("who's in X", "how many hold role Y"), resolving
+  `target` against this chapter's configured groups first (`resolveGroupTargetByLabel`, exact
+  case-insensitive match), then its role tiers (matched by slug OR name, since a person asks "core"
+  or "Core Member," not necessarily the exact seeded slug) — refusing to guess, never fuzzy, on a
+  target matching neither or more than one. Deliberately not the narrow "count group members" tool a
+  real question first suggested — a structured count/list is a categorically different question shape
+  from `recall`'s free-text search (`rows.length`, never asked of the model), which is why it's its
+  own tool rather than a third mode folded into `recall`. Universal, no capability gate: a WhatsApp
+  group's own member list is already visible to any member through WhatsApp's native UI, and a role
+  tier's holders are a leadership-structure fact, not a secret this tool would newly expose. `mode:
+  "count"` doesn't need to resolve display names at all, so it works correctly even where `mode:
+  "list"` degrades to raw JIDs — confirmed live: a real 51-member group whose `group_participants`
+  rows are 100% unresolved `@lid` pseudonyms still counts correctly, since counting rows needs no
+  identity resolution.
 - **`src/tools/roles/`** (plan 0001 §6b, plan 0003) - `grant_role`/`revoke_role`/
   `add_or_update_member`, gated behind `manage_roles` at layer 1 (the server isn't mounted at all
   for someone without it, on top of the layer-3 gate every write already has). Every target — a
@@ -921,6 +1024,8 @@ revisit trigger.
 | 0017 | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output (formalizes plan 0004) |
 | 0018 | `ANYA_CREATOR_JIDS`: a real, config-based authority tier strictly above the organiser DM — the same unconditional full-capability bypass, plus immunity from `tools/roles/server.ts`'s rank check the organiser DM structurally lacks (it holds no `role_grants` row to resolve a rank from, so it cannot bootstrap the first role tier through chat; a creator can). `organizations.creatorContacts` stays unchanged and separate — presentation-only, never a capability |
 | 0019 | Capability catalog cleanup: removed 6 keys (`ask_status`, `ask_own_memory`, `ask_insight_summary`, `ask_insight_full`, `notion_write`, `publish_social`) checked nowhere in the running code outside their own definitions; renamed `event_admin` to `organiser_scope` — same key, same effect (organiser-scope memory/workspace visibility only), a name that no longer promises a never-built event-administration tool |
+| 0020 | A chat/memory viewer (`viewer/`) as a second deployable, ADR 0001's own named trigger — a fully separate sibling project, not a pnpm workspace conversion, reusing `src/db/schema.ts`/`src/attachments/r2.ts` via plain relative imports, no write endpoint of any kind |
+| 0021 | Consolidate `whatdoyouknow`/`who_is`/`search_chat_history` into two general tools, `recall` + `roster`, matching how OpenClaw/Hermes/ElizaOS shape retrieval — never raw store access; `recall`'s `about` gets a new tokenized-prefix loose resolver, kept separate from the exact-match resolver `grant_role`/`revoke_role` still use |
 
 ## Core Architectural Rules
 

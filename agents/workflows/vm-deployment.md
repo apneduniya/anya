@@ -16,7 +16,15 @@ nothing below should need to change based on which of those it actually is.
   not on whoever administers the host. Tell them before it runs, not after.
 - **Postgres (Neon) already exists and its connection string is in hand.** Nothing about
   provisioning creates a database — ADR 0004 constraint 1 keeps Postgres external on purpose, so
-  the VM stays genuinely disposable.
+  the VM stays genuinely disposable. **Use the DIRECT endpoint, not the `-pooler` one** — leader
+  election takes a session-scoped advisory lock, and a transaction pooler does not release it when
+  the client disconnects, so a pooled `DATABASE_URL` leaks the lock permanently and nothing can
+  start again (a real two-hour outage, 2026-08-21). `src/index.ts` refuses to boot on a URL it can
+  *recognise* as pooled — Neon's `-pooler` host, a `.pooler.` host, port 6432 or 6543 — so those
+  fail loudly at startup naming this line instead of flapping. **That check is a net, not a
+  guarantee**: a PgBouncer on the default 5432, an RDS Proxy, or any pooler whose hostname does not
+  advertise itself passes it and boots. Read `src/db/index.ts`'s module comment before assuming
+  you are covered by the check rather than by this line being right.
 - **Decide the model provider before you provision, because it changes what "done" means.** With
   `ANTHROPIC_API_KEY` blank, this deployment can only reply through a real `claude` CLI
   subscription session, and `resolveDefaultProvider` (`src/agent/rocky/index.ts`) throws
@@ -198,7 +206,7 @@ login didn't land where the probe looks.
    instance itself, not with Anya.
 2. Start it:
    ```
-   sudo systemctl start anya.service anya-health-check.timer
+   sudo systemctl start anya.service anya-health-check.timer anya-watchdog.timer
    sudo journalctl -u anya.service -f
    ```
 3. **If this is a genuinely first pairing** (no existing `.wa-session/` carried over — see

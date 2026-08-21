@@ -56,12 +56,9 @@ const GOLDEN_VECTORS: readonly {
 ];
 
 describe("computeZaileysUniqueId — golden vectors captured from the real vendor code", () => {
-  it.each(GOLDEN_VECTORS)(
-    "matches zaileys' own output for $key",
-    ({ key, expected }) => {
-      expect(computeZaileysUniqueId(key)).toBe(expected);
-    },
-  );
+  it.each(GOLDEN_VECTORS)("matches zaileys' own output for $key", ({ key, expected }) => {
+    expect(computeZaileysUniqueId(key)).toBe(expected);
+  });
 });
 
 describe("computeZaileysUniqueId", () => {

@@ -13,6 +13,8 @@ import {
   qualifyMcpTool,
   ARCHIVE_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
+  RECALL_TOOL_NAMES,
+  ROSTER_TOOL_NAMES,
   resolveDisallowedBuiltinTools,
 } from "./capabilities.js";
 import { checkPendingConfirmation } from "./confirmation.js";
@@ -23,10 +25,7 @@ import { computeTranscriptionCostUsd } from "../usage/pricing.js";
 import { WHISPER_1_RATE_PER_MINUTE_USD } from "../voice/index.js";
 import type { Transcriber } from "../voice/index.js";
 import { updateMessageBody } from "../transport/index.js";
-import {
-  loadGroupMemberships,
-  loadHeldRoleTierIds,
-} from "../identity/index.js";
+import { loadGroupMemberships, loadHeldRoleTierIds } from "../identity/index.js";
 import { deriveTurnScope } from "../scope/index.js";
 import {
   assembleContext,
@@ -38,21 +37,14 @@ import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
+import { classifyRecallTool } from "../tools/recall/tool-classification.js";
+import { classifyRosterTool } from "../tools/roster/tool-classification.js";
 import { buildSystemPrompt, loadPersona } from "./persona/index.js";
 import { checkClaudePermissionMode } from "./rocky/index.js";
 import type { SessionFactory } from "./rocky/index.js";
-import {
-  buildRetractInstruction,
-  extractRetractMarker,
-} from "./retract-marker.js";
-import {
-  extractStickerMarker,
-  buildStickerInstruction,
-} from "./sticker-marker.js";
-import {
-  buildBubbleInstruction,
-  extractBubbleMarkers,
-} from "./bubble-marker.js";
+import { buildRetractInstruction, extractRetractMarker } from "./retract-marker.js";
+import { extractStickerMarker, buildStickerInstruction } from "./sticker-marker.js";
+import { buildBubbleInstruction, extractBubbleMarkers } from "./bubble-marker.js";
 import {
   buildExpressionDirective,
   capEmojiDensity,
@@ -76,6 +68,16 @@ import {
   startMemoryToolServer,
   type MemoryToolServerHandle,
 } from "../tools/memory/server.js";
+import {
+  RECALL_MCP_SERVER_NAME,
+  startRecallToolServer,
+  type RecallToolServerHandle,
+} from "../tools/recall/server.js";
+import {
+  ROSTER_MCP_SERVER_NAME,
+  startRosterToolServer,
+  type RosterToolServerHandle,
+} from "../tools/roster/server.js";
 import {
   ROLES_MCP_SERVER_NAME,
   ROLES_TOOL_NAMES,
@@ -184,7 +186,7 @@ export interface RunTurnDeps {
    * `connect_app`: a Pipedream connect link is capability-bearing and must
    * reach the connector's own DM directly, never by way of the model's own
    * reply text (plan 0003 §5, edge case 4). `null` disables both of those
-   * tools for this turn (`search_chat_history` still works) rather than
+   * tools for this turn (`recall` still works) rather than
    * failing the turn. */
   readonly whatsapp: Pick<
     WhatsAppTransport,
@@ -232,9 +234,7 @@ export interface RunTurnDeps {
    * cannot install, log out of, or safely assume a particular shape for —
    * same reasoning as `agent/rocky/index.ts`'s own injectable
    * `checkPermissionMode` parameter on `resolveDefaultProvider`. */
-  readonly checkClaudePermissionMode?:
-    | typeof checkClaudePermissionMode
-    | undefined;
+  readonly checkClaudePermissionMode?: typeof checkClaudePermissionMode | undefined;
   /** `config.whatsapp.sessionDir` — the dedicated SIM's live login, on disk.
    * Only real consumer today is `exec-sandbox.ts`'s deny list (2026-08-19):
    * `resolveExecSandbox` needs the *actual* configured path, not a
@@ -426,10 +426,7 @@ async function resolveVoiceNote(
     log.debug("voice: no transcriber configured — declining to transcribe");
     return { kind: "failed" };
   }
-  if (
-    voiceNote.sizeBytes !== null &&
-    voiceNote.sizeBytes > MAX_VOICE_NOTE_BYTES
-  ) {
+  if (voiceNote.sizeBytes !== null && voiceNote.sizeBytes > MAX_VOICE_NOTE_BYTES) {
     log.info(
       { sizeBytes: voiceNote.sizeBytes, maxBytes: MAX_VOICE_NOTE_BYTES },
       "voice: declined to transcribe — voice note exceeded the length cap",
@@ -442,10 +439,7 @@ async function resolveVoiceNote(
     log.warn("voice: transcription call returned no result");
     return { kind: "failed" };
   }
-  log.debug(
-    { durationSeconds: result.durationSeconds },
-    "voice: transcription succeeded",
-  );
+  log.debug({ durationSeconds: result.durationSeconds }, "voice: transcription succeeded");
   return {
     kind: "transcribed",
     text: result.text,
@@ -453,10 +447,7 @@ async function resolveVoiceNote(
   };
 }
 
-export async function runTurn(
-  deps: RunTurnDeps,
-  input: AgentTurnInput,
-): Promise<AgentTurnResult> {
+export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise<AgentTurnResult> {
   // Plan 0005 Phase 8 (voice-note transcription) — resolved first, before
   // even the confirmation check below, because "yes go ahead" said as a
   // voice note must be classifiable exactly like the typed version, and
@@ -499,23 +490,19 @@ export async function runTurn(
     };
   }
   const effectiveText =
-    voiceNoteOutcome.kind === "transcribed"
-      ? voiceNoteOutcome.text
-      : input.text;
+    voiceNoteOutcome.kind === "transcribed" ? voiceNoteOutcome.text : input.text;
   if (voiceNoteOutcome.kind === "transcribed") {
     // Best-effort, same posture as every other archival/ledger write in this
     // file: a failure here must never fail a turn that otherwise succeeds.
     if (input.sourceMessageId !== null) {
-      await updateMessageBody(
-        deps.db,
-        input.sourceMessageId,
-        voiceNoteOutcome.text,
-      ).catch((err: unknown) => {
-        deps.log.error(
-          { err, senderJid: input.senderJid },
-          "voice: failed to persist the transcript back onto the archived message row",
-        );
-      });
+      await updateMessageBody(deps.db, input.sourceMessageId, voiceNoteOutcome.text).catch(
+        (err: unknown) => {
+          deps.log.error(
+            { err, senderJid: input.senderJid },
+            "voice: failed to persist the transcript back onto the archived message row",
+          );
+        },
+      );
     }
     if (deps.organizationId !== null) {
       await recordUsage(deps.db, {
@@ -571,12 +558,7 @@ export async function runTurn(
   const roleTierIds =
     deps.organizationId === null
       ? new Set<string>()
-      : await loadHeldRoleTierIds(
-          deps.db,
-          deps.organizationId,
-          input.senderJid,
-          deps.log,
-        );
+      : await loadHeldRoleTierIds(deps.db, deps.organizationId, input.senderJid, deps.log);
 
   // Re-checked here, every turn, not only once at boot
   // (`agent/rocky/index.ts`'s `resolveDefaultProvider`) — added 2026-08-19,
@@ -603,9 +585,9 @@ export async function runTurn(
   if (deps.provider === "claude-cli") {
     let permissionCheck: ReturnType<typeof checkClaudePermissionMode>;
     try {
-      permissionCheck = (
-        deps.checkClaudePermissionMode ?? checkClaudePermissionMode
-      )(deps.claudeConfigDir);
+      permissionCheck = (deps.checkClaudePermissionMode ?? checkClaudePermissionMode)(
+        deps.claudeConfigDir,
+      );
     } catch (err: unknown) {
       deps.log.error(
         { err, senderJid: input.senderJid },
@@ -747,9 +729,9 @@ export async function runTurn(
   // that hadn't existed for days.
   //
   // Safe by construction rather than by permission: `callerJid` is closed over,
-  // so `whatdoyouknow` and `forget` can only ever reach the caller's own rows;
-  // the room filter decides what may be read out here; and `share` of someone
-  // else's row still needs `memory_promote`, passed separately below.
+  // so `forget` can only ever reach the caller's own rows; the room filter
+  // decides what may be read out here; and `share` of someone else's row
+  // still needs `memory_promote`, passed separately below.
   let memoryServer: MemoryToolServerHandle | null = null;
   try {
     memoryServer = await startMemoryToolServer({
@@ -770,9 +752,6 @@ export async function runTurn(
       // mechanism, so this reuses that key rather than minting a second one
       // for one concept.
       hasShareCapability: input.capabilities.has("memory_promote"),
-      // `who_is` reuses the exact same rapport gate `agent/context.ts`'s own
-      // `recallRelevantMemories` call already applies — same capability key.
-      hasRapportCapability: input.capabilities.has("ask_rapport_memory"),
     });
   } catch (err: unknown) {
     deps.log.error(
@@ -808,12 +787,64 @@ export async function runTurn(
     }
   }
 
+  // `recall` — one consolidated retrieval tool replacing `whatdoyouknow`/
+  // `who_is`/`search_chat_history` (2026-08-21, see `tools/recall/server.ts`'s
+  // own header for the real incident and the research behind consolidating
+  // rather than adding a fourth narrow tool). Mounted unconditionally, same
+  // "self-inspection is a right" posture the old `whatdoyouknow` had — its
+  // chat-history fan-out is what stays gated on `ask_chat_history`, checked
+  // internally rather than by omitting the whole tool.
+  let recallServer: RecallToolServerHandle | null = null;
+  try {
+    recallServer = await startRecallToolServer({
+      db: deps.db,
+      callerJid: input.senderJid,
+      asker: {
+        jid: input.senderJid,
+        isOrganiser: input.capabilities.has("organiser_scope"),
+        groupJids,
+        roleTierIds,
+      },
+      organizationId: deps.organizationId,
+      turn: turnScope,
+      hasRapportCapability: input.capabilities.has("ask_rapport_memory"),
+      hasChatHistoryCapability: input.capabilities.has("ask_chat_history"),
+      workspaceBaseDir: deps.workspaceBaseDir,
+      workspaceQuotaBytes: deps.workspaceQuotaBytes,
+      embedder: deps.embedder,
+      log: deps.log,
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, senderJid: input.senderJid },
+      "agent: failed to start the per-turn recall tool server — continuing without it",
+    );
+  }
+
+  // `roster` — structured group/role questions, universal for the same
+  // reason `recall`'s `about` mode is (a WhatsApp group's own member list is
+  // already visible to any member through WhatsApp's native UI; a role
+  // tier's holders are a leadership-structure fact, not a secret this tool
+  // would newly expose). See `tools/roster/server.ts`'s own header.
+  let rosterServer: RosterToolServerHandle | null = null;
+  try {
+    rosterServer = await startRosterToolServer({
+      db: deps.db,
+      organizationId: deps.organizationId,
+      log: deps.log,
+    });
+  } catch (err: unknown) {
+    deps.log.error(
+      { err, senderJid: input.senderJid },
+      "agent: failed to start the per-turn roster tool server — continuing without it",
+    );
+  }
+
   // Gated on `manage_roles` at layer 1 (server omission) — someone with no
   // role-management authority at all never even sees these tools exist,
   // which is stronger than layer 3 alone and matches how every other
   // capability-gated server here behaves.
-  let rolesServer: Awaited<ReturnType<typeof startRolesToolServer>> | null =
-    null;
+  let rolesServer: Awaited<ReturnType<typeof startRolesToolServer>> | null = null;
   if (input.capabilities.has("manage_roles") && deps.organizationId !== null) {
     try {
       rolesServer = await startRolesToolServer({
@@ -841,9 +872,7 @@ export async function runTurn(
   // organization_id` is NOT NULL) — absent either, this degrades to "the
   // tool doesn't exist this turn," the same posture the Pipedream session
   // tools above already take.
-  let connectionsServer: Awaited<
-    ReturnType<typeof startConnectionsToolServer>
-  > | null = null;
+  let connectionsServer: Awaited<ReturnType<typeof startConnectionsToolServer>> | null = null;
   if (deps.pipedream !== null && deps.organizationId !== null) {
     try {
       connectionsServer = await startConnectionsToolServer({
@@ -871,9 +900,7 @@ export async function runTurn(
   // owner's real, freshly-resolved capabilities at firing time, never
   // elevated). The one real gate is `create_automation`'s own write
   // classification — the single confirmation this whole feature has.
-  let automationsServer: Awaited<
-    ReturnType<typeof startAutomationsToolServer>
-  > | null = null;
+  let automationsServer: Awaited<ReturnType<typeof startAutomationsToolServer>> | null = null;
   if (deps.organizationId !== null) {
     try {
       automationsServer = await startAutomationsToolServer({
@@ -899,9 +926,7 @@ export async function runTurn(
   // person is *which* scope's workspace they can reach, enforced inside the
   // server itself (`canAccessWorkspace`, checked per call, per target
   // scope), not whether the tool exists at all.
-  let workspaceServer: Awaited<
-    ReturnType<typeof startWorkspaceToolServer>
-  > | null = null;
+  let workspaceServer: Awaited<ReturnType<typeof startWorkspaceToolServer>> | null = null;
   try {
     workspaceServer = await startWorkspaceToolServer({
       db: deps.db,
@@ -932,8 +957,7 @@ export async function runTurn(
   // asker cannot reach this turn's ambient workspace at all
   // (`canAccessWorkspace`) — same "the tool just doesn't exist this turn"
   // posture as the archive server's capability gate above.
-  let browserServer: Awaited<ReturnType<typeof startBrowserToolServer>> | null =
-    null;
+  let browserServer: Awaited<ReturnType<typeof startBrowserToolServer>> | null = null;
   if (deps.browserEnabled) {
     try {
       browserServer = await startBrowserToolServer({
@@ -973,6 +997,22 @@ export async function runTurn(
           [ARCHIVE_MCP_SERVER_NAME]: {
             type: "http" as const,
             url: archiveServer.url,
+          },
+        }
+      : {}),
+    ...(recallServer
+      ? {
+          [RECALL_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: recallServer.url,
+          },
+        }
+      : {}),
+    ...(rosterServer
+      ? {
+          [ROSTER_MCP_SERVER_NAME]: {
+            type: "http" as const,
+            url: rosterServer.url,
           },
         }
       : {}),
@@ -1022,9 +1062,7 @@ export async function runTurn(
   // handler below both need the same value, and deriving it twice would
   // risk the two drifting (e.g. one reading `turnScope` before a later
   // reassignment this file doesn't have yet, but might).
-  const browserAmbientScope = browserServer
-    ? ambientWorkspaceScope(turnScope)
-    : null;
+  const browserAmbientScope = browserServer ? ambientWorkspaceScope(turnScope) : null;
   // Plan 0005 Phase 4 — `Bash` is re-enabled (removed from `disallowedTools`)
   // only for a turn holding `use_shell`, and only ever with a real,
   // enabled sandbox attached; see `exec-sandbox.ts`'s own header for why
@@ -1053,6 +1091,8 @@ export async function runTurn(
       senderJid: input.senderJid,
       memoryServer: memoryServer !== null,
       archiveServer: archiveServer !== null,
+      recallServer: recallServer !== null,
+      rosterServer: rosterServer !== null,
       rolesServer: rolesServer !== null,
       connectionsServer: connectionsServer !== null,
       automationsServer: automationsServer !== null,
@@ -1083,6 +1123,18 @@ export async function runTurn(
     ? ARCHIVE_TOOL_NAMES.map((name) => ({
         qualified: qualifyMcpTool(ARCHIVE_MCP_SERVER_NAME, name),
         classification: classifyArchiveTool(name),
+      }))
+    : [];
+  const recallTools = recallServer
+    ? RECALL_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(RECALL_MCP_SERVER_NAME, name),
+        classification: classifyRecallTool(name),
+      }))
+    : [];
+  const rosterTools = rosterServer
+    ? ROSTER_TOOL_NAMES.map((name) => ({
+        qualified: qualifyMcpTool(ROSTER_MCP_SERVER_NAME, name),
+        classification: classifyRosterTool(name),
       }))
     : [];
   const rolesTools = rolesServer
@@ -1119,6 +1171,8 @@ export async function runTurn(
   const selfHostedTools = [
     ...memoryTools,
     ...archiveTools,
+    ...recallTools,
+    ...rosterTools,
     ...rolesTools,
     ...connectionsTools,
     ...automationsTools,
@@ -1145,9 +1199,7 @@ export async function runTurn(
     // ask about it would only add a round trip to an action whose whole point is
     // not waiting.
     ...selfHostedTools
-      .filter(
-        (t) => t.classification === "read" || t.classification === "immediate",
-      )
+      .filter((t) => t.classification === "read" || t.classification === "immediate")
       .map((t) => t.qualified),
   ];
 
@@ -1159,10 +1211,7 @@ export async function runTurn(
   // the actual guarantee; this directive is a courtesy so the model's own
   // reasoning stays coherent about what's available (see
   // `expression-cooldown.ts`'s doc comment).
-  const recentAnyaMessages = await loadRecentAnyaMessages(
-    deps.db,
-    input.chatId,
-  );
+  const recentAnyaMessages = await loadRecentAnyaMessages(deps.db, input.chatId);
   const expressionBudget = computeExpressionBudget(recentAnyaMessages);
   const systemPrompt = [
     buildSystemPrompt(persona, "chat"),
@@ -1255,9 +1304,7 @@ export async function runTurn(
   // provider because `"claude"` (the *other* registered provider) is the
   // direct API-key path and legitimately needs this key.
   const sessionEnv = {
-    ...(deps.claudeConfigDir
-      ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir }
-      : {}),
+    ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
     ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     ...(execSandbox?.env ?? {}),
   };
@@ -1279,16 +1326,12 @@ export async function runTurn(
     // only ever attached for a turn holding `use_shell`. See
     // `exec-sandbox.ts` and the vendor patch that wires this through
     // (`vendor/rocky-proxy/README.md`'s patch-tracking section).
-    ...(execSandbox
-      ? { providerOptions: { settings: execSandbox.settings } }
-      : {}),
+    ...(execSandbox ? { providerOptions: { settings: execSandbox.settings } } : {}),
   };
 
-  const session = await deps.sessionFactory.createSession(
-    deps.provider,
-    sessionOptions,
-    { onPermission },
-  );
+  const session = await deps.sessionFactory.createSession(deps.provider, sessionOptions, {
+    onPermission,
+  });
   const usedProvider = deps.provider;
 
   const state: {
@@ -1378,6 +1421,18 @@ export async function runTurn(
         "agent: failed to close the per-turn archive tool server",
       );
     });
+    await recallServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn recall tool server",
+      );
+    });
+    await rosterServer?.close().catch((err: unknown) => {
+      deps.log.error(
+        { err, senderJid: input.senderJid },
+        "agent: failed to close the per-turn roster tool server",
+      );
+    });
     await rolesServer?.close().catch((err: unknown) => {
       deps.log.error(
         { err, senderJid: input.senderJid },
@@ -1442,11 +1497,8 @@ export async function runTurn(
   // Both markers stripped from the same raw text. Order does not matter — each
   // matches its own pattern — but they must both run, or an unstripped marker
   // reaches the chat as literal `[[...]]` noise.
-  const { text: stickerStripped, sticker: rawSticker } = extractStickerMarker(
-    state.text,
-  );
-  const { text: retractStripped, retract } =
-    extractRetractMarker(stickerStripped);
+  const { text: stickerStripped, sticker: rawSticker } = extractStickerMarker(state.text);
+  const { text: retractStripped, retract } = extractRetractMarker(stickerStripped);
 
   // The hard backstop — applied regardless of whether the model actually
   // heeded `buildExpressionDirective`'s pre-generation directive above. This,
@@ -1513,9 +1565,7 @@ export async function runTurn(
   const appendedSuffix = memoryNote + usageNote;
   let replySegments: readonly string[] | null;
   if (text.length > 0) {
-    const bubbles = deps.multiBubbleEnabled
-      ? extractBubbleMarkers(text)
-      : [text];
+    const bubbles = deps.multiBubbleEnabled ? extractBubbleMarkers(text) : [text];
     replySegments = bubbles.map((bubble, i) =>
       i === bubbles.length - 1 ? bubble + appendedSuffix : bubble,
     );

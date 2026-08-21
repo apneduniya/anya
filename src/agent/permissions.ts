@@ -12,11 +12,7 @@
  * which a `PermissionRequest` has no access to.
  */
 import type { PermissionDecision, PermissionRequest } from "@rocky-proxy/sdk";
-import {
-  mcpServerNameOf,
-  pipedreamConnectionIdOf,
-  unqualifyMcpTool,
-} from "./capabilities.js";
+import { mcpServerNameOf, pipedreamConnectionIdOf, unqualifyMcpTool } from "./capabilities.js";
 import {
   createPendingConfirmation,
   loadApprovedConfirmation,
@@ -27,6 +23,10 @@ import { ARCHIVE_MCP_SERVER_NAME } from "../tools/archive/server.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
+import { RECALL_MCP_SERVER_NAME } from "../tools/recall/server.js";
+import { classifyRecallTool } from "../tools/recall/tool-classification.js";
+import { ROSTER_MCP_SERVER_NAME } from "../tools/roster/server.js";
+import { classifyRosterTool } from "../tools/roster/tool-classification.js";
 import { ROLES_MCP_SERVER_NAME } from "../tools/roles/server.js";
 import { classifyRolesTool } from "../tools/roles/tool-classification.js";
 import { CONNECTIONS_MCP_SERVER_NAME } from "../tools/connections/server.js";
@@ -170,10 +170,7 @@ function sortKeysDeep(value: unknown): unknown {
  * `postTo.label` are untouched, since `withoutDescriptiveFields` only ever
  * deletes a key at the object's own top level, never recursively.
  */
-const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set([
-  "reason",
-  "label",
-]);
+const DESCRIPTIVE_ONLY_FIELDS: ReadonlySet<string> = new Set(["reason", "label"]);
 
 function withoutDescriptiveFields(input: unknown): unknown {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -185,10 +182,7 @@ function withoutDescriptiveFields(input: unknown): unknown {
 }
 
 function inputsMatch(a: unknown, b: unknown): boolean {
-  return (
-    canonicalJson(withoutDescriptiveFields(a)) ===
-    canonicalJson(withoutDescriptiveFields(b))
-  );
+  return canonicalJson(withoutDescriptiveFields(a)) === canonicalJson(withoutDescriptiveFields(b));
 }
 
 const MAX_ARG_CHARS = 120;
@@ -229,9 +223,7 @@ function summariseInput(input: unknown): string | null {
     const rendered = String(value);
     parts.push(
       `${key}=${
-        rendered.length > MAX_ARG_CHARS
-          ? `${rendered.slice(0, MAX_ARG_CHARS)}…`
-          : rendered
+        rendered.length > MAX_ARG_CHARS ? `${rendered.slice(0, MAX_ARG_CHARS)}…` : rendered
       }`,
     );
   }
@@ -308,8 +300,8 @@ async function decide(
     // — falling through to Notion's classifier for an unrecognised memory
     // or archive tool name would default it to "write" (ADR 0011 §4's own
     // safe default for an *unreviewed* name), silently gating a harmless
-    // read like `whatdoyouknow` or `search_chat_history` behind a
-    // confirmation prompt it never needed.
+    // read like `recall` or `roster` behind a confirmation prompt it never
+    // needed.
     //
     // `Bash` is checked first and separately: it's Claude Code's own native
     // tool, not one of this codebase's qualified `mcp__server__tool` names,
@@ -326,36 +318,40 @@ async function decide(
           ? classifyMemoryTool(bareToolName)
           : serverName === ARCHIVE_MCP_SERVER_NAME
             ? classifyArchiveTool(bareToolName)
-            : serverName === ROLES_MCP_SERVER_NAME
-              ? classifyRolesTool(bareToolName)
-              : serverName === CONNECTIONS_MCP_SERVER_NAME
-                ? classifyConnectionsTool(bareToolName)
-                : serverName === AUTOMATIONS_MCP_SERVER_NAME
-                  ? classifyAutomationsTool(bareToolName)
-                  : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
-                    ? classifyAutomationOutputTool(bareToolName)
-                    : serverName === WORKSPACE_MCP_SERVER_NAME
-                      ? classifyWorkspaceTool(bareToolName)
-                      : serverName === BROWSER_MCP_SERVER_NAME
-                        ? classifyBrowserTool(
-                            bareToolName,
-                            // Unreachable in practice: `permittedTools` only
-                            // ever contains a browser-server tool when the
-                            // server actually mounted, which requires this to
-                            // be non-null (`turn.ts` only sets it once
-                            // `startBrowserToolServer` returned a handle). A
-                            // thrown error here is caught by this handler's
-                            // own outer try/catch and denies the call, so a
-                            // safe "write" fallback costs nothing either way.
-                            deps.browserAmbientScope ?? {
-                              kind: "internal" as const,
-                            },
-                          )
-                        : await classifyPipedreamRequest(
-                            deps.db,
-                            request.toolName,
-                            bareToolName,
-                          );
+            : serverName === RECALL_MCP_SERVER_NAME
+              ? classifyRecallTool(bareToolName)
+              : serverName === ROSTER_MCP_SERVER_NAME
+                ? classifyRosterTool(bareToolName)
+                : serverName === ROLES_MCP_SERVER_NAME
+                  ? classifyRolesTool(bareToolName)
+                  : serverName === CONNECTIONS_MCP_SERVER_NAME
+                    ? classifyConnectionsTool(bareToolName)
+                    : serverName === AUTOMATIONS_MCP_SERVER_NAME
+                      ? classifyAutomationsTool(bareToolName)
+                      : serverName === AUTOMATION_OUTPUT_MCP_SERVER_NAME
+                        ? classifyAutomationOutputTool(bareToolName)
+                        : serverName === WORKSPACE_MCP_SERVER_NAME
+                          ? classifyWorkspaceTool(bareToolName)
+                          : serverName === BROWSER_MCP_SERVER_NAME
+                            ? classifyBrowserTool(
+                                bareToolName,
+                                // Unreachable in practice: `permittedTools` only
+                                // ever contains a browser-server tool when the
+                                // server actually mounted, which requires this to
+                                // be non-null (`turn.ts` only sets it once
+                                // `startBrowserToolServer` returned a handle). A
+                                // thrown error here is caught by this handler's
+                                // own outer try/catch and denies the call, so a
+                                // safe "write" fallback costs nothing either way.
+                                deps.browserAmbientScope ?? {
+                                  kind: "internal" as const,
+                                },
+                              )
+                            : await classifyPipedreamRequest(
+                                deps.db,
+                                request.toolName,
+                                bareToolName,
+                              );
     if (classification === "read" || classification === "immediate") {
       // `immediate` is mutating but ungated on purpose — see
       // `tools/memory/tool-classification.ts`. Logged rather than waved through
@@ -418,12 +414,7 @@ async function decide(
         // the guarded update both could read the same approved row and both
         // proceed — one human "yes", two real writes. `resolveConfirmation`
         // returns false for the loser, which falls through to asking again.
-        const consumed = await resolveConfirmation(
-          deps.db,
-          deps.clock,
-          approved.id,
-          "consumed",
-        );
+        const consumed = await resolveConfirmation(deps.db, deps.clock, approved.id, "consumed");
         if (consumed) {
           deps.log.info(
             { toolName: bareToolName, senderJid: deps.senderJid },

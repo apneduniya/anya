@@ -80,9 +80,9 @@ describe("openWorkspaceStore", () => {
     const store = openWorkspaceStore(baseDir, 1024 * 1024, {
       kind: "organisers",
     });
-    await expect(
-      store.put("../../escaped.txt", Buffer.from("x")),
-    ).rejects.toThrow(WorkspacePathViolationError);
+    await expect(store.put("../../escaped.txt", Buffer.from("x"))).rejects.toThrow(
+      WorkspacePathViolationError,
+    );
   });
 
   it("rejects reading through a symlink created inside the workspace that points outside it", async () => {
@@ -102,9 +102,7 @@ describe("openWorkspaceStore", () => {
     // needs real symlink resolution, not just path normalisation, and it's
     // the whole reason `realPathEscapesRoot` exists rather than a bare
     // `path.resolve`+`startsWith` check.
-    await expect(store.get("escape-link")).rejects.toThrow(
-      WorkspacePathViolationError,
-    );
+    await expect(store.get("escape-link")).rejects.toThrow(WorkspacePathViolationError);
   });
 
   it("rejects writing through a symlink created inside the workspace that points outside it (leaf, not just parent)", async () => {
@@ -147,9 +145,7 @@ describe("openWorkspaceStore", () => {
       kind: "private",
       ownerJid: toJid(`919876500${randomUUID().slice(0, 3)}@s.whatsapp.net`),
     });
-    await expect(
-      store.put("exact.txt", Buffer.alloc(10)),
-    ).resolves.toBeUndefined();
+    await expect(store.put("exact.txt", Buffer.alloc(10))).resolves.toBeUndefined();
   });
 
   it("reports usage across nested files, not just the top level", async () => {

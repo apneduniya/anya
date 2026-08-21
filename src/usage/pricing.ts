@@ -78,10 +78,7 @@ export interface TokenUsageForCost {
  * sites currently report a cache-write count separately from input tokens,
  * so there is nothing to bill at that rate yet rather than a number
  * invented to fill the gap. */
-export function computeTokenCostUsd(
-  usage: TokenUsageForCost,
-  rates: TokenRates,
-): number {
+export function computeTokenCostUsd(usage: TokenUsageForCost, rates: TokenRates): number {
   const inputCost = (usage.inputTokens / 1_000_000) * rates.inputPerMTok;
   const outputCost = (usage.outputTokens / 1_000_000) * rates.outputPerMTok;
   const cacheCost =

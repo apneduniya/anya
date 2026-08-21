@@ -54,6 +54,10 @@ a reason; "requires a Temporal server plus Elasticsearch on a 4 GB VM (§10)" is
 | [0015](0015-unified-scope-and-grants-model.md) | One visibility vocabulary (`src/scope/`) for every resource — `TurnScope`/`ResourceScope`/`GrantSubject`, `visibleTo` as the one predicate, `insertGrant`/`canShare` as the one share path — replacing three hand-written, already-drifted copies of the same rule |
 | [0016](0016-pipedream-as-the-integration-broker.md) | Pipedream as the single third-party integration broker, replacing per-vendor MCP servers and a rejected Composio evaluation; ADR 0011 §3's three-layer capability model survives unchanged underneath it |
 | [0017](0017-standing-automations.md) | Standing automations: one write-confirmed creation, then unattended forever; output audience/destination fixed at creation and applied by deterministic code, never re-derived from a firing's own output |
+| [0018](0018-creator-mechanism.md) | Creator: a real, config-based authority tier above the organiser DM |
+| [0019](0019-capability-catalog-cleanup.md) | Capability catalog cleanup: remove 6 dead keys, rename `event_admin` to `organiser_scope` |
+| [0020](0020-chat-memory-viewer.md) | A chat/memory viewer (`viewer/`) as a second deployable, ADR 0001's own named trigger — a fully separate sibling project, not a pnpm workspace conversion, reusing `src/db/schema.ts`/`src/attachments/r2.ts` via plain relative imports |
+| [0021](0021-recall-roster-consolidation.md) | Consolidate `whatdoyouknow`/`who_is`/`search_chat_history` into two general tools, `recall` + `roster`, matching how OpenClaw/Hermes/ElizaOS shape retrieval — never raw store access |
 
 ## Pending
 

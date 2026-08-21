@@ -1,22 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { toJid } from "../transport/jid.js";
-import {
-  resolveWithinWorkspace,
-  workspaceDirName,
-  workspaceRoot,
-} from "./paths.js";
+import { resolveWithinWorkspace, workspaceDirName, workspaceRoot } from "./paths.js";
 
 const owner = toJid("919876500001@s.whatsapp.net");
 const group = toJid("120363000000000001@g.us");
 
 describe("workspaceDirName", () => {
   it("is stable and distinct per scope kind", () => {
-    expect(workspaceDirName({ kind: "private", ownerJid: owner })).toBe(
-      `private:${owner}`,
-    );
-    expect(workspaceDirName({ kind: "group", groupJid: group })).toBe(
-      `group:${group}`,
-    );
+    expect(workspaceDirName({ kind: "private", ownerJid: owner })).toBe(`private:${owner}`);
+    expect(workspaceDirName({ kind: "group", groupJid: group })).toBe(`group:${group}`);
     expect(workspaceDirName({ kind: "organisers" })).toBe("organisers");
     expect(workspaceDirName({ kind: "internal" })).toBe("internal");
   });
@@ -77,9 +69,10 @@ describe("resolveWithinWorkspace", () => {
   });
 
   it("rejects a deeply nested '..' escape that still resolves outside", () => {
-    expect(
-      resolveWithinWorkspace(root, "a/b/c/../../../../etc/passwd"),
-    ).toEqual({ ok: false, reason: "traversal" });
+    expect(resolveWithinWorkspace(root, "a/b/c/../../../../etc/passwd")).toEqual({
+      ok: false,
+      reason: "traversal",
+    });
   });
 
   it("rejects an absolute path outright, never reinterpreting it as relative", () => {
@@ -94,10 +87,7 @@ describe("resolveWithinWorkspace", () => {
     // wrongly allow this, since "/tmp/base/private:owner-evil" starts with
     // "/tmp/base/private:owner" as a bare string.
     const sibling = "/tmp/base/private:owner-evil/file.txt";
-    const result = resolveWithinWorkspace(
-      root,
-      "../private:owner-evil/file.txt",
-    );
+    const result = resolveWithinWorkspace(root, "../private:owner-evil/file.txt");
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected rejection");
     // Confirm the sibling path is genuinely outside root, not a fluke of this test.

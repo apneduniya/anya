@@ -18,18 +18,11 @@
  * `connectionIdFromServerName`) — pure string-pattern matching, not a
  * decision about credentials, scope, or classification.
  */
-import {
-  ARCHIVE_MCP_SERVER_NAME,
-  ARCHIVE_TOOL_NAMES,
-} from "../tools/archive/server.js";
-import {
-  MEMORY_MCP_SERVER_NAME,
-  MEMORY_TOOL_NAMES,
-} from "../tools/memory/server.js";
-import {
-  ROLES_MCP_SERVER_NAME,
-  ROLES_TOOL_NAMES,
-} from "../tools/roles/server.js";
+import { ARCHIVE_MCP_SERVER_NAME, ARCHIVE_TOOL_NAMES } from "../tools/archive/server.js";
+import { MEMORY_MCP_SERVER_NAME, MEMORY_TOOL_NAMES } from "../tools/memory/server.js";
+import { RECALL_MCP_SERVER_NAME, RECALL_TOOL_NAMES } from "../tools/recall/server.js";
+import { ROSTER_MCP_SERVER_NAME, ROSTER_TOOL_NAMES } from "../tools/roster/server.js";
+import { ROLES_MCP_SERVER_NAME, ROLES_TOOL_NAMES } from "../tools/roles/server.js";
 import {
   CONNECTIONS_MCP_SERVER_NAME,
   CONNECTIONS_TOOL_NAMES,
@@ -42,18 +35,9 @@ import {
   AUTOMATION_OUTPUT_MCP_SERVER_NAME,
   AUTOMATION_OUTPUT_TOOL_NAMES,
 } from "../tools/automations/output-server.js";
-import {
-  WORKSPACE_MCP_SERVER_NAME,
-  WORKSPACE_TOOL_NAMES,
-} from "../tools/workspace/server.js";
-import {
-  BROWSER_MCP_SERVER_NAME,
-  BROWSER_TOOL_NAMES,
-} from "../tools/browser/server.js";
-import {
-  connectionIdFromServerName,
-  PIPEDREAM_SERVER_PREFIX,
-} from "../tools/pipedream/index.js";
+import { WORKSPACE_MCP_SERVER_NAME, WORKSPACE_TOOL_NAMES } from "../tools/workspace/server.js";
+import { BROWSER_MCP_SERVER_NAME, BROWSER_TOOL_NAMES } from "../tools/browser/server.js";
+import { connectionIdFromServerName, PIPEDREAM_SERVER_PREFIX } from "../tools/pipedream/index.js";
 export type { SessionToolConfig } from "../tools/accounts/types.js";
 
 /** The MCP servers this codebase can construct a session with whose *name* is
@@ -63,6 +47,8 @@ export type { SessionToolConfig } from "../tools/accounts/types.js";
 const KNOWN_MCP_SERVER_NAMES = [
   MEMORY_MCP_SERVER_NAME,
   ARCHIVE_MCP_SERVER_NAME,
+  RECALL_MCP_SERVER_NAME,
+  ROSTER_MCP_SERVER_NAME,
   ROLES_MCP_SERVER_NAME,
   CONNECTIONS_MCP_SERVER_NAME,
   AUTOMATIONS_MCP_SERVER_NAME,
@@ -74,6 +60,8 @@ const KNOWN_MCP_SERVER_NAMES = [
 export {
   MEMORY_TOOL_NAMES,
   ARCHIVE_TOOL_NAMES,
+  RECALL_TOOL_NAMES,
+  ROSTER_TOOL_NAMES,
   ROLES_TOOL_NAMES,
   CONNECTIONS_TOOL_NAMES,
   AUTOMATIONS_TOOL_NAMES,
@@ -180,9 +168,7 @@ export const DENIED_BUILTIN_TOOLS = [
  * in a real chat turn (same "narrow, fixed tool surface" design every other
  * automation-firing capability already follows).
  */
-export function resolveDisallowedBuiltinTools(
-  hasShellCapability: boolean,
-): readonly string[] {
+export function resolveDisallowedBuiltinTools(hasShellCapability: boolean): readonly string[] {
   if (!hasShellCapability) return DENIED_BUILTIN_TOOLS;
   return DENIED_BUILTIN_TOOLS.filter((name) => name !== "Bash");
 }

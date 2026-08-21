@@ -2,12 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  buildSystemPrompt,
-  FEW_SHOT_COUNT,
-  loadPersona,
-  PersonaLoadError,
-} from "./index.js";
+import { buildSystemPrompt, FEW_SHOT_COUNT, loadPersona, PersonaLoadError } from "./index.js";
 import type { Persona } from "./schema.js";
 
 const VALID: Persona = {
@@ -44,9 +39,7 @@ describe("loadPersona", () => {
   });
 
   it("throws PersonaLoadError for a missing file", async () => {
-    await expect(loadPersona(join(dir, "missing.json"))).rejects.toThrow(
-      PersonaLoadError,
-    );
+    await expect(loadPersona(join(dir, "missing.json"))).rejects.toThrow(PersonaLoadError);
   });
 
   it("throws PersonaLoadError for invalid JSON", async () => {
@@ -57,11 +50,7 @@ describe("loadPersona", () => {
 
   it("throws PersonaLoadError for an unknown top-level key (strict schema)", async () => {
     const path = join(dir, "unknown-key.json");
-    await writeFile(
-      path,
-      JSON.stringify({ ...VALID, extraField: "nope" }),
-      "utf8",
-    );
+    await writeFile(path, JSON.stringify({ ...VALID, extraField: "nope" }), "utf8");
     await expect(loadPersona(path)).rejects.toThrow(PersonaLoadError);
   });
 
@@ -108,9 +97,7 @@ describe("buildSystemPrompt", () => {
   // quirks at all" — two contradictory instructions about one output.
   it("omits topics from the post and report surfaces", () => {
     for (const surface of ["post", "report"] as const) {
-      expect(buildSystemPrompt(VALID, surface)).not.toContain(
-        "What you're expected to know about",
-      );
+      expect(buildSystemPrompt(VALID, surface)).not.toContain("What you're expected to know about");
     }
   });
 
@@ -178,13 +165,9 @@ describe("real character file — flavor leakage and required content", () => {
   it("actually ships the few-shot examples the character file carries", async () => {
     const persona = await loadPersona();
     const chat = buildSystemPrompt(persona, "chat");
-    const shipped = persona.messageExamples.filter((example) =>
-      chat.includes(example.response),
-    );
+    const shipped = persona.messageExamples.filter((example) => chat.includes(example.response));
     expect(shipped.length).toBe(FEW_SHOT_COUNT);
-    expect(persona.messageExamples.length).toBeGreaterThanOrEqual(
-      FEW_SHOT_COUNT,
-    );
+    expect(persona.messageExamples.length).toBeGreaterThanOrEqual(FEW_SHOT_COUNT);
   });
 
   /**

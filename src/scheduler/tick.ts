@@ -33,10 +33,7 @@
  */
 import { Cron } from "croner";
 import type { Db } from "../db/index.js";
-import {
-  runAutomationTurn,
-  type AutomationTurnDeps,
-} from "../agent/automation-turn.js";
+import { runAutomationTurn, type AutomationTurnDeps } from "../agent/automation-turn.js";
 import {
   claimEvent,
   claimOnceRun,
@@ -120,10 +117,7 @@ export async function computeNextAutomationWake(
       if (!Number.isNaN(at.getTime())) candidate = at;
     } else if ("cron" in config) {
       try {
-        candidate = nextScheduledRun(
-          config.cron,
-          automation.lastRunAt ?? automation.createdAt,
-        );
+        candidate = nextScheduledRun(config.cron, automation.lastRunAt ?? automation.createdAt);
       } catch {
         candidate = null; // an invalid cron here is `findDue`'s own problem to log; this just skips it
       }
@@ -204,8 +198,7 @@ export const automationsTickSource: TickSource = {
           if (Number.isNaN(at.getTime()) || at > now) continue;
           due.push({
             claim: () => claimOnceRun(deps.db, deps.clock, automation.id),
-            fire: () =>
-              runOneFiring(deps, automation, null, "One-time run", null),
+            fire: () => runOneFiring(deps, automation, null, "One-time run", null),
           });
           continue;
         }
@@ -214,10 +207,7 @@ export const automationsTickSource: TickSource = {
 
         let next: Date | null;
         try {
-          next = nextScheduledRun(
-            config.cron,
-            automation.lastRunAt ?? automation.createdAt,
-          );
+          next = nextScheduledRun(config.cron, automation.lastRunAt ?? automation.createdAt);
         } catch (err: unknown) {
           deps.log.error(
             { err, automationId: automation.id, cron: config.cron },
@@ -228,15 +218,8 @@ export const automationsTickSource: TickSource = {
         if (next === null || next > now) continue;
 
         due.push({
-          claim: () =>
-            claimScheduleRun(
-              deps.db,
-              deps.clock,
-              automation.id,
-              automation.lastRunAt,
-            ),
-          fire: () =>
-            runOneFiring(deps, automation, null, "Scheduled run", null),
+          claim: () => claimScheduleRun(deps.db, deps.clock, automation.id, automation.lastRunAt),
+          fire: () => runOneFiring(deps, automation, null, "Scheduled run", null),
         });
         continue;
       }
@@ -245,11 +228,7 @@ export const automationsTickSource: TickSource = {
       const config = automation.triggerConfig;
       if (!("source" in config)) continue;
 
-      const pending = await loadPendingEvents(
-        deps.db,
-        deps.organizationId,
-        config.source,
-      );
+      const pending = await loadPendingEvents(deps.db, deps.organizationId, config.source);
       for (const event of pending) {
         due.push({
           claim: () => claimEvent(deps.db, deps.clock, event.id),
@@ -287,10 +266,7 @@ export async function runSchedulerTick(
 
   for (const source of sources) {
     const due = await source.findDue(deps, now);
-    deps.log.debug(
-      { dueCount: due.length },
-      "scheduler: tick source resolved its due items",
-    );
+    deps.log.debug({ dueCount: due.length }, "scheduler: tick source resolved its due items");
     for (const item of due) {
       const claimed = await item.claim();
       if (!claimed) {

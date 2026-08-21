@@ -46,9 +46,7 @@ describe("chunkMessage", () => {
     expect(result.length).toBeGreaterThan(1);
     for (const chunk of result) {
       const withoutMarker = chunk.replace(/^\(\d+\/\d+\) /, "");
-      expect(withoutMarker.endsWith("word") || withoutMarker === "word").toBe(
-        true,
-      );
+      expect(withoutMarker.endsWith("word") || withoutMarker === "word").toBe(true);
     }
   });
 
@@ -58,9 +56,7 @@ describe("chunkMessage", () => {
     expect(result.length).toBeGreaterThan(1);
     // Reassembling (stripping markers) must reproduce the original text
     // exactly — a hard cut must never drop or duplicate a character.
-    const reassembled = result
-      .map((c) => c.replace(/^\(\d+\/\d+\) /, ""))
-      .join("");
+    const reassembled = result.map((c) => c.replace(/^\(\d+\/\d+\) /, "")).join("");
     expect(reassembled).toBe(text);
   });
 
@@ -119,9 +115,7 @@ describe("chunkMessage", () => {
     expect(chunks).toHaveLength(3);
     expect(chunks[0]?.length ?? 0).toBeGreaterThan(3000);
     // And nothing is lost by hard-cutting the blob.
-    expect(chunks.map((c) => c.replace(/^\(\d+\/\d+\) /, "")).join("")).toBe(
-      text,
-    );
+    expect(chunks.map((c) => c.replace(/^\(\d+\/\d+\) /, "")).join("")).toBe(text);
   });
 
   it("never emits an empty chunk, even for leading whitespace before an unbroken run", () => {

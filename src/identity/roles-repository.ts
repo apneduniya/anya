@@ -43,14 +43,9 @@ export async function resolveGroupTargetByLabel(
   const rows = await db.query.chapterGroups.findMany({
     where: eq(chapterGroups.organizationId, organizationId),
   });
-  const matches = rows.filter(
-    (r) => r.label.trim().toLowerCase() === label.trim().toLowerCase(),
-  );
+  const matches = rows.filter((r) => r.label.trim().toLowerCase() === label.trim().toLowerCase());
   if (matches.length === 0) {
-    log?.debug(
-      { organizationId, label },
-      "roles: group target lookup by label found no match",
-    );
+    log?.debug({ organizationId, label }, "roles: group target lookup by label found no match");
     return { ok: false, reason: "not_found" };
   }
   if (matches.length > 1) {
@@ -88,16 +83,12 @@ export async function resolvePersonTargetByName(
     .from(directoryProfiles)
     .where(eq(directoryProfiles.organizationId, organizationId));
   const matches = displayNames.filter(
-    (r) =>
-      (r.displayName ?? "").trim().toLowerCase() === name.trim().toLowerCase(),
+    (r) => (r.displayName ?? "").trim().toLowerCase() === name.trim().toLowerCase(),
   );
   // Never logs `name`/`displayName` themselves — a person's real name, not
   // safe to put in a structured log field (AGENTS.md's PII posture).
   if (matches.length === 0) {
-    log?.debug(
-      { organizationId },
-      "roles: person target lookup by name found no match",
-    );
+    log?.debug({ organizationId }, "roles: person target lookup by name found no match");
     return { ok: false, reason: "not_found" };
   }
   if (matches.length > 1) {
@@ -112,6 +103,121 @@ export async function resolvePersonTargetByName(
   return { ok: true, contactJid: match.contactJid as Jid };
 }
 
+function tokenize(value: string): readonly string[] {
+  return value
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+}
+
+/**
+ * `resolvePersonTargetByName`'s exact match, loosened for `recall`'s `about`
+ * parameter only — never used for `grant_role`/`revoke_role`, which keep the
+ * exact-match resolver above on purpose (a mis-targeted role grant is a real
+ * security incident; a mis-targeted *read* just returns the wrong bio or
+ * nothing, which is why the two are allowed to behave differently). Added
+ * 2026-08-21 after live testing showed the exact resolver failing on this
+ * chapter's real directory data: display names are auto-imported WhatsApp
+ * push names with course/branch text appended ("Krish Goenka BTech TIU"),
+ * and nobody actually types the whole string when asking about someone.
+ *
+ * Same shape every comparable contact-search feature uses (Slack's
+ * `@mention`, Discord's user search, "call John" on a phone) — tokenized
+ * prefix matching, never full-string fuzzy/phonetic matching: every word in
+ * the query must prefix-match some word in the candidate's display name, in
+ * any order. "Krish" matches "Krish Goenka BTech TIU" (first word); "Krish
+ * Goenka" also matches (both words); a single common word like "TIU" alone
+ * matches many people and correctly falls into the ambiguous path rather
+ * than guessing.
+ *
+ * Tries the exact resolver first — an exact match is always the safer,
+ * preferred answer when one exists, and an exact *ambiguity* is returned
+ * as-is rather than further loosened (loosening an already-ambiguous exact
+ * match cannot un-ambiguate it, only add more candidates).
+ */
+export async function resolvePersonTargetByNameLoose(
+  db: Db,
+  organizationId: string,
+  name: string,
+  log?: Logger,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly contactJid: Jid;
+      readonly displayName: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "not_found" | "ambiguous";
+      readonly candidateNames?: readonly string[];
+    }
+> {
+  const exact = await resolvePersonTargetByName(db, organizationId, name, log);
+  if (exact.ok) {
+    const displayNames = await db
+      .select({ displayName: directoryProfiles.displayName })
+      .from(directoryProfiles)
+      .where(
+        and(
+          eq(directoryProfiles.organizationId, organizationId),
+          eq(directoryProfiles.contactJid, exact.contactJid),
+        ),
+      )
+      .limit(1);
+    return {
+      ok: true,
+      contactJid: exact.contactJid,
+      displayName: displayNames[0]?.displayName ?? name,
+    };
+  }
+  if (exact.reason === "ambiguous") return exact;
+
+  const queryTokens = tokenize(name);
+  if (queryTokens.length === 0) return { ok: false, reason: "not_found" };
+
+  const rows = await db
+    .select({
+      contactJid: directoryProfiles.contactJid,
+      displayName: directoryProfiles.displayName,
+    })
+    .from(directoryProfiles)
+    .where(eq(directoryProfiles.organizationId, organizationId));
+
+  const matches = rows.filter((r) => {
+    const nameTokens = tokenize(r.displayName ?? "");
+    return queryTokens.every((qt) => nameTokens.some((nt) => nt.startsWith(qt)));
+  });
+
+  // Never logs `name`/`displayName` themselves — a person's real name, not
+  // safe to put in a structured log field (AGENTS.md's PII posture).
+  if (matches.length === 0) {
+    log?.debug({ organizationId }, "roles: loose person target lookup found no match");
+    return { ok: false, reason: "not_found" };
+  }
+  if (matches.length > 1) {
+    log?.debug(
+      { organizationId, matchCount: matches.length },
+      "roles: loose person target lookup was ambiguous",
+    );
+    // Capped, not because the data is sensitive (this directory is already
+    // readable via `roster`/`recall`'s own group listings) but so a single
+    // very generic token can't dump the whole chapter into a chat reply.
+    return {
+      ok: false,
+      reason: "ambiguous",
+      candidateNames: matches.slice(0, 8).map((m) => m.displayName ?? m.contactJid),
+    };
+  }
+  const match = matches[0];
+  if (!match) return { ok: false, reason: "not_found" };
+  return {
+    ok: true,
+    contactJid: match.contactJid as Jid,
+    displayName: match.displayName ?? name,
+  };
+}
+
 export async function resolveDomainBySlug(
   db: Db,
   organizationId: string,
@@ -121,14 +227,9 @@ export async function resolveDomainBySlug(
   const [row] = await db
     .select({ id: domains.id })
     .from(domains)
-    .where(
-      and(eq(domains.organizationId, organizationId), eq(domains.slug, slug)),
-    );
+    .where(and(eq(domains.organizationId, organizationId), eq(domains.slug, slug)));
   if (!row) {
-    log?.debug(
-      { organizationId, slug },
-      "roles: domain slug lookup found no match",
-    );
+    log?.debug({ organizationId, slug }, "roles: domain slug lookup found no match");
   }
   return row?.id ?? null;
 }
@@ -154,10 +255,7 @@ export async function resolveRoleTierBySlug(
       ),
     );
   if (!row) {
-    log?.debug(
-      { organizationId, slug },
-      "roles: role-tier slug lookup found no match",
-    );
+    log?.debug({ organizationId, slug }, "roles: role-tier slug lookup found no match");
   }
   return row ?? null;
 }
@@ -176,15 +274,8 @@ export async function listCurrentGroupMembers(
   const rows = await db
     .select({ contactJid: groupParticipants.contactJid })
     .from(groupParticipants)
-    .where(
-      and(
-        eq(groupParticipants.groupJid, groupJid),
-        isNull(groupParticipants.leftAt),
-      ),
-    );
-  const jids = rows
-    .map((r) => r.contactJid as Jid)
-    .filter((jid) => jid !== ANYA_CONTACT_JID);
+    .where(and(eq(groupParticipants.groupJid, groupJid), isNull(groupParticipants.leftAt)));
+  const jids = rows.map((r) => r.contactJid as Jid).filter((jid) => jid !== ANYA_CONTACT_JID);
   if (jids.length > 0) {
     await db
       .insert(contacts)
@@ -404,8 +495,8 @@ export async function loadDisplayNames(
   return byJid;
 }
 
-/** One person's directory entry — the profile half of `tools/memory/
- * server.ts`'s `who_is` tool, alongside `memory/repository.ts`'s
+/** One person's directory entry — the profile half of `tools/recall/
+ * server.ts`'s `recall` tool's `about` mode, alongside `memory/repository.ts`'s
  * `getRecordForSubject` for the accumulated-facts half. `null` when this
  * organization has no profile for the contact at all. */
 export async function getDirectoryProfileSummary(

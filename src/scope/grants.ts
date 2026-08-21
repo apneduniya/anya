@@ -9,16 +9,7 @@
  * `db` is a parameter, not an import (agents/conventions/typescript.md),
  * matching every other repository in this codebase.
  */
-import {
-  and,
-  eq,
-  exists,
-  inArray,
-  isNull,
-  or,
-  type SQL,
-  sql,
-} from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { type PgColumn, QueryBuilder } from "drizzle-orm/pg-core";
 import type { Db } from "../db/index.js";
 import { scopeGrants } from "../db/schema.js";
@@ -143,10 +134,7 @@ export function canShare(asker: Asker, request: ShareRequest): ShareDecision {
   // Rule 3 — attenuation. Sharing into a group the sharer is not in would hand
   // out access they do not themselves hold, which is the whole point of the
   // rule and the reason cross-group sharing is safe at all.
-  if (
-    request.subject.kind === "group" &&
-    !asker.groupJids.has(request.subject.groupJid)
-  ) {
+  if (request.subject.kind === "group" && !asker.groupJids.has(request.subject.groupJid)) {
     return { allowed: false, refusal: "target_group_not_joined" };
   }
 
@@ -167,8 +155,7 @@ export function canShare(asker: Asker, request: ShareRequest): ShareDecision {
   // Rule 1 — the subject may always share their own record. Consent, not
   // permission: gating this would contradict the project's non-negotiable that
   // a person's record is theirs.
-  const isOwnRecord =
-    request.scope.kind === "private" && request.scope.ownerJid === asker.jid;
+  const isOwnRecord = request.scope.kind === "private" && request.scope.ownerJid === asker.jid;
   if (isOwnRecord) return { allowed: true };
 
   // Rule 2 — everything else needs the capability. A `group` scope has no
@@ -381,10 +368,7 @@ export function grantedIntoGroup(
   return grantExists(
     resourceKind,
     resourceIdColumn,
-    and(
-      eq(scopeGrants.subjectKind, "group"),
-      eq(scopeGrants.subjectGroupJid, groupJid),
-    ),
+    and(eq(scopeGrants.subjectKind, "group"), eq(scopeGrants.subjectGroupJid, groupJid)),
   );
 }
 
@@ -407,21 +391,12 @@ export function grantedToAsker(
     resourceIdColumn,
     or(
       // Always present: an asker is always exactly one person.
-      and(
-        eq(scopeGrants.subjectKind, "person"),
-        eq(scopeGrants.subjectPersonJid, asker.jid),
-      ),
+      and(eq(scopeGrants.subjectKind, "person"), eq(scopeGrants.subjectPersonJid, asker.jid)),
       groups.length > 0
-        ? and(
-            eq(scopeGrants.subjectKind, "group"),
-            inArray(scopeGrants.subjectGroupJid, groups),
-          )
+        ? and(eq(scopeGrants.subjectKind, "group"), inArray(scopeGrants.subjectGroupJid, groups))
         : undefined,
       tiers.length > 0
-        ? and(
-            eq(scopeGrants.subjectKind, "role"),
-            inArray(scopeGrants.subjectRoleTierId, tiers),
-          )
+        ? and(eq(scopeGrants.subjectKind, "role"), inArray(scopeGrants.subjectRoleTierId, tiers))
         : undefined,
     ),
   );

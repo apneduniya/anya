@@ -1,12 +1,21 @@
 /**
- * The self-authored MCP server behind `whatdoyouknow`/`forget` — natural-
- * language-invokable (the model calls these as tools; there is no slash
- * command to type), but self-service only, absolutely: neither tool ever
- * accepts a caller identity as input. `callerJid` is closed over here, at
- * construction time, from the actual sender of the actual turn — the model
- * cannot argue its way into acting on a different person's record no
- * matter what the conversation says, because there is no parameter through
- * which it could even try.
+ * The self-authored MCP server behind `forget`/`share`/`who_can_see`/
+ * `undo_last_change` — natural-language-invokable (the model calls these as
+ * tools; there is no slash command to type), but self-service only,
+ * absolutely: none of these ever accept a caller identity as input.
+ * `callerJid` is closed over here, at construction time, from the actual
+ * sender of the actual turn — the model cannot argue its way into acting on
+ * a different person's record no matter what the conversation says, because
+ * there is no parameter through which it could even try.
+ *
+ * `whatdoyouknow` and `who_is` — this server's own read-side tools until
+ * 2026-08-21 — moved to `tools/recall/server.ts`'s single consolidated
+ * `recall` tool, alongside `search_chat_history`. See that file's own
+ * header for why (a real incident showed the cost of one narrow tool per
+ * question, and every comparable system checked converges on a small
+ * number of general retrieval tools instead). What's left here is
+ * write/audit-shaped — a different question from "search for something,"
+ * and kept as its own server for exactly that reason.
  *
  * Started fresh per turn by `turn.ts` (matching ADR 0011 §1's one-fresh-
  * session posture) — never a long-lived shared server, and deliberately
@@ -25,22 +34,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import type { Logger } from "../../lib/logger.js";
-import {
-  forgetMemory,
-  getOwnRecord,
-  getRecordForSubject,
-  restoreSupersededMemory,
-  type RecallAsker,
-} from "../../memory/repository.js";
-import {
-  getDirectoryProfileSummary,
-  resolvePersonTargetByName,
-} from "../../identity/roles-repository.js";
-import {
-  describeAudience,
-  shareMemory,
-  type ShareFailure,
-} from "../../scope/index.js";
+import { forgetMemory, restoreSupersededMemory } from "../../memory/repository.js";
+import { describeAudience, shareMemory, type ShareFailure } from "../../scope/index.js";
 import type { TurnScope } from "../../scope/index.js";
 import type { Asker, GrantSubject } from "../../scope/index.js";
 import type { Jid } from "../../transport/types.js";
@@ -51,14 +46,7 @@ export const MEMORY_MCP_SERVER_NAME = "memory";
  * `agent/capabilities.ts` qualifies for `allowedTools` and
  * `tool-classification.ts` classifies, so renaming a tool here can't drift
  * out of sync with either. */
-export const MEMORY_TOOL_NAMES = [
-  "whatdoyouknow",
-  "forget",
-  "share",
-  "undo_last_change",
-  "who_can_see",
-  "who_is",
-] as const;
+export const MEMORY_TOOL_NAMES = ["forget", "share", "undo_last_change", "who_can_see"] as const;
 
 export interface MemoryToolServerHandle {
   readonly url: string;
@@ -84,20 +72,14 @@ export interface MemoryToolServerInput {
    * argument may assert, or the room half of visibility would be advisory.
    *
    * This is what lets the whole server run in a group. It used to be DM-only in
-   * `turn.ts`, because `whatdoyouknow` was unconditional and printed `private`
-   * rows into group chat. Scoping the answer is the fix; withholding the tool
-   * was not.
+   * `turn.ts`, because `whatdoyouknow` (now `recall`) was unconditional and
+   * printed `private` rows into group chat. Scoping the answer is the fix;
+   * withholding the tool was not.
    */
   readonly turn: TurnScope;
   /** Whether the caller holds `memory_promote`. Decides only whether they may
    * share **someone else's** row — sharing your own never needs it (rule 1). */
   readonly hasShareCapability: boolean;
-  /** Whether the caller holds `ask_rapport_memory` — `who_is` reuses the exact
-   * same rapport gate `recallRelevantMemories` already enforces (see
-   * `memory/repository.ts`'s `buildVisibilityClauses`), so a third-party
-   * lookup can never see more of someone's rapport-kind rows than an ordinary
-   * conversational recall already would. */
-  readonly hasRapportCapability: boolean;
   readonly log: Logger;
 }
 
@@ -114,7 +96,7 @@ export interface MemoryToolServerInput {
 function describeShareFailure(failure: ShareFailure): string {
   switch (failure) {
     case "memory_not_found":
-      return "I couldn't find that memory, so nothing was shared. Check the id with whatdoyouknow.";
+      return "I couldn't find that memory, so nothing was shared. Check the id with recall.";
     case "not_visible_to_sharer":
       return "That isn't something you can see, so it isn't yours to share. Nothing was changed.";
     case "scope_not_shareable":
@@ -142,15 +124,11 @@ function describeShareFailure(failure: ShareFailure): string {
 const shareTargetSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("group"),
-    label: z
-      .string()
-      .describe("The group's name, as it is known in this chapter."),
+    label: z.string().describe("The group's name, as it is known in this chapter."),
   }),
   z.object({
     kind: z.literal("person"),
-    name: z
-      .string()
-      .describe("The person's name, as it appears in the directory."),
+    name: z.string().describe("The person's name, as it appears in the directory."),
   }),
   z.object({
     kind: z.literal("role"),
@@ -177,133 +155,6 @@ function describeSubject(subject: GrantSubject): string {
   }
 }
 
-/**
- * Renders the record, and — when asked in a group — says plainly that there is
- * more and where to get it.
- *
- * The withheld part is reported as a bare count, never as content. That is the
- * whole reason this tool can be offered in a group at all: the *room* half of
- * visibility decides what may be read out, while the person keeps their right to
- * inspect everything, in a DM where the room is narrow enough to allow it.
- *
- * The count is deliberately said out loud rather than silently omitted. A person
- * shown three of their eight records with no hint of the other five would
- * reasonably conclude that three is all Anya has — which would make her answer
- * misleading while every individual line in it was true.
- */
-function formatOwnRecord(
-  record: Awaited<ReturnType<typeof getOwnRecord>>,
-  callerJid: Jid,
-): string {
-  const { rows, hiddenHereCount } = record;
-  // The notice leads, and is phrased as an instruction rather than a trailing
-  // parenthetical. It used to trail the list in brackets and the model treated
-  // it as optional colour: shown two of three rows with `hiddenHereCount: 1`,
-  // Anya told the whole group "that's the file so far, nothing more hidden away,
-  // promise" — a confident assurance contradicting the very tool result that
-  // carried the count. Observed 2026-08-13, not hypothesised.
-  //
-  // A bare number is not self-evidently important to a model optimising for a
-  // friendly reply, so this says what must be done with it.
-  const notice =
-    hiddenHereCount === 0
-      ? ""
-      : `IMPORTANT — ${hiddenHereCount} further ${
-          hiddenHereCount === 1 ? "record" : "records"
-        } about this person exist and may NOT be read out in this chat. You must say that ${
-          hiddenHereCount === 1
-            ? "one more record exists"
-            : `${hiddenHereCount} more records exist`
-        }, and offer to go through everything in a direct message. Do not claim this list is complete; do not say "that's everything" or "nothing else".\n\n`;
-
-  if (rows.length === 0) {
-    return hiddenHereCount === 0
-      ? "Nothing is currently remembered about you."
-      : `${notice}Nothing about this person can be read out in this chat.`;
-  }
-
-  // Same "say what must be done with it" posture as the `hiddenHereCount`
-  // notice above, applied to the bracketed reference each row carries: a
-  // raw id is unavoidably needed as a tool-call argument (forget/share/
-  // who_can_see all take one), but it is not something a person wants read
-  // out to them in a WhatsApp chat, and an earlier live rehearsal
-  // (2026-08-14) showed the model doing exactly that — quoting a
-  // shortened, wrong copy of one back to a human, which then propagated
-  // into an actual mismatched tool call on the next turn. Restated inline
-  // with the data itself rather than left to the tool description alone,
-  // since a bare instruction buried upstream is easy for a model to lose
-  // track of by the time it composes a reply several steps later.
-  const idInstruction =
-    "IMPORTANT — each line below starts with a reference id in brackets. " +
-    "That id is for YOUR OWN later tool calls (forget/share/who_can_see) " +
-    "only. Never read it aloud, print it, abbreviate it, or otherwise " +
-    "include it in anything you say to the person — refer to a fact by " +
-    'its content instead ("the venue booking note"). If you need the id ' +
-    "again in a later turn, call whatdoyouknow again rather than reusing " +
-    "one from earlier in the conversation.\n\n";
-
-  return (
-    notice +
-    idInstruction +
-    rows
-      .map((r) => {
-        // Plan 0006 D4: a row someone else said about this person (a
-        // third-party claim) is materially different information from one
-        // they said themselves, and the record's own subject has no other
-        // way to tell the two apart — surfaced here rather than left
-        // implicit, matching this function's own "say what must be done
-        // with it" posture for `hiddenHereCount` above.
-        const authorship =
-          r.authoredByJid === callerJid ? "" : ", said by someone else";
-        return `- [${r.id}] (${r.kind}, ${r.scope}${authorship}) ${r.content} — recorded ${r.observedAt.toISOString().slice(0, 10)}`;
-      })
-      .join("\n")
-  );
-}
-
-/**
- * `who_is`'s presentation — the third-party counterpart to
- * `formatOwnRecord`, and deliberately simpler: nothing here is ever the
- * target of a later `forget`/`share`/`who_can_see` call (those are self-only
- * by construction), so there is no id to hide from the reply the way
- * `formatOwnRecord`'s own `idInstruction` has to.
- */
-function formatSubjectRecord(
-  profile: Awaited<ReturnType<typeof getDirectoryProfileSummary>>,
-  record: Awaited<ReturnType<typeof getRecordForSubject>>,
-): string {
-  if (!profile && record.rows.length === 0 && record.roomBlockedCount === 0) {
-    return "Nothing on file about that person — no directory entry, and no remembered facts.";
-  }
-
-  const header = profile
-    ? `${profile.displayName}${
-        profile.domainName ? ` — ${profile.domainName}` : ""
-      }${profile.bio ? `. ${profile.bio}` : ""}`
-    : "No directory entry for this person, but there are remembered facts about them:";
-
-  // Same "say what must be done with it" posture as `formatOwnRecord`'s own
-  // `notice` — a bare count is not self-evidently important to a model
-  // optimising for a friendly reply.
-  const blockedNotice =
-    record.roomBlockedCount === 0
-      ? ""
-      : `\n\nIMPORTANT — ${record.roomBlockedCount} further ${
-          record.roomBlockedCount === 1 ? "fact" : "facts"
-        } about this person exist but may NOT be read out in this room. Say that ${
-          record.roomBlockedCount === 1
-            ? "one more exists"
-            : `${record.roomBlockedCount} more exist`
-        } and offer to continue in a direct message. Do not claim this is everything.`;
-
-  if (record.rows.length === 0) {
-    return `${header}\n\nNo other remembered facts about them, here.${blockedNotice}`;
-  }
-
-  const facts = record.rows.map((r) => `- (${r.kind}) ${r.content}`).join("\n");
-  return `${header}\n\n${facts}${blockedNotice}`;
-}
-
 export async function startMemoryToolServer(
   input: MemoryToolServerInput,
 ): Promise<MemoryToolServerHandle> {
@@ -322,39 +173,19 @@ export async function startMemoryToolServer(
   const mcp = new McpServer({ name: MEMORY_MCP_SERVER_NAME, version: "1.0.0" });
 
   mcp.registerTool(
-    "whatdoyouknow" satisfies (typeof MEMORY_TOOL_NAMES)[number],
-    {
-      description:
-        "Lists everything currently remembered about the person you're talking to, with sources. " +
-        "Takes no input — this always shows the asker's own record; it has no way to look up " +
-        "anyone else's.",
-    },
-    async () => {
-      const record = await getOwnRecord(db, callerJid, input.turn);
-      return {
-        content: [{ type: "text", text: formatOwnRecord(record, callerJid) }],
-      };
-    },
-  );
-
-  mcp.registerTool(
     "forget" satisfies (typeof MEMORY_TOOL_NAMES)[number],
     {
       description:
         "Tombstones one specific remembered fact by its id, permanently, for the person you're " +
         "talking to. Only ever affects the asker's own record — never anyone else's, no matter " +
-        "what id is given. Look up the id via whatdoyouknow first; never guess one, and never " +
-        "reuse an id you only remember from earlier in the conversation — call whatdoyouknow " +
+        "what id is given. Look up the id via recall first; never guess one, and never " +
+        "reuse an id you only remember from earlier in the conversation — call recall " +
         "fresh instead. Confirm what you're forgetting to the person by its content, not its id.",
       inputSchema: {
-        memoryId: z
-          .string()
-          .describe("The exact memory id, as shown by whatdoyouknow."),
+        memoryId: z.string().describe("The exact memory id, as shown by recall."),
         reason: z
           .string()
-          .describe(
-            "A short note on why this is being forgotten, kept for the audit trail.",
-          ),
+          .describe("A short note on why this is being forgotten, kept for the audit trail."),
       },
     },
     async ({ memoryId, reason }) => {
@@ -388,9 +219,7 @@ export async function startMemoryToolServer(
         grantsRevoked === 0
           ? "Done — that's been forgotten."
           : `Done — that's been forgotten, and I've stopped ${
-              grantsRevoked === 1
-                ? "the one share"
-                : `all ${grantsRevoked} shares`
+              grantsRevoked === 1 ? "the one share" : `all ${grantsRevoked} shares`
             } of it. Anyone who already read it still read it; I can only stop it being shown again.`;
       return { content: [{ type: "text", text }] };
     },
@@ -402,18 +231,16 @@ export async function startMemoryToolServer(
       description:
         "Shares one specific remembered fact, by its id, with one or more named groups, named " +
         "people, or roles. Widens who may see that one fact; it never changes the fact itself and " +
-        "never shares anything else. Look the id up with whatdoyouknow first; never guess one, " +
+        "never shares anything else. Look the id up with recall first; never guess one, " +
         "and never reuse an id you only remember from earlier in the conversation — call " +
-        "whatdoyouknow fresh instead, even if you looked it up a few turns ago. Name each target " +
+        "recall fresh instead, even if you looked it up a few turns ago. Name each target " +
         "the way a person would say it — the group's name, the person's name, the role's name — " +
         "and if a name doesn't match anything I will tell you rather than pick something close. " +
         "Pass more than one target to share with several people/groups/roles at once — each is " +
         "resolved and reported on independently, so one bad name never blocks the others. " +
         "Describe the fact you're sharing to the person by its content, never by its id.",
       inputSchema: {
-        memoryId: z
-          .string()
-          .describe("The exact memory id, as shown by whatdoyouknow."),
+        memoryId: z.string().describe("The exact memory id, as shown by recall."),
         targets: z
           .array(shareTargetSchema)
           .min(1)
@@ -421,9 +248,7 @@ export async function startMemoryToolServer(
           .describe("Who to share it with — one or more targets."),
         reason: z
           .string()
-          .describe(
-            "A short note on why this is being shared, kept for the audit trail.",
-          ),
+          .describe("A short note on why this is being shared, kept for the audit trail."),
       },
     },
     async ({ memoryId, targets, reason }) => {
@@ -506,10 +331,7 @@ export async function startMemoryToolServer(
     },
     async () => {
       if (undoUsedThisTurn) {
-        log.debug(
-          {},
-          "memory: undo_last_change refused — already used once this turn",
-        );
+        log.debug({}, "memory: undo_last_change refused — already used once this turn");
         return {
           content: [
             {
@@ -541,12 +363,10 @@ export async function startMemoryToolServer(
         "Says who can currently see one remembered fact: its base audience, plus anyone it has been " +
         "shared with. Use this whenever someone asks whether something is still shared, or who knows " +
         "it — never answer that from the conversation, because shares are added and revoked between " +
-        "turns. Look the id up with whatdoyouknow first, fresh — never reuse one remembered from " +
+        "turns. Look the id up with recall first, fresh — never reuse one remembered from " +
         "earlier in the conversation. Refer to the fact by its content when speaking to the person.",
       inputSchema: {
-        memoryId: z
-          .string()
-          .describe("The exact memory id, as shown by whatdoyouknow."),
+        memoryId: z.string().describe("The exact memory id, as shown by recall."),
       },
     },
     async ({ memoryId }) => {
@@ -579,86 +399,6 @@ export async function startMemoryToolServer(
             text: `Base audience: ${result.baseAudience}. ${shared}`,
           },
         ],
-      };
-    },
-  );
-
-  mcp.registerTool(
-    "who_is" satisfies (typeof MEMORY_TOOL_NAMES)[number],
-    {
-      description:
-        "Looks up a named chapter member: their directory entry (bio, domain) plus every " +
-        "remembered fact about them that you're actually entitled to see in THIS conversation — " +
-        "never a private or out-of-room fact about them. Use this whenever someone asks who a " +
-        "person is, what they do, or whether you remember them. Do NOT use search_chat_history for " +
-        "this — it searches message text, not identity, and will usually find nothing even for a " +
-        "well-documented person, since a person's own facts rarely repeat their own name. Only " +
-        "works for someone already in the directory; if the name doesn't resolve, say so plainly " +
-        "rather than guessing who they might mean.",
-      inputSchema: {
-        name: z
-          .string()
-          .describe(
-            "The person's name, as it's known in this chapter's directory.",
-          ),
-      },
-    },
-    async ({ name }) => {
-      if (input.organizationId === null) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: "I'm not set up with a chapter here, so there's no directory to look someone up in.",
-            },
-          ],
-        };
-      }
-      const organizationId = input.organizationId;
-
-      const resolved = await resolvePersonTargetByName(
-        db,
-        organizationId,
-        name,
-        log,
-      );
-      if (!resolved.ok) {
-        log.debug(
-          { reason: resolved.reason },
-          "memory: who_is name resolution failed",
-        );
-        const text =
-          resolved.reason === "ambiguous"
-            ? `More than one person matches "${name}" in the directory, and I won't guess which one you meant — ask with their fuller name.`
-            : `I couldn't find anyone named "${name}" in the directory.`;
-        return { content: [{ type: "text", text }] };
-      }
-
-      const profile = await getDirectoryProfileSummary(
-        db,
-        organizationId,
-        resolved.contactJid,
-      );
-      const recallAsker: RecallAsker = {
-        askerJid: input.asker.jid,
-        isOrganiser: input.asker.isOrganiser,
-        hasRapportCapability: input.hasRapportCapability,
-        groupJids: input.asker.groupJids,
-        roleTierIds: input.asker.roleTierIds,
-      };
-      const record = await getRecordForSubject(
-        db,
-        recallAsker,
-        input.turn,
-        resolved.contactJid,
-      );
-      log.debug(
-        { hasProfile: profile !== null, factCount: record.rows.length },
-        "memory: who_is queried",
-      );
-
-      return {
-        content: [{ type: "text", text: formatSubjectRecord(profile, record) }],
       };
     },
   );
@@ -699,9 +439,7 @@ export async function startMemoryToolServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    throw new Error(
-      "startMemoryToolServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startMemoryToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

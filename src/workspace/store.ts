@@ -57,19 +57,14 @@ export class WorkspacePathViolationError extends Error {
  * against OpenClaw's own real fix for this exact bug — see `paths.ts`'s
  * header note).
  */
-async function realPathEscapesRoot(
-  root: string,
-  candidate: string,
-): Promise<boolean> {
+async function realPathEscapesRoot(root: string, candidate: string): Promise<boolean> {
   let realRoot: string;
   try {
     realRoot = await fs.realpath(root);
   } catch {
     return false; // Case 1 — nothing under this scope exists yet.
   }
-  const realRootWithSep = realRoot.endsWith(path.sep)
-    ? realRoot
-    : realRoot + path.sep;
+  const realRootWithSep = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
 
   let cursor = candidate;
   for (;;) {
@@ -201,28 +196,21 @@ export function openWorkspaceStore(
       // Deletion validates the path shape but tolerates a target that
       // doesn't exist (or whose parent doesn't) — deleting an already-gone
       // file is not an error, same posture `attachments/`'s own delete takes.
-      await fs
-        .unlink(validated.absolutePath)
-        .catch((err: NodeJS.ErrnoException) => {
-          if (err.code !== "ENOENT") throw err;
-        });
+      await fs.unlink(validated.absolutePath).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") throw err;
+      });
     },
 
     async list(relativeDir) {
-      const validated = resolveWithinWorkspace(
-        root,
-        relativeDir.length === 0 ? "." : relativeDir,
-      );
+      const validated = resolveWithinWorkspace(root, relativeDir.length === 0 ? "." : relativeDir);
       if (!validated.ok) throw new WorkspacePathViolationError(relativeDir);
       if (await realPathEscapesRoot(root, validated.absolutePath)) {
         throw new WorkspacePathViolationError(relativeDir);
       }
-      return await fs
-        .readdir(validated.absolutePath)
-        .catch((err: NodeJS.ErrnoException) => {
-          if (err.code === "ENOENT") return [];
-          throw err;
-        });
+      return await fs.readdir(validated.absolutePath).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return [];
+        throw err;
+      });
     },
 
     async usageBytes() {
@@ -238,8 +226,5 @@ export function openWorkspaceStore(
  * used by `put`/`get`/`list` above, which work in scope-relative paths
  * directly. */
 export function scopeFingerprint(scope: ResourceScope): string {
-  return createHash("sha256")
-    .update(JSON.stringify(scope))
-    .digest("hex")
-    .slice(0, 16);
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 16);
 }

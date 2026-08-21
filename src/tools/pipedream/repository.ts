@@ -134,13 +134,8 @@ export async function revokeConnection(
  * from a step that didn't complete. Never call this to actually revoke a
  * connection someone has used — that path is `revokeConnection`.
  */
-export async function deleteConnection(
-  db: Db,
-  connectionId: string,
-): Promise<void> {
-  await db
-    .delete(pipedreamConnections)
-    .where(eq(pipedreamConnections.id, connectionId));
+export async function deleteConnection(db: Db, connectionId: string): Promise<void> {
+  await db.delete(pipedreamConnections).where(eq(pipedreamConnections.id, connectionId));
 }
 
 export async function loadConnectionScopes(
@@ -199,10 +194,7 @@ export async function setConnectionScope(
         target.kind === "classification"
           ? and(
               eq(pipedreamConnectionScopes.connectionId, args.connectionId),
-              eq(
-                pipedreamConnectionScopes.classification,
-                target.classification,
-              ),
+              eq(pipedreamConnectionScopes.classification, target.classification),
             )
           : and(
               eq(pipedreamConnectionScopes.connectionId, args.connectionId),
@@ -211,8 +203,7 @@ export async function setConnectionScope(
       );
     await tx.insert(pipedreamConnectionScopes).values({
       connectionId: args.connectionId,
-      classification:
-        target.kind === "classification" ? target.classification : null,
+      classification: target.kind === "classification" ? target.classification : null,
       toolName: target.kind === "tool" ? target.toolName : null,
       scope: args.scope,
       setByJid: args.setByJid,
@@ -233,12 +224,7 @@ export async function loadCachedTool(
       idempotentHint: pipedreamToolCache.idempotentHint,
     })
     .from(pipedreamToolCache)
-    .where(
-      and(
-        eq(pipedreamToolCache.appSlug, appSlug),
-        eq(pipedreamToolCache.toolName, toolName),
-      ),
-    );
+    .where(and(eq(pipedreamToolCache.appSlug, appSlug), eq(pipedreamToolCache.toolName, toolName)));
   return row ?? null;
 }
 
@@ -252,10 +238,7 @@ export interface CachedTool {
  * `resolvePipedreamSessionTools`. `loadCachedTool` above stays for the
  * single-tool case (nothing else needs it today, kept for symmetry with the
  * rest of this repository's per-row lookups). */
-export async function loadCachedTools(
-  db: Db,
-  appSlug: string,
-): Promise<readonly CachedTool[]> {
+export async function loadCachedTools(db: Db, appSlug: string): Promise<readonly CachedTool[]> {
   const rows = await db
     .select({
       toolName: pipedreamToolCache.toolName,
@@ -295,9 +278,7 @@ export async function replaceToolCache(
 ): Promise<void> {
   const refreshedAt = clock();
   await db.transaction(async (tx) => {
-    await tx
-      .delete(pipedreamToolCache)
-      .where(eq(pipedreamToolCache.appSlug, appSlug));
+    await tx.delete(pipedreamToolCache).where(eq(pipedreamToolCache.appSlug, appSlug));
     if (tools.length === 0) return;
     await tx.insert(pipedreamToolCache).values(
       tools.map((t) => ({

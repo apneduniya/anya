@@ -45,8 +45,7 @@ const blankAsUnset = <T extends z.ZodTypeAny>(inner: T) =>
   z.preprocess((v) => (v === "" ? undefined : v), inner);
 
 /** A string setting whose default is meaningful — blank means "use the default". */
-const defaulted = (fallback: string) =>
-  blankAsUnset(z.string().min(1).default(fallback));
+const defaulted = (fallback: string) => blankAsUnset(z.string().min(1).default(fallback));
 
 /** A positive integer setting — blank means "use the default", and `0` is rejected
  * rather than silently accepted as a disabled safety check. */
@@ -63,9 +62,7 @@ const MAX_SETTIMEOUT_MS = 2_147_483_647;
 
 const schema = z.object({
   nodeEnv: z.enum(["development", "test", "production"]).default("development"),
-  logLevel: z
-    .enum(["trace", "debug", "info", "warn", "error", "fatal"])
-    .default("info"),
+  logLevel: z.enum(["trace", "debug", "info", "warn", "error", "fatal"]).default("info"),
   /**
    * Human-readable, colorized log output (`pino-pretty`) instead of raw
    * JSON lines. Deliberately its own setting, not derived from `nodeEnv`
@@ -90,6 +87,43 @@ const schema = z.object({
   buildSha: z.string().optional(),
 
   /**
+   * Shell command run by `scripts/health-check.ts` when a check fails, or when
+   * the script itself cannot run. Absent means no alerting, the same
+   * absent-means-disabled posture every other optional credential here takes.
+   *
+   * A command rather than a vendor, deliberately. `health-check.ts`'s own doc
+   * comment refuses to pick an alerting vendor — "adding one without being
+   * asked would be exactly the dependency-without-a-recorded-reason AGENTS.md
+   * warns against" — and that reasoning survives: a `curl` to whatever the
+   * deployment already uses is the operator's choice, made in `.env`, with no
+   * new dependency in this repo.
+   *
+   * The failure text is passed to the command in `ANYA_ALERT_MESSAGE`, never
+   * interpolated into the command string. That is not a style preference: the
+   * message contains a lock holder's client address and other values read out
+   * of the database, and splicing those into a shell string is command
+   * injection with extra steps.
+   */
+  alertCommand: blankAsUnset(z.string().optional()),
+
+  /**
+   * Dead-man's-switch ping URL, called by `scripts/health-check.ts` on every
+   * run — the plain URL on success, `<url>/fail` on failure. Absent means no
+   * pinging.
+   *
+   * This is the one thing `alertCommand` structurally cannot do: an alert
+   * command runs *on the VM*, so it is silent precisely when the VM is gone.
+   * A dead-man's switch inverts that — the monitor alerts when the pings
+   * *stop*, so a dead box, a severed network, or a provider incident all
+   * surface. See `docs/research/platform-research.md` §31 for the vendor
+   * choice and its verified limits.
+   *
+   * Capability-bearing, so treat it as a credential: anyone holding this URL
+   * can signal the check healthy. It is never logged.
+   */
+  healthPingUrl: blankAsUnset(z.string().url().optional()),
+
+  /**
    * All human-facing date arithmetic happens in this zone, never UTC. "T-1 day"
    * means one day before the event *in the chapter's timezone*.
    * See agents/architecture/reconciliation.md case 14.
@@ -97,6 +131,23 @@ const schema = z.object({
   chapterTimezone: defaulted("Asia/Kolkata"),
 
   databaseUrl: required("DATABASE_URL"),
+
+  /**
+   * A real, standing incident (2026-08-20/21) is why this exists: `pnpm
+   * mock:whatsapp`'s own `real-cast.ts` reads real `directory_profiles`/
+   * `chapter_groups` for realistic test names, but the *writes* a test turn
+   * makes — `recordInboundMessage`/`recordOutboundMessage`, memory
+   * extraction, `create_automation` — used to land in that exact same
+   * database. Eleven fabricated test messages ended up in the real 51-member
+   * chapter group's real `messages` rows, one of them later recalled by the
+   * *real* production Anya and repeated to a *real* chapter member as if it
+   * had actually happened — see `scripts/sync-mock-db.ts`'s header for the
+   * full incident writeup and the fix. Optional and unset by default:
+   * `scripts/mock-whatsapp.ts` refuses to start without it rather than ever
+   * silently falling back to `databaseUrl` (`describeMockDbSafetyError` in
+   * that same file is the one place this gets checked).
+   */
+  mockDatabaseUrl: blankAsUnset(z.string().optional()),
 
   /**
    * Optional (ADR 0008): the self-deploy-per-org model means a deployment's
@@ -132,9 +183,7 @@ const schema = z.object({
      * 0: `score >= 0` is always true, so 0 does not mean "very permissive",
      * it means "the gate is off" — and it was reachable by accident. Turning
      * the rule off is what `enabled` is for. */
-    threshold: blankAsUnset(
-      z.coerce.number().int().min(1).max(100).default(70),
-    ),
+    threshold: blankAsUnset(z.coerce.number().int().min(1).max(100).default(70)),
     /** Minutes a chat stays on cooldown after *any* soft rule fires, before
      * another one can — the anti-spam backstop for a fast-moving chat where
      * several messages in a row might each qualify on their own. Shared by
@@ -181,17 +230,13 @@ const schema = z.object({
     /** How long after Anya's own last reply a same-sender follow-up still
      * counts as continuing that exchange, rather than a fresh, unrelated
      * message that happens to come from the same person later. */
-    sameSenderWindowMinutes: blankAsUnset(
-      z.coerce.number().positive().default(5),
-    ),
+    sameSenderWindowMinutes: blankAsUnset(z.coerce.number().positive().default(5)),
     /** The classifier-judged reply-to-Anya rule. */
     replyToAnyaEnabled: bool.default(true),
     /** 1-100, same floor-of-1 trap `relevance.threshold` already guards
      * against: `score >= 0` is always true, so 0 must never silently mean
      * "always on" — `replyToAnyaEnabled: false` is what turns the rule off. */
-    replyToAnyaThreshold: blankAsUnset(
-      z.coerce.number().int().min(1).max(100).default(65),
-    ),
+    replyToAnyaThreshold: blankAsUnset(z.coerce.number().int().min(1).max(100).default(65)),
   }),
 
   /**
@@ -274,14 +319,10 @@ const schema = z.object({
         "ANYA_MESSAGE_MAX_WAIT_MS must be >= ANYA_MESSAGE_DEBOUNCE_MS — a smaller ceiling silently disables debouncing (every batch flushes immediately at the ceiling instead of waiting for a pause)",
       path: ["maxWaitMs"],
     })
-    .refine(
-      (v) =>
-        v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS,
-      {
-        message: `ANYA_MESSAGE_DEBOUNCE_MS and ANYA_MESSAGE_MAX_WAIT_MS must both be <= ${MAX_SETTIMEOUT_MS} — Node's own setTimeout range; a larger value silently fires almost immediately instead of waiting`,
-        path: ["maxWaitMs"],
-      },
-    ),
+    .refine((v) => v.debounceMs <= MAX_SETTIMEOUT_MS && v.maxWaitMs <= MAX_SETTIMEOUT_MS, {
+      message: `ANYA_MESSAGE_DEBOUNCE_MS and ANYA_MESSAGE_MAX_WAIT_MS must both be <= ${MAX_SETTIMEOUT_MS} — Node's own setTimeout range; a larger value silently fires almost immediately instead of waiting`,
+      path: ["maxWaitMs"],
+    }),
 
   whatsapp: z
     .object({
@@ -349,16 +390,12 @@ const schema = z.object({
       phoneNumber: blankAsUnset(
         z
           .string()
-          .regex(
-            /^\d{8,15}$/,
-            "WHATSAPP_PHONE_NUMBER must be 8-15 digits, no '+' prefix",
-          )
+          .regex(/^\d{8,15}$/, "WHATSAPP_PHONE_NUMBER must be 8-15 digits, no '+' prefix")
           .optional(),
       ),
     })
     .refine((w) => w.authMethod !== "pairing" || !!w.phoneNumber, {
-      message:
-        "WHATSAPP_PHONE_NUMBER is required when WHATSAPP_AUTH_METHOD=pairing",
+      message: "WHATSAPP_PHONE_NUMBER is required when WHATSAPP_AUTH_METHOD=pairing",
       path: ["phoneNumber"],
     }),
 
@@ -550,8 +587,11 @@ function read(env: NodeJS.ProcessEnv) {
     logLevel: env.LOG_LEVEL,
     logPretty: env.LOG_PRETTY,
     buildSha: env.ANYA_BUILD_SHA,
+    alertCommand: env.ANYA_ALERT_COMMAND,
+    healthPingUrl: env.ANYA_HEALTH_PING_URL,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
+    mockDatabaseUrl: env.MOCK_DATABASE_URL,
     organizationSlug: env.ORGANIZATION_SLUG,
     safety: {
       dryRun: env.ANYA_DRY_RUN,
@@ -631,8 +671,7 @@ function read(env: NodeJS.ProcessEnv) {
 
 /** Strip keys whose value is `undefined` so zod `.default()` applies. */
 function prune(value: unknown): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    return value;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     if (v === undefined) continue;

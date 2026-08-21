@@ -252,8 +252,7 @@ export async function assembleContext(
     recentHistoryBlock,
     memoryBlock,
     orgIdentityBlock,
-    currentSenderLabel:
-      profile?.displayName ?? senderName ?? anonymousLabel(senderJid),
+    currentSenderLabel: profile?.displayName ?? senderName ?? anonymousLabel(senderJid),
   };
 }
 
@@ -446,11 +445,8 @@ function buildChatContextBlock(group: ChapterGroup | null): string {
  * directly, rather than at a yes/no this catalog was never able to answer
  * correctly.
  */
-function buildCapabilitySummaryBlock(
-  capabilities: ReadonlySet<CapabilityKey>,
-): string {
-  const yn = (key: CapabilityKey): string =>
-    capabilities.has(key) ? "yes" : "no";
+function buildCapabilitySummaryBlock(capabilities: ReadonlySet<CapabilityKey>): string {
+  const yn = (key: CapabilityKey): string => (capabilities.has(key) ? "yes" : "no");
   return [
     "[What you can actually do for THIS specific person, right now — computed by the system, never a guess. Your own bio/topics describe your job across the whole chapter in general terms; real access varies per person and per turn, and this list is what's actually true here:",
     `- search old chat history: ${yn("ask_chat_history")}`,
@@ -478,10 +474,7 @@ function buildCapabilitySummaryBlock(
  * turn regardless of what else assembleContext finds, so `turn.ts` joins it
  * alongside the sticker/expression/retract/bubble instructions rather than
  * threading it through here. */
-export function buildCurrentTimeInstruction(
-  now: Date,
-  timezone: string,
-): string {
+export function buildCurrentTimeInstruction(now: Date, timezone: string): string {
   const formatted = new Intl.DateTimeFormat("en-IN", {
     timeZone: timezone,
     weekday: "long",
@@ -545,19 +538,14 @@ function buildCurrentMessageBlock(label: string, messageText: string): string {
   // corrupt what they typed.
   const who = quoted(label);
   const body =
-    messageText.length > 0
-      ? `${who}: ${messageText}`
-      : `${who} sent an image, no caption.`;
+    messageText.length > 0 ? `${who}: ${messageText}` : `${who} sent an image, no caption.`;
   return `[This is the current message, sent just now — respond to this one, not to anything in the history above]\n${body}`;
 }
 
 /** The final prompt text sent to the model: context block(s), if any, ahead
  * of the human's actual message, never merged into one opaque string the
  * model can't distinguish provenance within. */
-export function buildTurnPrompt(
-  context: TurnContext,
-  messageText: string,
-): string {
+export function buildTurnPrompt(context: TurnContext, messageText: string): string {
   const blocks = [
     context.orgIdentityBlock,
     context.directoryProfileBlock,
@@ -567,10 +555,7 @@ export function buildTurnPrompt(
     context.memoryBlock,
     context.recentHistoryBlock,
   ].filter((block): block is string => block !== null);
-  const currentMessageBlock = buildCurrentMessageBlock(
-    context.currentSenderLabel,
-    messageText,
-  );
+  const currentMessageBlock = buildCurrentMessageBlock(context.currentSenderLabel, messageText);
   return blocks.length > 0
     ? `${blocks.join("\n\n")}\n\n${currentMessageBlock}`
     : currentMessageBlock;

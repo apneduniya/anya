@@ -5,6 +5,43 @@
 #     git config blame.ignoreRevsFile .git-blame-ignore-revs
 #
 # GitHub honours this file automatically in its blame view.
+#
+# HOW AN ENTRY BREAKS, since one already did. Every SHA below is a *branch*
+# commit that survived into main because its pull request landed as a true
+# merge — 1be998f is literally parent-2 of the merge commit, not a rewritten
+# copy of anything. What kills an entry is a rewrite of the branch between
+# recording the SHA and merging it. A squash or rebase merge does that, but the
+# one that actually happened here was more mundane: a mid-PR rebase to refresh
+# the branch against main (see 1be998f's own subject line). A commit cannot
+# contain its own SHA, so the pin always lives in a later commit whose content
+# no rewrite can update.
+#
+# The failure is silent. `git blame --ignore-revs-file` exits 0 with no stderr
+# for a well-formed 40-character hex SHA that is not an object — it only
+# complains about a short or non-hex one. Blame simply stops skipping, and the
+# reformat quietly claims every line it touched.
+#
+# So: record the SHA by reading it from main after the merge, never from the
+# branch, and re-read it if the branch was rebased at any point.
 
-# Reformat with oxfmt: 62 files that never matched .oxfmtrc.json.
-7c218ca63bea45b1d6f3b49c06eb6cf1ac1f7690
+# Reformat with oxfmt: 59 files. At oxfmt's own hardcoded 80-column default,
+# NOT at anything .oxfmtrc.json asked for — that file's `printWidth` key was
+# never read by oxfmt at all (its name for the setting is `lineWidth`), which
+# is the defect #42 later fixed. Probed directly: under the config as it stood
+# here, printWidth 40, 100 and 200 all produce byte-identical output.
+9a1e758d0477430458c84ce9f7f698c5f5eb6039
+
+# Reformat of the 20 further files that were merged in while the branch above
+# was still open.
+1be998fb251504c248a8ed1d172620598c63e165
+
+# Reformat at 100 columns (#42), once .oxfmtrc.json was rewritten into keys
+# oxfmt actually reads and `lineWidth` took effect for the first time: 189
+# files, the largest entry this file will ever have.
+#
+# Recorded here in a follow-up commit rather than in #42 itself, for the reason
+# stated above — a commit cannot contain its own SHA. #42 was merged with a
+# merge commit and its branch was refreshed by merging main rather than
+# rebasing, specifically so this SHA survived to be recorded. Verified after
+# the fact: reachable from main, and 189 files.
+81a5b19724a3bbd0d17371a6c58d2af697cbf9e0

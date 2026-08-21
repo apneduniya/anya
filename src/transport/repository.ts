@@ -44,11 +44,8 @@ export const ANYA_CONTACT_JID = "anya@s.whatsapp.net" as Jid;
  * plain object, so a malformed raw payload degrades to "nothing archived" rather
  * than throwing during persistence.
  */
-export function sanitiseRawPayload(
-  raw: unknown,
-): Record<string, unknown> | null {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
-    return null;
+export function sanitiseRawPayload(raw: unknown): Record<string, unknown> | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const { text: _text, body: _body, ...rest } = raw as Record<string, unknown>;
   return rest;
 }
@@ -297,12 +294,7 @@ export async function findMessageByProviderId(
   const [row] = await db
     .select({ id: messages.id, senderJid: messages.senderJid })
     .from(messages)
-    .where(
-      and(
-        eq(messages.chatId, chatId),
-        eq(messages.providerMessageId, providerMessageId),
-      ),
-    )
+    .where(and(eq(messages.chatId, chatId), eq(messages.providerMessageId, providerMessageId)))
     .limit(1);
   return row ? { id: row.id, senderJid: row.senderJid as Jid } : null;
 }
@@ -333,7 +325,7 @@ export async function markRetracted(
  * `turn.ts` has lazily transcribed it — the same "never processed until the
  * trigger gate says so" timing `InboundImage.download()` already follows.
  * This closes that gap for the archive: once a transcript exists, later
- * `search_chat_history` reads and `agent/history.ts`'s recent-history recall
+ * `recall` reads and `agent/history.ts`'s recent-history recall
  * see the real words, not the placeholder `"[sent an audio message]"`
  * rendering that would otherwise persist forever for a message nobody
  * addressed her about at the time.
@@ -345,11 +337,7 @@ export async function markRetracted(
  * transcribed voice note *more* protection than typed text would would be
  * an inconsistency, not a safeguard.
  */
-export async function updateMessageBody(
-  db: Db,
-  messageId: string,
-  body: string,
-): Promise<void> {
+export async function updateMessageBody(db: Db, messageId: string, body: string): Promise<void> {
   await db.update(messages).set({ body }).where(eq(messages.id, messageId));
 }
 
@@ -458,12 +446,7 @@ export async function isContinuationOfAnyaReply(
       sourceVendor: messages.sourceVendor,
     })
     .from(messages)
-    .where(
-      and(
-        eq(messages.chatId, chatId),
-        notInArray(messages.id, [...excludeMessageIds]),
-      ),
-    )
+    .where(and(eq(messages.chatId, chatId), notInArray(messages.id, [...excludeMessageIds])))
     .orderBy(desc(messages.createdAt))
     .limit(2);
 

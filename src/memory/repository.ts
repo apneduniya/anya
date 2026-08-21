@@ -11,8 +11,8 @@
  *   `context.ts` calls every turn. This is the one that must never leak a
  *   scope the asker isn't entitled to; get it wrong and Anya becomes a
  *   gossip channel (memory.md's own words).
- * - `getOwnRecord` / `forgetMemory` — the consent-command path
- *   (`/whatdoyouknow`, `/forget`). Both are subject-scoped by construction:
+ * - `getOwnRecord` / `forgetMemory` — the consent-command path (`recall`'s
+ *   `about: "me"` mode, `forget`). Both are subject-scoped by construction:
  *   `getOwnRecord` only ever takes the caller's own JID as the subject to
  *   look up, `forgetMemory` requires the caller's JID to match the row's
  *   `subjectJid` before it will touch it — neither can be pointed at
@@ -21,35 +21,15 @@
  * `db` is a parameter, not an import (agents/conventions/typescript.md),
  * matching every other repository in this codebase.
  */
-import {
-  and,
-  desc,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  not,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, ne, not, or, sql } from "drizzle-orm";
 import type { Column } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import { memories } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
-import {
-  grantedIntoGroup,
-  grantedToAsker,
-  revokeGrantsForResource,
-} from "../scope/index.js";
+import { grantedIntoGroup, grantedToAsker, revokeGrantsForResource } from "../scope/index.js";
 import type { TurnScope } from "../scope/index.js";
-import type {
-  MemoryCandidate,
-  MemoryMatchStrength,
-  MemoryRow,
-} from "./types.js";
+import type { MemoryCandidate, MemoryMatchStrength, MemoryRow } from "./types.js";
 
 /** `memory.md`'s own number — "cap the injected set (say 15 rows)". */
 export const RECALL_LIMIT = 15;
@@ -174,10 +154,7 @@ function matchesQuery(column: Column, query: string, vector: string | null) {
  */
 const RRF_K = 60;
 
-function rrfTerm(
-  rankExpr: ReturnType<typeof sql>,
-  hitExpr: ReturnType<typeof sql>,
-) {
+function rrfTerm(rankExpr: ReturnType<typeof sql>, hitExpr: ReturnType<typeof sql>) {
   return sql`CASE WHEN ${hitExpr} THEN 1.0 / (${RRF_K} + ${rankExpr}) ELSE 0 END`;
 }
 
@@ -301,12 +278,7 @@ export async function insertMemory(
       // predicate means a second, racing supersede of the same id changes
       // nothing, and it must then not revoke either.
       if (closed.length > 0) {
-        await revokeGrantsForResource(
-          tx,
-          () => candidate.observedAt,
-          "memory",
-          supersede.id,
-        );
+        await revokeGrantsForResource(tx, () => candidate.observedAt, "memory", supersede.id);
       }
     }
 
@@ -372,17 +344,11 @@ function buildVisibilityClauses(
     // empty list is not portable across drivers, and "member of nothing"
     // must deny rather than degrade into an always-true comparison.
     groupJids.length > 0
-      ? and(
-          eq(memories.scope, "group"),
-          inArray(memories.scopeGroupJid, groupJids),
-        )
+      ? and(eq(memories.scope, "group"), inArray(memories.scopeGroupJid, groupJids))
       : undefined,
     asker.isOrganiser
       ? eq(memories.scope, "organisers")
-      : and(
-          eq(memories.scope, "organisers"),
-          eq(memories.subjectJid, asker.askerJid),
-        ),
+      : and(eq(memories.scope, "organisers"), eq(memories.subjectJid, asker.askerJid)),
     // Grants WIDEN access, so this has to be part of the WHERE rather than a
     // filter applied afterwards: a row the base scope excludes is never in the
     // result set to be re-admitted (plan 0001 Phase 3).
@@ -401,10 +367,7 @@ function buildVisibilityClauses(
     turn.kind === "dm"
       ? undefined
       : or(
-          and(
-            eq(memories.scope, "group"),
-            eq(memories.scopeGroupJid, turn.groupJid),
-          ),
+          and(eq(memories.scope, "group"), eq(memories.scopeGroupJid, turn.groupJid)),
           grantedIntoGroup("memory", memories.id, turn.groupJid),
         );
 
@@ -498,17 +461,9 @@ export async function recallRelevantMemories(
 
   return {
     rows: rows.map((row) =>
-      "fts_hit" in row
-        ? toMemoryRow(row, strengthOf(row as ScoredRow))
-        : toMemoryRow(row),
+      "fts_hit" in row ? toMemoryRow(row, strengthOf(row as ScoredRow)) : toMemoryRow(row),
     ),
-    roomBlockedCount: await countRoomBlocked(
-      db,
-      turn,
-      live,
-      entitlement,
-      relevance,
-    ),
+    roomBlockedCount: await countRoomBlocked(db, turn, live, entitlement, relevance),
   };
 }
 
@@ -539,12 +494,7 @@ export async function getRecordForSubject(
   limit = RECALL_LIMIT,
 ): Promise<RecallResult> {
   const { entitlement, room, live } = buildVisibilityClauses(asker, turn);
-  const visibleWhere = and(
-    live,
-    entitlement,
-    room,
-    eq(memories.subjectJid, subjectJid),
-  );
+  const visibleWhere = and(live, entitlement, room, eq(memories.subjectJid, subjectJid));
 
   const rows = await db
     .select()
@@ -629,16 +579,12 @@ async function rankedByFusion(
   const ftsHit = hasQuery
     ? sql`(to_tsvector('english', ${memories.content}) @@ plainto_tsquery('english', ${query}))`
     : sql`false`;
-  const trgmScore = hasQuery
-    ? sql`word_similarity(${query}, ${memories.content})`
-    : sql`0`;
+  const trgmScore = hasQuery ? sql`word_similarity(${query}, ${memories.content})` : sql`0`;
   const trgmHit = hasQuery
     ? sql`(word_similarity(${query}, ${memories.content}) >= ${WORD_SIMILARITY_THRESHOLD})`
     : sql`false`;
   const cosScore =
-    vector === null
-      ? sql`0`
-      : sql`COALESCE(1 - (${memories.embedding} <=> ${vector}::vector), 0)`;
+    vector === null ? sql`0` : sql`COALESCE(1 - (${memories.embedding} <=> ${vector}::vector), 0)`;
   const cosHit =
     vector === null
       ? sql`false`
@@ -734,7 +680,8 @@ async function countRoomBlocked(
 }
 
 /**
- * `/whatdoyouknow` — every currently-valid row where the caller IS the
+ * `recall`'s `about: "me"` mode (and `forget`'s own before/after check) —
+ * every currently-valid row where the caller IS the
  * subject, with no capability or scope check at all, including `rapport`
  * rows about them. Excludes `scope: "internal"` — those are Anya's own
  * operational notes, not a personal record about the subject in the sense
@@ -794,10 +741,7 @@ export async function getOwnRecord(
         : and(
             mine,
             or(
-              and(
-                eq(memories.scope, "group"),
-                eq(memories.scopeGroupJid, turn.groupJid),
-              ),
+              and(eq(memories.scope, "group"), eq(memories.scopeGroupJid, turn.groupJid)),
               grantedIntoGroup("memory", memories.id, turn.groupJid),
             ),
           ),
@@ -807,17 +751,11 @@ export async function getOwnRecord(
   return {
     rows: rows.map((row) => toMemoryRow(row)),
     hiddenHereCount:
-      turn.kind === "dm"
-        ? 0
-        : await countOwnHiddenHere(db, subjectJid, turn.groupJid),
+      turn.kind === "dm" ? 0 : await countOwnHiddenHere(db, subjectJid, turn.groupJid),
   };
 }
 
-async function countOwnHiddenHere(
-  db: Db,
-  subjectJid: Jid,
-  groupJid: Jid,
-): Promise<number> {
+async function countOwnHiddenHere(db: Db, subjectJid: Jid, groupJid: Jid): Promise<number> {
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(memories)
@@ -923,20 +861,12 @@ export async function forgetMemory(
       return { result: "not_found_or_not_yours", grantsRevoked: 0 };
     }
 
-    const grantsRevoked = await revokeGrantsForResource(
-      tx,
-      () => now,
-      "memory",
-      memoryId,
-    );
+    const grantsRevoked = await revokeGrantsForResource(tx, () => now, "memory", memoryId);
     return { result: "forgotten", grantsRevoked };
   });
 }
 
-export type RestoreResult =
-  | "restored"
-  | "nothing_to_restore"
-  | "not_found_or_not_yours";
+export type RestoreResult = "restored" | "nothing_to_restore" | "not_found_or_not_yours";
 
 /**
  * Undoes the most recent supersession of the caller's own record — plan 0001,
@@ -1032,12 +962,7 @@ export async function restoreSupersededMemory(
           validTo: clock(),
           forgottenReason: "undone — it replaced a record the subject restored",
         })
-        .where(
-          and(
-            eq(memories.id, victim.supersededBy),
-            eq(memories.subjectJid, callerJid),
-          ),
-        );
+        .where(and(eq(memories.id, victim.supersededBy), eq(memories.subjectJid, callerJid)));
     }
 
     return { result: "restored", restoredContent: victim.content };

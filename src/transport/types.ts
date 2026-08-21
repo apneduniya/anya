@@ -65,11 +65,7 @@ export type MessageKind =
  * shown never reaches that far. `normalise.ts` maps a vendor's raw mimetype
  * string onto this with a guard, dropping (not casting) anything outside it.
  */
-export type SupportedImageMimeType =
-  | "image/jpeg"
-  | "image/png"
-  | "image/gif"
-  | "image/webp";
+export type SupportedImageMimeType = "image/jpeg" | "image/png" | "image/gif" | "image/webp";
 
 /**
  * An inbound image, present only when `kind === "image"`. `download()` is
@@ -125,12 +121,7 @@ export interface InboundVoiceNote {
  * carries (verified against `node_modules/zaileys/dist/events/context.d.ts`
  * while building the chat archive — `type: 'image' | 'video' | 'audio' |
  * 'document' | 'sticker'`), not assumed from documentation. */
-export type AttachmentKind =
-  | "image"
-  | "video"
-  | "audio"
-  | "document"
-  | "sticker";
+export type AttachmentKind = "image" | "video" | "audio" | "document" | "sticker";
 
 /**
  * The generalized inbound attachment — every media kind, for archival
@@ -496,10 +487,7 @@ export interface WhatsAppTransport {
    * indicator doesn't visibly linger past the point it stopped being true.
    * Best-effort, same posture as `markRead`: never throws.
    */
-  setTyping(
-    chatId: Jid,
-    presence: "composing" | "recording" | "paused",
-  ): Promise<void>;
+  setTyping(chatId: Jid, presence: "composing" | "recording" | "paused"): Promise<void>;
 
   /**
    * Fetches the current participant list for a group, with admin flags —

@@ -11,7 +11,19 @@
  *
  * Usage: `pnpm mock:whatsapp`
  *
- * Needs a real `DATABASE_URL`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
+ * **Writes to `MOCK_DATABASE_URL`, never `DATABASE_URL` — required, not
+ * optional; see `assertMockDatabaseIsSeparate` below and `scripts/
+ * sync-mock-db.ts`'s header for the real incident (2026-08-20/21) that made
+ * this mandatory.** Every turn this REPL drives is otherwise completely
+ * real — `recordInboundMessage`/`recordOutboundMessage`, memory extraction,
+ * `create_automation` all genuinely write rows, and for a while those rows
+ * landed in the real production database because `DATABASE_URL` was the
+ * only connection this script had. `docker compose --profile mock-db up -d`
+ * gives you a free local Postgres for this; `pnpm sync:mock-db` copies real
+ * names/roles/groups into it (never chat content) so testing still looks
+ * realistic without ever being able to touch what real production reads.
+ *
+ * `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
  * `agent/rocky/index.ts`'s `resolveDefaultProvider` checks for a usable
  * `claude` CLI session first (verified empirically, 2026-08-11: a turn
  * succeeds off the CLI's own already-authenticated session, the headless-auth
@@ -29,19 +41,23 @@
  *
  * Does NOT acquire the Postgres leadership advisory lock
  * (`db/index.ts`'s `acquireLeadership`) — that exists to stop two *real*
- * instances double-connecting one WhatsApp session, which has no meaning
- * for a disposable local testing tool; running this alongside a real `pnpm
- * dev`/production instance against the same database is fine.
+ * instances double-connecting one WhatsApp session, which has no meaning for
+ * a disposable local testing tool. Running this alongside a real `pnpm dev`/
+ * production instance is fine *because* they now connect to two different
+ * databases (`MOCK_DATABASE_URL` vs `DATABASE_URL`) — before that separation
+ * existed, "fine" was the wrong word: see the header note above.
  *
- * Uses real data whenever a real organization is already seeded
- * (`ORGANIZATION_SLUG`/the one organizations row `getOrganization` finds):
- * real `directory_profiles` people, real `chapter_groups`/`group_participants`
- * membership, and `ANYA_ORGANISER_DM_JID` from your real `.env` for the
- * organiser-DM test subject (`src/transport/mock/real-cast.ts`) — so testing
- * never has to juggle a separate fake cast alongside real production data.
- * Only falls back to the fixed fixture cast (`src/transport/mock/
- * fixtures.ts`, the fabricated "anya-mock" org) when no real organization
- * exists yet — a fresh deployment with nothing seeded.
+ * Uses real-looking data whenever the mock database has been populated by
+ * `pnpm sync:mock-db` (checked via `ORGANIZATION_SLUG`/the one organizations
+ * row `getOrganization` finds — in the *mock* database, not the real one):
+ * real names, real roles, real `chapter_groups`/`group_participants`
+ * membership as of the last sync, and `ANYA_ORGANISER_DM_JID` from `.env` for
+ * the organiser-DM test subject (`src/transport/mock/real-cast.ts`) — so
+ * testing still looks like the real chapter instead of a separate,
+ * increasingly-stale fake cast. Only falls back to the fixed fixture cast
+ * (`src/transport/mock/fixtures.ts`, the fabricated "anya-mock" org) when
+ * `pnpm sync:mock-db` has never been run — a fresh mock database with
+ * nothing in it yet.
  */
 import { createInterface } from "node:readline/promises";
 import {
@@ -50,10 +66,7 @@ import {
   type MessageHandlerDeps,
 } from "../src/agent/handle-message.js";
 import { handleDeletedMessage } from "../src/agent/handle-delete.js";
-import {
-  createRockyProxy,
-  resolveDefaultProvider,
-} from "../src/agent/rocky/index.js";
+import { createRockyProxy, resolveDefaultProvider } from "../src/agent/rocky/index.js";
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
@@ -62,33 +75,20 @@ import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { createChatMessageQueue } from "../src/agent/message-queue.js";
 import { createMessageBatcher } from "../src/agent/message-batch.js";
 import { buildGroupTriggerSetup } from "../src/agent/triggers.js";
-import {
-  createR2AttachmentStore,
-  isR2Configured,
-} from "../src/attachments/r2.js";
+import { createR2AttachmentStore, isR2Configured } from "../src/attachments/r2.js";
 import { createOpenAiEmbedder } from "../src/embeddings/index.js";
 import { createOpenAiTranscriber } from "../src/voice/index.js";
 import { loadConfig } from "../src/config/index.js";
+import { assertMockDatabaseIsSeparate } from "./mock-db-safety.js";
 import { connect } from "../src/db/index.js";
-import {
-  getChapterGroups,
-  getOrganization,
-  syncGroupParticipants,
-} from "../src/identity/index.js";
+import { getChapterGroups, getOrganization, syncGroupParticipants } from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
 import { ANYA_CONTACT_JID } from "../src/transport/repository.js";
 import { createMockTransport } from "../src/transport/mock/index.js";
 import type { MockContact, MockGroup } from "../src/transport/mock/index.js";
-import {
-  loadRealContacts,
-  loadRealGroups,
-} from "../src/transport/mock/real-cast.js";
+import { loadRealContacts, loadRealGroups } from "../src/transport/mock/real-cast.js";
 import type { Jid } from "../src/transport/jid.js";
-import {
-  mockContacts,
-  mockGroups,
-  seedMockEnvironment,
-} from "../src/transport/mock/fixtures.js";
+import { mockContacts, mockGroups, seedMockEnvironment } from "../src/transport/mock/fixtures.js";
 
 const SOURCE_VENDOR = "mock";
 
@@ -102,10 +102,7 @@ const SOURCE_VENDOR = "mock";
  * `createReplyToAnyaRule` uses to skip its classifier call outright when
  * someone else was explicitly tagged.
  */
-function deriveMentionedJids(
-  text: string,
-  people: ReturnType<typeof mockContacts>,
-): Jid[] {
+function deriveMentionedJids(text: string, people: ReturnType<typeof mockContacts>): Jid[] {
   const jids: Jid[] = [];
   for (const match of text.matchAll(/@(\w+)/g)) {
     const token = match[1];
@@ -114,9 +111,7 @@ function deriveMentionedJids(
       jids.push(ANYA_CONTACT_JID);
       continue;
     }
-    const person = people.find(
-      (p) => p.pushName.toLowerCase() === token.toLowerCase(),
-    );
+    const person = people.find((p) => p.pushName.toLowerCase() === token.toLowerCase());
     if (person) jids.push(person.jid);
   }
   return jids;
@@ -137,9 +132,7 @@ function printCast(
   });
   process.stdout.write("\nMock chats:\n");
   process.stdout.write(`  g. ${group.name} (group)\n`);
-  process.stdout.write(
-    `  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`,
-  );
+  process.stdout.write(`  d. DM with ${organiserDmName} (organiser-DM bypass path)\n`);
   process.stdout.write(
     "\nCommands: :as <n>  :chat <g|d>  :people  :chats  :tick  :delete <N>  :reply <N|aN> <text>  :help  :quit\n" +
       "  :tick runs one scheduler pass now (plan 0004 — due/pending automations fire immediately,\n" +
@@ -161,6 +154,7 @@ function printCast(
 async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger({ level: config.logLevel, pretty: false });
+  const mockDatabaseUrl = assertMockDatabaseIsSeparate(config);
 
   // Before `connect()`, same as src/index.ts: this spawns two `claude`
   // subprocesses and needs nothing from the database, so a failure here
@@ -172,7 +166,7 @@ async function main(): Promise<void> {
     config.model.claudeConfigDir ?? null,
   );
 
-  const { db, close } = connect(config.databaseUrl);
+  const { db, close } = connect(mockDatabaseUrl);
   // src/index.ts wraps its post-connect work in try/catch because a leaked
   // `max: 1` connection there keeps a *production* instance alive holding the
   // leadership lock. This script never takes that lock, so the stakes are
@@ -191,10 +185,7 @@ async function main(): Promise<void> {
   // why mixing the two once real data exists is worth avoiding entirely,
   // not just labelling clearly.
   process.stdout.write("Resolving mock environment...\n");
-  const existingOrganization = await getOrganization(
-    db,
-    config.organizationSlug,
-  );
+  const existingOrganization = await getOrganization(db, config.organizationSlug);
 
   let organization: NonNullable<typeof existingOrganization>;
   let people: readonly MockContact[];
@@ -243,8 +234,7 @@ async function main(): Promise<void> {
   // mode: whoever the real ANYA_ORGANISER_DM_JID names, falling back to the
   // first real person if that JID isn't in this organization's own roster.
   const organiserDm = existingOrganization
-    ? (people.find((p) => p.jid === config.whatsapp.organiserDmJid) ??
-      people[0])
+    ? (people.find((p) => p.jid === config.whatsapp.organiserDmJid) ?? people[0])
     : people[people.length - 1];
   if (!organiserDm) throw new Error("expected at least one person");
 
@@ -260,8 +250,11 @@ async function main(): Promise<void> {
   }
 
   const configuredGroups = await getChapterGroups(db, organization.id, log);
-  const { rules: groupTriggerRules, volumeTracker } =
-    await buildGroupTriggerSetup(config, { clock: systemClock, log, db });
+  const { rules: groupTriggerRules, volumeTracker } = await buildGroupTriggerSetup(config, {
+    clock: systemClock,
+    log,
+    db,
+  });
 
   // Real R2 if configured, same as production (ADR 0012: this environment
   // is "real Claude, real Notion, real DB, mocked WhatsApp only") — though
@@ -274,9 +267,7 @@ async function main(): Promise<void> {
     bucketName: config.attachments.r2BucketName,
     endpoint: config.attachments.r2Endpoint,
   };
-  const attachmentStore = isR2Configured(r2Config)
-    ? createR2AttachmentStore(r2Config)
-    : null;
+  const attachmentStore = isR2Configured(r2Config) ? createR2AttachmentStore(r2Config) : null;
 
   // ADR 0014: the only place an embedding vendor is chosen. `null` when
   // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram
@@ -304,12 +295,7 @@ async function main(): Promise<void> {
       }
     : null;
   const mcpAccountSource = pipedreamConfig
-    ? createPipedreamAccountSource(
-        pipedreamConfig,
-        mintAccessToken,
-        config.nodeEnv,
-        log,
-      )
+    ? createPipedreamAccountSource(pipedreamConfig, mintAccessToken, config.nodeEnv, log)
     : null;
 
   const messageQueue = createChatMessageQueue();
@@ -430,11 +416,7 @@ async function main(): Promise<void> {
   process.stdout.write(
     `NOTE: trigger rules in this session — ${groupTriggerRules.length} rule(s): ` +
       "mention/command (always), " +
-      `${
-        config.relevance.nameKeywordEnabled
-          ? "name-keyword (on), "
-          : "name-keyword (off), "
-      }` +
+      `${config.relevance.nameKeywordEnabled ? "name-keyword (on), " : "name-keyword (off), "}` +
       `relevance classifier (${
         config.relevance.enabled
           ? "on"
@@ -472,9 +454,7 @@ async function main(): Promise<void> {
     return `[${activePerson?.pushName} → ${activeChatLabel}] > `;
   }
 
-  process.stdout.write(
-    `Acting as ${activePerson.pushName}, sending into ${activeChatLabel}.\n\n`,
-  );
+  process.stdout.write(`Acting as ${activePerson.pushName}, sending into ${activeChatLabel}.\n\n`);
 
   let running = true;
   while (running) {
@@ -502,9 +482,7 @@ async function main(): Promise<void> {
           break;
         case "people":
           people.forEach((p, i) =>
-            process.stdout.write(
-              `  ${i + 1}. ${p.pushName.padEnd(10)} ${p.jid}\n`,
-            ),
+            process.stdout.write(`  ${i + 1}. ${p.pushName.padEnd(10)} ${p.jid}\n`),
           );
           break;
         case "chats":
@@ -541,9 +519,7 @@ async function main(): Promise<void> {
           }).catch((err: unknown) => {
             process.stdout.write(`Scheduler tick failed: ${String(err)}\n`);
           });
-          process.stdout.write(
-            "Tick done — check automation_runs / list_automations.\n",
-          );
+          process.stdout.write("Tick done — check automation_runs / list_automations.\n");
           break;
         }
         case "chat": {
@@ -593,14 +569,9 @@ async function main(): Promise<void> {
             break;
           }
           const isAnyaTarget = target.toLowerCase().startsWith("a");
-          const index = Number.parseInt(
-            isAnyaTarget ? target.slice(1) : target,
-            10,
-          );
+          const index = Number.parseInt(isAnyaTarget ? target.slice(1) : target, 10);
           if (Number.isNaN(index)) {
-            process.stdout.write(
-              `Invalid reply target: "${target}". Try :help.\n`,
-            );
+            process.stdout.write(`Invalid reply target: "${target}". Try :help.\n`);
             break;
           }
           transport.receiveMessage({

@@ -14,12 +14,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import {
-  chapterGroups,
-  domains,
-  organizations,
-  roleTiers,
-} from "../db/schema.js";
+import { chapterGroups, domains, organizations, roleTiers } from "../db/schema.js";
 import { ConfigError } from "../lib/errors.js";
 import { getChapterGroups } from "./groups.js";
 import type { OrganizationProfile } from "./organization-profile.js";
@@ -71,10 +66,7 @@ async function storedJids(organizationId: string): Promise<string[]> {
 
 async function storedRow(jid: string) {
   return handle.db.query.chapterGroups.findFirst({
-    where: and(
-      eq(chapterGroups.organizationId, orgId),
-      eq(chapterGroups.jid, jid),
-    ),
+    where: and(eq(chapterGroups.organizationId, orgId), eq(chapterGroups.jid, jid)),
   });
 }
 
@@ -92,10 +84,7 @@ async function domainIdFor(slug: string): Promise<string> {
 let orgId: string;
 beforeEach(async () => {
   await handle.db.delete(organizations).where(eq(organizations.slug, SLUG)); // cascades chapter_groups
-  const { organization } = await seedOrganizationProfile(
-    handle.db,
-    profile(BOTH_GROUPS),
-  );
+  const { organization } = await seedOrganizationProfile(handle.db, profile(BOTH_GROUPS));
   orgId = organization.id;
   expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID, WEB3_JID].sort());
 });
@@ -139,9 +128,7 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
       ]),
     );
 
-    expect(await storedJids(orgId)).toEqual(
-      [LEADERSHIP_JID, MEMBERS_JID].sort(),
-    );
+    expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID, MEMBERS_JID].sort());
     expect(removedGroups.map((g) => g.jid)).toEqual([WEB3_JID]);
   });
 
@@ -149,30 +136,21 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
     // The trap a naive delete-what's-missing walks into: a profile written
     // before ADR 0013 has no `groups` key, and must not be read as "remove
     // them all".
-    const { removedGroups } = await seedOrganizationProfile(
-      handle.db,
-      profile(undefined),
-    );
+    const { removedGroups } = await seedOrganizationProfile(handle.db, profile(undefined));
 
     expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID, WEB3_JID].sort());
     expect(removedGroups).toEqual([]);
   });
 
   it("removes every group on an explicit empty list", async () => {
-    const { removedGroups } = await seedOrganizationProfile(
-      handle.db,
-      profile([]),
-    );
+    const { removedGroups } = await seedOrganizationProfile(handle.db, profile([]));
 
     expect(await storedJids(orgId)).toEqual([]);
     expect(removedGroups).toHaveLength(2);
   });
 
   it("keeps an unchanged profile a no-op", async () => {
-    const { removedGroups } = await seedOrganizationProfile(
-      handle.db,
-      profile(BOTH_GROUPS),
-    );
+    const { removedGroups } = await seedOrganizationProfile(handle.db, profile(BOTH_GROUPS));
 
     expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID, WEB3_JID].sort());
     expect(removedGroups).toEqual([]);
@@ -182,10 +160,7 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
     await seedOrganizationProfile(handle.db, profile([]));
     expect(await storedJids(orgId)).toEqual([]);
 
-    const { removedGroups } = await seedOrganizationProfile(
-      handle.db,
-      profile(BOTH_GROUPS),
-    );
+    const { removedGroups } = await seedOrganizationProfile(handle.db, profile(BOTH_GROUPS));
 
     expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID, WEB3_JID].sort());
     expect(removedGroups).toEqual([]);
@@ -204,9 +179,7 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
     );
 
     expect(await storedJids(orgId)).toEqual([LEADERSHIP_JID]);
-    expect((await storedRow(LEADERSHIP_JID))?.label).toBe(
-      "Leadership (renamed)",
-    );
+    expect((await storedRow(LEADERSHIP_JID))?.label).toBe("Leadership (renamed)");
     expect(removedGroups.map((g) => g.jid)).toEqual([WEB3_JID]);
   });
 
@@ -229,10 +202,7 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
 
   it("refuses a malformed JID without writing or deleting anything", async () => {
     await expect(
-      seedOrganizationProfile(
-        handle.db,
-        profile([{ jid: "not-a-jid", label: "Typo Group" }]),
-      ),
+      seedOrganizationProfile(handle.db, profile([{ jid: "not-a-jid", label: "Typo Group" }])),
     ).rejects.toThrow(/unusable JID/);
 
     // Both originals survive: the throw happens before the delete, so a bad
@@ -299,9 +269,7 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
     // Same class as the `category ?? null` fix one level up: dropping a field
     // from a declarative profile has to mean "clear it", not "keep whatever
     // was there".
-    expect((await storedRow(LEADERSHIP_JID))?.audienceTiers).toEqual([
-      "top_lead",
-    ]);
+    expect((await storedRow(LEADERSHIP_JID))?.audienceTiers).toEqual(["top_lead"]);
 
     await seedOrganizationProfile(
       handle.db,
@@ -317,9 +285,7 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
 
   it("does not touch another organization's groups", async () => {
     const otherSlug = `${SLUG}-neighbour`;
-    await handle.db
-      .delete(organizations)
-      .where(eq(organizations.slug, otherSlug));
+    await handle.db.delete(organizations).where(eq(organizations.slug, otherSlug));
     try {
       const { organization: other } = await seedOrganizationProfile(handle.db, {
         ...profile(BOTH_GROUPS),
@@ -330,13 +296,9 @@ describe("seedOrganizationProfile group reconciliation (live)", () => {
       await seedOrganizationProfile(handle.db, profile([]));
 
       expect(await storedJids(orgId)).toEqual([]);
-      expect(await storedJids(other.id)).toEqual(
-        [LEADERSHIP_JID, WEB3_JID].sort(),
-      );
+      expect(await storedJids(other.id)).toEqual([LEADERSHIP_JID, WEB3_JID].sort());
     } finally {
-      await handle.db
-        .delete(organizations)
-        .where(eq(organizations.slug, otherSlug));
+      await handle.db.delete(organizations).where(eq(organizations.slug, otherSlug));
     }
   });
 });
@@ -366,15 +328,11 @@ describe("seedOrganizationProfile rank (live)", () => {
   const RANK_SLUG = "seed-profile-rank-live-test";
 
   beforeEach(async () => {
-    await handle.db
-      .delete(organizations)
-      .where(eq(organizations.slug, RANK_SLUG));
+    await handle.db.delete(organizations).where(eq(organizations.slug, RANK_SLUG));
   });
 
   afterAll(async () => {
-    await handle.db
-      .delete(organizations)
-      .where(eq(organizations.slug, RANK_SLUG));
+    await handle.db.delete(organizations).where(eq(organizations.slug, RANK_SLUG));
   });
 
   function rankProfile(rank?: number): OrganizationProfile {
@@ -396,44 +354,29 @@ describe("seedOrganizationProfile rank (live)", () => {
 
   async function storedRank(organizationId: string): Promise<number> {
     const row = await handle.db.query.roleTiers.findFirst({
-      where: and(
-        eq(roleTiers.organizationId, organizationId),
-        eq(roleTiers.slug, "top_lead"),
-      ),
+      where: and(eq(roleTiers.organizationId, organizationId), eq(roleTiers.slug, "top_lead")),
     });
     if (!row) throw new Error('expected "top_lead" to be seeded');
     return row.rank;
   }
 
   it("defaults to the schema's own rank (100) when a profile omits it", async () => {
-    const { organization } = await seedOrganizationProfile(
-      handle.db,
-      rankProfile(undefined),
-    );
+    const { organization } = await seedOrganizationProfile(handle.db, rankProfile(undefined));
     expect(await storedRank(organization.id)).toBe(100);
   });
 
   it("applies an explicit rank on first insert", async () => {
-    const { organization } = await seedOrganizationProfile(
-      handle.db,
-      rankProfile(10),
-    );
+    const { organization } = await seedOrganizationProfile(handle.db, rankProfile(10));
     expect(await storedRank(organization.id)).toBe(10);
   });
 
   it("persists rank 0 — the documented most-senior value, and the one a falsy/truthy check (instead of `!== undefined`) would mishandle", async () => {
-    const { organization } = await seedOrganizationProfile(
-      handle.db,
-      rankProfile(0),
-    );
+    const { organization } = await seedOrganizationProfile(handle.db, rankProfile(0));
     expect(await storedRank(organization.id)).toBe(0);
   });
 
   it("updates rank on a re-seed, unlike capabilities' additive-only reasoning elsewhere in this file — rank is a plain overwritable field", async () => {
-    const { organization } = await seedOrganizationProfile(
-      handle.db,
-      rankProfile(10),
-    );
+    const { organization } = await seedOrganizationProfile(handle.db, rankProfile(10));
     await seedOrganizationProfile(handle.db, {
       ...rankProfile(25),
       slug: RANK_SLUG,
@@ -442,10 +385,7 @@ describe("seedOrganizationProfile rank (live)", () => {
   });
 
   it("leaves a tier's stored rank untouched when a later re-seed omits it, rather than resetting to the schema default", async () => {
-    const { organization } = await seedOrganizationProfile(
-      handle.db,
-      rankProfile(10),
-    );
+    const { organization } = await seedOrganizationProfile(handle.db, rankProfile(10));
     expect(await storedRank(organization.id)).toBe(10);
 
     // Re-seed with `rank` omitted entirely — the same shape as editing
@@ -468,9 +408,9 @@ describe("seedOrganizationProfile rank (live)", () => {
    * `db.transaction(...)` opens at all.
    */
   it("rejects an invalid rank before writing anything at all — no organization row gets created", async () => {
-    await expect(
-      seedOrganizationProfile(handle.db, rankProfile(10.5)),
-    ).rejects.toThrow(ConfigError);
+    await expect(seedOrganizationProfile(handle.db, rankProfile(10.5))).rejects.toThrow(
+      ConfigError,
+    );
 
     const row = await handle.db.query.organizations.findFirst({
       where: eq(organizations.slug, RANK_SLUG),
@@ -486,28 +426,23 @@ describe("seedOrganizationProfile rank (live)", () => {
    * swallowed.
    */
   it("succeeds on a duplicate rank across tiers, reporting the tie via duplicateRanks rather than blocking it", async () => {
-    const { organization, duplicateRanks } = await seedOrganizationProfile(
-      handle.db,
-      {
-        slug: RANK_SLUG,
-        name: "Seed Profile Rank Live Test",
-        timezone: "Asia/Kolkata",
-        domains: [],
-        roleTiers: [
-          { slug: "top_lead", name: "Top Lead", capabilities: {}, rank: 10 },
-          {
-            slug: "domain_lead",
-            name: "Domain Lead",
-            capabilities: {},
-            rank: 20,
-          },
-          { slug: "core", name: "Core Member", capabilities: {}, rank: 20 },
-        ],
-      },
-    );
+    const { organization, duplicateRanks } = await seedOrganizationProfile(handle.db, {
+      slug: RANK_SLUG,
+      name: "Seed Profile Rank Live Test",
+      timezone: "Asia/Kolkata",
+      domains: [],
+      roleTiers: [
+        { slug: "top_lead", name: "Top Lead", capabilities: {}, rank: 10 },
+        {
+          slug: "domain_lead",
+          name: "Domain Lead",
+          capabilities: {},
+          rank: 20,
+        },
+        { slug: "core", name: "Core Member", capabilities: {}, rank: 20 },
+      ],
+    });
     expect(organization.slug).toBe(RANK_SLUG);
-    expect(duplicateRanks).toEqual([
-      { rank: 20, tierSlugs: ["domain_lead", "core"] },
-    ]);
+    expect(duplicateRanks).toEqual([{ rank: 20, tierSlugs: ["domain_lead", "core"] }]);
   });
 });

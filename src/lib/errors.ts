@@ -38,11 +38,7 @@ export interface ErrorContext {
 export class AnyaError extends Error {
   readonly context: ErrorContext;
 
-  constructor(
-    message: string,
-    context: ErrorContext = {},
-    options?: { cause?: unknown },
-  ) {
+  constructor(message: string, context: ErrorContext = {}, options?: { cause?: unknown }) {
     super(message, options);
     this.name = new.target.name;
     this.context = context;

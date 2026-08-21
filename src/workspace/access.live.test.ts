@@ -144,13 +144,9 @@ afterAll(async () => {
       ),
     );
   }
-  await handle.db
-    .delete(workspaces)
-    .where(inArray(workspaces.scope, scopeStrings));
+  await handle.db.delete(workspaces).where(inArray(workspaces.scope, scopeStrings));
   // `role_grants` and `role_tiers` both cascade from the organization.
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db
     .delete(contacts)
     .where(
@@ -169,66 +165,40 @@ afterAll(async () => {
 describe("canAccessWorkspace — base scope, no grants (live)", () => {
   it("private: owner only, in their own DM", async () => {
     const scope: ResourceScope = { kind: "private", ownerJid: owner };
-    expect(
-      await canAccessWorkspace(handle.db, asker(owner), dm(owner), scope),
-    ).toBe(true);
-    expect(
-      await canAccessWorkspace(handle.db, asker(other), dm(other), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, asker(owner), dm(owner), scope)).toBe(true);
+    expect(await canAccessWorkspace(handle.db, asker(other), dm(other), scope)).toBe(false);
   });
 
   it("private: never surfaces in a group, even for the owner", async () => {
     const scope: ResourceScope = { kind: "private", ownerJid: owner };
-    expect(
-      await canAccessWorkspace(handle.db, asker(owner), inGroup(groupA), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, asker(owner), inGroup(groupA), scope)).toBe(false);
   });
 
   it("group: current members only, and only inside that same group's turn", async () => {
     const scope: ResourceScope = { kind: "group", groupJid: groupA };
     const member = asker(other, { groupJids: new Set([groupA]) });
-    expect(
-      await canAccessWorkspace(handle.db, member, inGroup(groupA), scope),
-    ).toBe(true);
+    expect(await canAccessWorkspace(handle.db, member, inGroup(groupA), scope)).toBe(true);
     // A member may still be told about it from their own DM (narrowing).
-    expect(await canAccessWorkspace(handle.db, member, dm(other), scope)).toBe(
-      true,
-    );
+    expect(await canAccessWorkspace(handle.db, member, dm(other), scope)).toBe(true);
     // Never in a different group's turn (broadening to the wrong room).
-    expect(
-      await canAccessWorkspace(handle.db, member, inGroup(groupB), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, member, inGroup(groupB), scope)).toBe(false);
 
     const nonMember = asker(other);
-    expect(
-      await canAccessWorkspace(handle.db, nonMember, inGroup(groupA), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, nonMember, inGroup(groupA), scope)).toBe(false);
   });
 
   it("organisers: gated on isOrganiser, checked fresh each call", async () => {
     const scope: ResourceScope = { kind: "organisers" };
     expect(
-      await canAccessWorkspace(
-        handle.db,
-        asker(owner, { isOrganiser: true }),
-        dm(owner),
-        scope,
-      ),
+      await canAccessWorkspace(handle.db, asker(owner, { isOrganiser: true }), dm(owner), scope),
     ).toBe(true);
-    expect(
-      await canAccessWorkspace(handle.db, asker(owner), dm(owner), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, asker(owner), dm(owner), scope)).toBe(false);
   });
 
   it("internal: nobody, not even an organiser in their own DM", async () => {
     const scope: ResourceScope = { kind: "internal" };
     expect(
-      await canAccessWorkspace(
-        handle.db,
-        asker(owner, { isOrganiser: true }),
-        dm(owner),
-        scope,
-      ),
+      await canAccessWorkspace(handle.db, asker(owner, { isOrganiser: true }), dm(owner), scope),
     ).toBe(false);
   });
 });
@@ -241,9 +211,7 @@ describe("canAccessWorkspace — grant widening (live)", () => {
     };
     const workspaceId = await getOrCreateWorkspaceId(handle.db, scope);
 
-    expect(
-      await canAccessWorkspace(handle.db, asker(other), dm(other), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, asker(other), dm(other), scope)).toBe(false);
 
     await insertGrant(handle.db, {
       resourceKind: "workspace",
@@ -253,13 +221,9 @@ describe("canAccessWorkspace — grant widening (live)", () => {
       reason: "live test",
     });
 
-    expect(
-      await canAccessWorkspace(handle.db, asker(other), dm(other), scope),
-    ).toBe(true);
+    expect(await canAccessWorkspace(handle.db, asker(other), dm(other), scope)).toBe(true);
     // Entitled, but still not speakable in a group unrelated to this grant.
-    expect(
-      await canAccessWorkspace(handle.db, asker(other), inGroup(groupA), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, asker(other), inGroup(groupA), scope)).toBe(false);
   });
 
   it("a role grant admits every current holder of that role", async () => {
@@ -267,9 +231,7 @@ describe("canAccessWorkspace — grant widening (live)", () => {
     const workspaceId = await getOrCreateWorkspaceId(handle.db, scope);
 
     const holder = asker(roleHolder, { roleTierIds: new Set([coreTierId]) });
-    expect(
-      await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope)).toBe(false);
 
     await insertGrant(handle.db, {
       resourceKind: "workspace",
@@ -279,14 +241,10 @@ describe("canAccessWorkspace — grant widening (live)", () => {
       reason: "live test",
     });
 
-    expect(
-      await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope),
-    ).toBe(true);
+    expect(await canAccessWorkspace(handle.db, holder, dm(roleHolder), scope)).toBe(true);
     // Someone who does not currently hold the tier gets nothing from it.
     const nonHolder = asker(other);
-    expect(
-      await canAccessWorkspace(handle.db, nonHolder, dm(other), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, nonHolder, dm(other), scope)).toBe(false);
   });
 
   it("a group grant makes a private workspace speakable in that group, for anyone in it", async () => {
@@ -294,9 +252,7 @@ describe("canAccessWorkspace — grant widening (live)", () => {
     const workspaceId = await getOrCreateWorkspaceId(handle.db, scope);
 
     const groupMember = asker(other, { groupJids: new Set([groupB]) });
-    expect(
-      await canAccessWorkspace(handle.db, groupMember, inGroup(groupB), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, groupMember, inGroup(groupB), scope)).toBe(false);
 
     await insertGrant(handle.db, {
       resourceKind: "workspace",
@@ -306,19 +262,12 @@ describe("canAccessWorkspace — grant widening (live)", () => {
       reason: "live test",
     });
 
-    expect(
-      await canAccessWorkspace(handle.db, groupMember, inGroup(groupB), scope),
-    ).toBe(true);
+    expect(await canAccessWorkspace(handle.db, groupMember, inGroup(groupB), scope)).toBe(true);
     // Still not speakable in an unrelated group.
     const otherGroupMember = asker(other, { groupJids: new Set([groupA]) });
-    expect(
-      await canAccessWorkspace(
-        handle.db,
-        otherGroupMember,
-        inGroup(groupA),
-        scope,
-      ),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, otherGroupMember, inGroup(groupA), scope)).toBe(
+      false,
+    );
   });
 
   it("no grant can expose an internal workspace", async () => {
@@ -333,9 +282,7 @@ describe("canAccessWorkspace — grant widening (live)", () => {
       reason: "live test",
     });
 
-    expect(
-      await canAccessWorkspace(handle.db, asker(other), dm(other), scope),
-    ).toBe(false);
+    expect(await canAccessWorkspace(handle.db, asker(other), dm(other), scope)).toBe(false);
   });
 });
 

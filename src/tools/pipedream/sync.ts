@@ -45,10 +45,7 @@ export async function refreshAppToolCache(
     );
     return { appSlug, toolCount: tools.length };
   } catch (err: unknown) {
-    log.error(
-      { err, appSlug },
-      "pipedream sync: failed to refresh this app's tool cache",
-    );
+    log.error({ err, appSlug }, "pipedream sync: failed to refresh this app's tool cache");
     throw err;
   }
 }

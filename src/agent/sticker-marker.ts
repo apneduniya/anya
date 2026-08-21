@@ -14,11 +14,7 @@
  * `isStickerMood` is what stands between this feature and that failure
  * mode: an invalid or hallucinated mood is silently dropped, never sent.
  */
-import {
-  isStickerMood,
-  STICKER_MOODS,
-  type StickerMood,
-} from "./persona/stickers/manifest.js";
+import { isStickerMood, STICKER_MOODS, type StickerMood } from "./persona/stickers/manifest.js";
 
 const MARKER_PATTERN = /\[\[sticker:([a-zA-Z0-9_]+)\]\]/gi;
 

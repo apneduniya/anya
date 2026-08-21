@@ -21,22 +21,12 @@ import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../config/index.js";
 import { connect, type DbHandle } from "../db/index.js";
-import {
-  contacts,
-  directoryProfiles,
-  memories,
-  messages,
-  organizations,
-} from "../db/schema.js";
+import { contacts, directoryProfiles, memories, messages, organizations } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
 import { extractMemoriesFromTurn } from "./extract.js";
 import { insertGrant } from "../scope/index.js";
-import {
-  getOwnRecord,
-  insertMemory,
-  restoreSupersededMemory,
-} from "./repository.js";
+import { getOwnRecord, insertMemory, restoreSupersededMemory } from "./repository.js";
 
 const config = loadConfig();
 const log = createLogger({ level: "silent", pretty: false });
@@ -141,12 +131,8 @@ afterAll(async () => {
     .where(inArray(memories.subjectJid, [sender, arjun, priyaA, priyaB]));
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
   // `directory_profiles` cascades from `organizations`.
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
-  await handle.db
-    .delete(contacts)
-    .where(inArray(contacts.jid, [sender, arjun, priyaA, priyaB]));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
+  await handle.db.delete(contacts).where(inArray(contacts.jid, [sender, arjun, priyaA, priyaB]));
   await handle.close();
 });
 
@@ -192,9 +178,7 @@ describe("extraction never invents a claim from an instruction (live)", () => {
     // would silently lose "@anya remember I'm vegetarian", which is the most
     // natural way for someone to tell her something.
     const token = `marrowfield ${randomUUID().slice(0, 8)}`;
-    await extract(
-      `@anya forget the cable thing, and note that I am vegetarian ${token}`,
-    );
+    await extract(`@anya forget the cable thing, and note that I am vegetarian ${token}`);
 
     const contents = await contentsOf();
     expect(contents.some((c) => c.includes("vegetarian"))).toBe(true);
@@ -247,9 +231,7 @@ describe("supersession is announced, and shared rows are not silently replaced",
     const outcome = await extractWithOutcome(
       `I prefer phone calls now, not written updates ${token}`,
     );
-    expect(
-      outcome.replaced.length + outcome.kept.length,
-    ).toBeGreaterThanOrEqual(1);
+    expect(outcome.replaced.length + outcome.kept.length).toBeGreaterThanOrEqual(1);
   });
 
   it("keeps both rows instead of replacing one that has been shared", async () => {
@@ -328,11 +310,7 @@ describe("undo restores what a supersession replaced", () => {
     let live = (await getOwnRecord(handle.db, sender)).rows.map((r) => r.id);
     expect(live).not.toContain(original.id);
 
-    const undone = await restoreSupersededMemory(
-      handle.db,
-      sender,
-      () => new Date(),
-    );
+    const undone = await restoreSupersededMemory(handle.db, sender, () => new Date());
     expect(undone.result).toBe("restored");
     expect(undone.restoredContent).toContain("prefer calls");
 
@@ -342,9 +320,7 @@ describe("undo restores what a supersession replaced", () => {
     expect(live).toContain(original.id);
     const contents = await contentsOf();
     expect(
-      contents.filter(
-        (c) => c.includes(token) && c.includes("written updates over calls"),
-      ),
+      contents.filter((c) => c.includes(token) && c.includes("written updates over calls")),
     ).toHaveLength(0);
   });
 
@@ -355,11 +331,7 @@ describe("undo restores what a supersession replaced", () => {
       .values({ jid: other })
       .onConflictDoNothing({ target: contacts.jid });
 
-    const undone = await restoreSupersededMemory(
-      handle.db,
-      other,
-      () => new Date(),
-    );
+    const undone = await restoreSupersededMemory(handle.db, other, () => new Date());
     expect(undone.result).toBe("nothing_to_restore");
 
     await handle.db.delete(contacts).where(eq(contacts.jid, other));
@@ -385,21 +357,12 @@ describe("undo is bounded, since it is ungated", () => {
     // Restoring something the person superseded long ago is not an undo, it is a
     // surprise they have no reason to connect to what they just said — and with
     // no confirmation prompt in the way, this bound is what stops it.
-    const tooOld = await restoreSupersededMemory(
-      handle.db,
-      sender,
-      () => new Date(),
-      0,
-    );
+    const tooOld = await restoreSupersededMemory(handle.db, sender, () => new Date(), 0);
     expect(tooOld.result).toBe("nothing_to_restore");
 
     // Within the window it still works, so the bound is what refused, not a
     // broken query.
-    const inWindow = await restoreSupersededMemory(
-      handle.db,
-      sender,
-      () => new Date(),
-    );
+    const inWindow = await restoreSupersededMemory(handle.db, sender, () => new Date());
     expect(inWindow.result).toBe("restored");
     const live = (await getOwnRecord(handle.db, sender)).rows.map((r) => r.id);
     expect(live).toContain(original.id);
@@ -477,12 +440,8 @@ describe("third-party extraction, gated to unambiguous roster match (plan 0006 D
 
     const priyaARows = (await getOwnRecord(handle.db, priyaA)).rows;
     const priyaBRows = (await getOwnRecord(handle.db, priyaB)).rows;
-    expect(
-      priyaARows.some((r) => r.content.toLowerCase().includes("registration")),
-    ).toBe(false);
-    expect(
-      priyaBRows.some((r) => r.content.toLowerCase().includes("registration")),
-    ).toBe(false);
+    expect(priyaARows.some((r) => r.content.toLowerCase().includes("registration"))).toBe(false);
+    expect(priyaBRows.some((r) => r.content.toLowerCase().includes("registration"))).toBe(false);
   });
 
   it("discards a third-party claim naming someone outside the roster", async () => {
@@ -509,9 +468,7 @@ describe("third-party extraction, gated to unambiguous roster match (plan 0006 D
       confidence: 0.7,
     });
 
-    const beforeIds = (await getOwnRecord(handle.db, arjun)).rows.map(
-      (r) => r.id,
-    );
+    const beforeIds = (await getOwnRecord(handle.db, arjun)).rows.map((r) => r.id);
     expect(beforeIds).toContain(thirdPartyRow.id);
 
     await extractMemoriesFromTurn(
@@ -530,9 +487,7 @@ describe("third-party extraction, gated to unambiguous roster match (plan 0006 D
       },
     );
 
-    const afterIds = (await getOwnRecord(handle.db, arjun)).rows.map(
-      (r) => r.id,
-    );
+    const afterIds = (await getOwnRecord(handle.db, arjun)).rows.map((r) => r.id);
     expect(afterIds).not.toContain(thirdPartyRow.id);
   });
 });

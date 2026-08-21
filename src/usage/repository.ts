@@ -8,11 +8,7 @@ import { and, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/index.js";
 import { usageRecords } from "../db/schema.js";
 
-export type UsageKind =
-  | "main_turn"
-  | "classifier"
-  | "embedding"
-  | "transcription";
+export type UsageKind = "main_turn" | "classifier" | "embedding" | "transcription";
 
 export interface RecordUsageInput {
   readonly organizationId: string;
@@ -21,10 +17,7 @@ export interface RecordUsageInput {
   readonly costUsd: number;
 }
 
-export async function recordUsage(
-  db: Db,
-  input: RecordUsageInput,
-): Promise<void> {
+export async function recordUsage(db: Db, input: RecordUsageInput): Promise<void> {
   // A cost of exactly 0 is a real, valid reading (a cache-only call, a
   // free/local operation) — only a genuinely negative or non-finite value
   // is a caller bug worth refusing rather than silently recording garbage
@@ -117,8 +110,7 @@ function timezoneOffsetMinutesAt(at: Date, timezone: string): number {
     second: "numeric",
     hourCycle: "h23",
   }).formatToParts(at);
-  const get = (type: string) =>
-    Number(parts.find((p) => p.type === type)?.value);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
   // The zoned wall-clock reading at `at`, reinterpreted as if it were UTC —
   // the difference between this and the real `at` is exactly the zone's
   // offset from UTC at that instant.

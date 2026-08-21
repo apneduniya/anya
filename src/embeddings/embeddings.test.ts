@@ -22,15 +22,11 @@ describe("createFakeEmbedder", () => {
     // The distinction matters: a zero vector ranks every row as equally
     // similar, which is worse than having no signal at all. `null` tells the
     // caller to drop the term and fall back (ADR 0014).
-    expect(
-      await createFakeEmbedder({ failing: true }).embed("anything"),
-    ).toBeNull();
+    expect(await createFakeEmbedder({ failing: true }).embed("anything")).toBeNull();
   });
 
   it("returns a unit vector, so ranking is by direction not length", async () => {
-    const v = await createFakeEmbedder().embed(
-      "a much longer piece of text than the other one",
-    );
+    const v = await createFakeEmbedder().embed("a much longer piece of text than the other one");
     const norm = Math.sqrt((v ?? []).reduce((s, x) => s + x * x, 0));
     expect(norm).toBeCloseTo(1, 6);
   });
