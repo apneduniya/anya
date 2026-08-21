@@ -140,8 +140,11 @@ describe.skipIf(!optedIn || !lockIsFree)("leader election", () => {
     // health check that silently receives `null` degrades to "holder exists",
     // which is exactly the check that stayed green through the outage.
     expect(holder?.lastActivityAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
-    const idleMs = Date.now() - new Date(holder?.lastActivityAt ?? 0).getTime();
-    expect(idleMs).toBeLessThan(60_000);
+    // Postgres computes this, so it is free of the clock skew between this
+    // process and the database — the real VM's first run read `-3` seconds
+    // when the caller diffed it locally.
+    expect(holder?.idleSeconds).toBeLessThan(60);
+    expect(holder?.idleSeconds).toBeGreaterThanOrEqual(0);
   });
 
   it("is re-entrant on acquire, and that does not create a second holder", async () => {
