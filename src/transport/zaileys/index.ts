@@ -593,6 +593,16 @@ export function createZaileysTransport(
             let jid = p.id;
             if (isLidJid(p.id)) {
               const resolved = await client.lidToPn(p.id);
+              // TEMPORARY diagnostic (remove once the resolution gap is
+              // understood) — a persisted `<lidUser>_reverse.json` mapping
+              // was confirmed to exist on disk for LIDs this call reports as
+              // unresolved, so this logs the exact input/output of the one
+              // call in question to find out why it disagrees with what's on
+              // disk, without changing any behavior.
+              log.debug(
+                { rawParticipant: p, lidPassedIn: p.id, resolvedResult: resolved },
+                "zaileys: TEMP DIAGNOSTIC — lidToPn call for a group participant",
+              );
               if (resolved) {
                 jid = resolved;
               } else {
