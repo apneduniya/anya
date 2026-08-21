@@ -1426,6 +1426,46 @@ category of thing this org's confidentiality rules single out. `scripts/sync-moc
 Neon-specific. Branching remains the right tool for a different job this codebase doesn't have yet
 (schema-migration testing, a preview deploy per PR) — revisit if one comes up.
 
+## 31. Dead-man's-switch monitoring — healthchecks.io (verified 2026-08-21)
+
+The 2026-08-21 outage went two hours before a human noticed. `scripts/health-check.ts` now covers
+liveness and can run an operator-supplied `ANYA_ALERT_COMMAND`, but that command runs **on the VM**,
+so it is silent in exactly the case it is most needed: the box itself being gone. Closing that needs
+an external service that alerts on the *absence* of a signal. Verified against the vendor's own
+docs and pricing page, not a third-party summary:
+
+- **Free tier ("Hobbyist", $0/month): 20 checks, 100 log entries per check.** Comfortably more than
+  one deployment needs. The next tier, "Supporter" at $5/month, is explicitly the same feature set —
+  a voluntary-support option, not an upgrade; the first tier with real differences is "Business" at
+  $20/month, which adds SMS/WhatsApp credits and email support. <https://healthchecks.io/pricing/>
+- **Ping API**: `https://hc-ping.com/<uuid>` for success, `/<uuid>/fail` for failure, plus `/start`
+  and `/log`. "HEAD, GET, and POST request methods" are all accepted. On POST, "If the request body
+  looks like a UTF-8 string, Healthchecks.io stores the request body (limited to the first 100 kB
+  for each received ping)" — which is why `pingHealthMonitor` POSTs the failure summary rather than
+  sending a bare ping: the monitor's own log then shows *why*, not merely that something broke.
+  <https://healthchecks.io/docs/http_api/>
+- **Rate limit**: "If you ping a check more than 5 times per minute, some of the requests may get
+  rate limited and not recorded to the database," with repeated violations risking an IP block.
+  `anya-health-check.timer` fires every 5 minutes — one ping per run, 25× under the limit.
+  <https://healthchecks.io/docs/http_api/>
+- **Open source, BSD 3-clause, self-hostable.** The official repository states "Healthchecks is
+  licensed under the BSD 3-clause license" and ships "a reference Dockerfile and prebuilt Docker
+  images for every release." <https://github.com/healthchecks/healthchecks>
+
+**Why this vendor.** The last point is the one that decided it, against this codebase's own
+vendor-mortality rule (§21's Proxycurl precedent, and rule 11's "no vendor type crosses a module
+boundary"). Every alternative considered — Better Stack, UptimeRobot, Cronitor — is closed SaaS,
+where the failure mode is the monitoring disappearing and taking the only outage signal with it.
+healthchecks.io being BSD-licensed and self-hostable means the exit path is running the same
+software ourselves, not re-integrating a different vendor. It also costs nothing here in module
+terms: the integration is one `fetch` to a URL from `.env`, no SDK, no dependency, and swapping to
+any other ping-on-success service is a URL change.
+
+**The ping URL is capability-bearing** — anyone holding it can mark the check healthy, which is a
+silent way to disable the alarm. Treated as a credential: it lives only in `.env`, is never logged
+(`pingHealthMonitor` reports the HTTP status, never the URL), and belongs in the rotation list
+alongside every other secret.
+
 ## Sources for platform-policy claims
 
 - Meta Groups API (8 participants, OBA, invite-only, 10k groups/number, 1 Cloud API business

@@ -207,6 +207,46 @@ async function runAlertCommand(command: string, message: string, log: Logger): P
 }
 
 /**
+ * Tells the external dead-man's switch this run happened, and how it went.
+ *
+ * The counterpart to `runAlertCommand`, covering the case that one structurally
+ * cannot: an alert command runs on the VM, so it is silent exactly when the VM
+ * is gone. Here the monitor alerts on the *absence* of pings, so a dead box, a
+ * severed network or a provider incident all surface — none of which anything
+ * running on the box could report.
+ *
+ * `POST`, so the summary rides along as the request body and the monitor's own
+ * log shows *why*, not just that something failed (healthchecks.io keeps the
+ * first 100 kB of it). Bounded, never throws, and never logs the URL — that URL
+ * is capability-bearing.
+ */
+async function pingHealthMonitor(
+  pingUrl: string,
+  ok: boolean,
+  body: string,
+  log: Logger,
+): Promise<void> {
+  // `/fail` is the documented failure endpoint; the bare URL is success.
+  // Trailing slashes trimmed so a copy-pasted URL with one still works.
+  const url = ok ? pingUrl : `${pingUrl.replace(/\/+$/, "")}/fail`;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      body,
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.ok) {
+      log.info({ ok }, "health-check: pinged the external monitor");
+    } else {
+      // Reports the status, deliberately not the URL.
+      log.warn({ status: response.status }, "health-check: monitor ping rejected");
+    }
+  } catch (error: unknown) {
+    log.warn({ err: error }, "health-check: monitor ping failed");
+  }
+}
+
+/**
  * The wiring hook: this function alone decides pass/fail per check; nothing
  * downstream (a systemd timer's `OnFailure=`, a cron wrapper piping stderr
  * to `mail`, a webhook curl) is built here, since this codebase has no
@@ -236,12 +276,19 @@ async function main(): Promise<void> {
     }
   }
 
+  const summary =
+    failed.length > 0
+      ? `anya health-check failed: ${failed.map((r) => `${r.name} ${JSON.stringify(r.detail)}`).join("; ")}`
+      : `anya health-check ok: ${results.map((r) => r.name).join(", ")}`;
+
   if (failed.length > 0 && config.alertCommand !== undefined) {
-    await runAlertCommand(
-      config.alertCommand,
-      `anya health-check failed: ${failed.map((r) => `${r.name} ${JSON.stringify(r.detail)}`).join("; ")}`,
-      log,
-    );
+    await runAlertCommand(config.alertCommand, summary, log);
+  }
+
+  // Unconditional, including on success: the ping has to happen when things are
+  // fine, or the dead-man's switch has nothing to notice the absence of.
+  if (config.healthPingUrl !== undefined) {
+    await pingHealthMonitor(config.healthPingUrl, failed.length === 0, summary, log);
   }
 
   process.exitCode = failed.length > 0 ? 1 : 0;
@@ -272,11 +319,13 @@ if (runDirectly)
     process.exitCode = 2;
 
     try {
-      const { alertCommand } = loadConfig();
-      if (alertCommand !== undefined) {
-        const log = createLogger({ level: "error", pretty: false });
-        void runAlertCommand(alertCommand, message, log);
-      }
+      const { alertCommand, healthPingUrl } = loadConfig();
+      const log = createLogger({ level: "error", pretty: false });
+      if (alertCommand !== undefined) void runAlertCommand(alertCommand, message, log);
+      // Best-effort. If `loadConfig` itself is what threw, neither of these
+      // runs — survivable precisely because a dead-man's switch alerts on
+      // silence, so no ping is itself the signal.
+      if (healthPingUrl !== undefined) void pingHealthMonitor(healthPingUrl, false, message, log);
     } catch {
       // Nothing left to do — stderr above is the last word.
     }

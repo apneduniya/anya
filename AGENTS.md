@@ -79,8 +79,14 @@ Repo root:
   values. Deliberately not a vendor: this repo has never chosen one. Deliberately **not** wired to
   `OnFailure=` on `anya.service` either — under `Restart=on-failure` that unit only reaches
   `failed` once the start limit is exhausted, so it would have fired three times in eight minutes
-  during the outage while `anya-watchdog` kept clearing it, alerting on the wrong event. Still
-  uncovered, and needing a vendor decision: nothing on the VM can alert when the VM is gone); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
+  during the outage while `anya-watchdog` kept clearing it, alerting on the wrong event. The half an on-VM
+  command structurally cannot cover — the VM itself being gone — is `ANYA_HEALTH_PING_URL`, a
+  dead-man's switch pinged on every run (plain URL on success, `/fail` on failure) so the monitor
+  alerts on the *absence* of pings. healthchecks.io, chosen against this codebase's own
+  vendor-mortality rule specifically because it is BSD-licensed and self-hostable, so the exit path
+  is running the same software rather than re-integrating a different vendor — verified limits and
+  sources in `docs/research/platform-research.md` §31. Both values are credentials: the ping URL is
+  capability-bearing (holding it lets anyone mark the check healthy) and is never logged); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
   `broker_credentials` row under a new key inside one transaction with a per-row round-trip check,
   CD5's hardest rotation, live-verified against real Postgres).
 - `deploy/` - **Added 2026-08-14, plan 0005 Phase 7.** systemd unit templates

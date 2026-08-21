@@ -107,6 +107,23 @@ const schema = z.object({
   alertCommand: blankAsUnset(z.string().optional()),
 
   /**
+   * Dead-man's-switch ping URL, called by `scripts/health-check.ts` on every
+   * run — the plain URL on success, `<url>/fail` on failure. Absent means no
+   * pinging.
+   *
+   * This is the one thing `alertCommand` structurally cannot do: an alert
+   * command runs *on the VM*, so it is silent precisely when the VM is gone.
+   * A dead-man's switch inverts that — the monitor alerts when the pings
+   * *stop*, so a dead box, a severed network, or a provider incident all
+   * surface. See `docs/research/platform-research.md` §31 for the vendor
+   * choice and its verified limits.
+   *
+   * Capability-bearing, so treat it as a credential: anyone holding this URL
+   * can signal the check healthy. It is never logged.
+   */
+  healthPingUrl: blankAsUnset(z.string().url().optional()),
+
+  /**
    * All human-facing date arithmetic happens in this zone, never UTC. "T-1 day"
    * means one day before the event *in the chapter's timezone*.
    * See agents/architecture/reconciliation.md case 14.
@@ -571,6 +588,7 @@ function read(env: NodeJS.ProcessEnv) {
     logPretty: env.LOG_PRETTY,
     buildSha: env.ANYA_BUILD_SHA,
     alertCommand: env.ANYA_ALERT_COMMAND,
+    healthPingUrl: env.ANYA_HEALTH_PING_URL,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
     mockDatabaseUrl: env.MOCK_DATABASE_URL,
