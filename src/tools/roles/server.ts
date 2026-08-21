@@ -24,10 +24,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { resolveCapabilities } from "../../identity/capabilities.js";
-import {
-  canAssignRank,
-  loadBestRankForDomain,
-} from "../../identity/role-authority.js";
+import { canAssignRank, loadBestRankForDomain } from "../../identity/role-authority.js";
 import {
   bulkGrantRole,
   bulkRevokeRole,
@@ -44,11 +41,7 @@ import type { Jid } from "../../transport/types.js";
 
 export const ROLES_MCP_SERVER_NAME = "roles";
 
-export const ROLES_TOOL_NAMES = [
-  "grant_role",
-  "revoke_role",
-  "add_or_update_member",
-] as const;
+export const ROLES_TOOL_NAMES = ["grant_role", "revoke_role", "add_or_update_member"] as const;
 
 export interface RolesToolServerInput {
   readonly db: Db;
@@ -87,15 +80,11 @@ const targetSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("person"),
-    name: z
-      .string()
-      .describe("The person's name, as it appears in the directory."),
+    name: z.string().describe("The person's name, as it appears in the directory."),
     domain: z
       .string()
       .optional()
-      .describe(
-        "Which domain this grant applies to, if any — omit for an org-wide grant.",
-      ),
+      .describe("Which domain this grant applies to, if any — omit for an org-wide grant."),
   }),
 ]);
 
@@ -120,11 +109,7 @@ async function resolveTargetAndAuthority(
   | { readonly ok: false; readonly message: string }
 > {
   if (target.kind === "group") {
-    const resolved = await resolveGroupTargetByLabel(
-      db,
-      organizationId,
-      target.label,
-    );
+    const resolved = await resolveGroupTargetByLabel(db, organizationId, target.label);
     if (!resolved.ok) {
       return {
         ok: false,
@@ -143,11 +128,7 @@ async function resolveTargetAndAuthority(
     };
   }
 
-  const resolvedPerson = await resolvePersonTargetByName(
-    db,
-    organizationId,
-    target.name,
-  );
+  const resolvedPerson = await resolvePersonTargetByName(db, organizationId, target.name);
   if (!resolvedPerson.ok) {
     return {
       ok: false,
@@ -184,9 +165,7 @@ async function checkAuthority(
   targetDomainId: string | null,
   targetTierRank: number,
   callerIsCreator: boolean,
-): Promise<
-  { readonly ok: true } | { readonly ok: false; readonly message: string }
-> {
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
   // A creator's authority is unconditional — no capability check, no rank
   // check. Both are genuinely needed, not just the rank check: the
   // `resolveCapabilities` call just below re-derives strictly from this
@@ -211,16 +190,10 @@ async function checkAuthority(
   if (!capabilities.has("manage_roles")) {
     return {
       ok: false,
-      message:
-        "You don't have permission to manage roles for that target, so nothing was changed.",
+      message: "You don't have permission to manage roles for that target, so nothing was changed.",
     };
   }
-  const actorRank = await loadBestRankForDomain(
-    db,
-    organizationId,
-    callerJid,
-    targetDomainId,
-  );
+  const actorRank = await loadBestRankForDomain(db, organizationId, callerJid, targetDomainId);
   if (!canAssignRank(actorRank, targetTierRank)) {
     return {
       ok: false,
@@ -246,13 +219,9 @@ export async function startRolesToolServer(
         "never demotes anyone: if someone already holds a higher tier, they simply keep it " +
         "alongside the new one.",
       inputSchema: {
-        roleSlug: z
-          .string()
-          .describe('The role\'s slug, e.g. "core" or "domain_lead".'),
+        roleSlug: z.string().describe('The role\'s slug, e.g. "core" or "domain_lead".'),
         target: targetSchema,
-        reason: z
-          .string()
-          .describe("A short note on why this is being granted."),
+        reason: z.string().describe("A short note on why this is being granted."),
       },
     },
     async ({ roleSlug, target, reason }) => {
@@ -268,12 +237,7 @@ export async function startRolesToolServer(
         };
       }
 
-      const resolved = await resolveTargetAndAuthority(
-        db,
-        organizationId,
-        callerJid,
-        target,
-      );
+      const resolved = await resolveTargetAndAuthority(db, organizationId, callerJid, target);
       if (!resolved.ok) {
         return { content: [{ type: "text", text: resolved.message }] };
       }
@@ -335,9 +299,7 @@ export async function startRolesToolServer(
       const text =
         target.kind === "group"
           ? `Done — granted "${roleSlug}" to ${result.granted} member(s)${scopeNote}${
-              result.alreadyHeld > 0
-                ? `; ${result.alreadyHeld} already had it`
-                : ""
+              result.alreadyHeld > 0 ? `; ${result.alreadyHeld} already had it` : ""
             }.`
           : result.granted > 0
             ? `Done — granted "${roleSlug}" to ${target.name}${scopeNote}.`
@@ -371,12 +333,7 @@ export async function startRolesToolServer(
         };
       }
 
-      const resolved = await resolveTargetAndAuthority(
-        db,
-        organizationId,
-        callerJid,
-        target,
-      );
+      const resolved = await resolveTargetAndAuthority(db, organizationId, callerJid, target);
       if (!resolved.ok) {
         return { content: [{ type: "text", text: resolved.message }] };
       }
@@ -413,9 +370,7 @@ export async function startRolesToolServer(
       const text =
         revoked === 0
           ? `Nobody in that target currently holds "${roleSlug}" through a chat-granted role, so nothing was changed.`
-          : `Done — revoked "${roleSlug}" from ${revoked} ${
-              revoked === 1 ? "person" : "people"
-            }.`;
+          : `Done — revoked "${roleSlug}" from ${revoked} ${revoked === 1 ? "person" : "people"}.`;
       return { content: [{ type: "text", text }] };
     },
   );
@@ -431,14 +386,9 @@ export async function startRolesToolServer(
       inputSchema: {
         phone: z
           .string()
-          .describe(
-            "Their phone number, in any reasonable format — it will be normalised.",
-          ),
+          .describe("Their phone number, in any reasonable format — it will be normalised."),
         name: z.string().describe("Their display name."),
-        domain: z
-          .string()
-          .optional()
-          .describe("Which domain they belong to, if any."),
+        domain: z.string().optional().describe("Which domain they belong to, if any."),
       },
     },
     async ({ phone, name, domain }) => {
@@ -472,8 +422,7 @@ export async function startRolesToolServer(
       // WhatsApp JIDs are `<e164 digits>@s.whatsapp.net` — the same shape
       // `directory/`'s now-removed sync always assumed, since a JID has no
       // separate "phone number" representation to convert from.
-      const contactJid =
-        `${normalised.e164.replace("+", "")}@s.whatsapp.net` as Jid;
+      const contactJid = `${normalised.e164.replace("+", "")}@s.whatsapp.net` as Jid;
 
       await upsertMemberProfile(db, {
         organizationId,
@@ -491,9 +440,7 @@ export async function startRolesToolServer(
         content: [
           {
             type: "text",
-            text: `Done — ${name} is in the directory now${
-              domain ? ` (${domain})` : ""
-            }.`,
+            text: `Done — ${name} is in the directory now${domain ? ` (${domain})` : ""}.`,
           },
         ],
       };
@@ -518,9 +465,7 @@ export async function startRolesToolServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    throw new Error(
-      "startRolesToolServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startRolesToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

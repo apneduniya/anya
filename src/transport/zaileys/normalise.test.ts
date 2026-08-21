@@ -13,9 +13,7 @@ import {
 import type { ParsedDeletePayload, ParsedMessageContext } from "./schema.js";
 import { computeZaileysUniqueId } from "./unique-id.js";
 
-function fixture(
-  overrides: Partial<ParsedMessageContext> = {},
-): ParsedMessageContext {
+function fixture(overrides: Partial<ParsedMessageContext> = {}): ParsedMessageContext {
   return {
     uniqueId: "hash-abc123",
     roomId: "120363012345678901@g.us",
@@ -51,9 +49,7 @@ describe("toMessageKind", () => {
     expect(toMessageKind("unknown")).toBe("unsupported");
     // A vendor kind not in the known union at all — the type system won't allow
     // this to happen from a real parse, but the runtime behaviour must still hold.
-    expect(toMessageKind("some-future-kind-we-have-never-seen" as never)).toBe(
-      "unsupported",
-    );
+    expect(toMessageKind("some-future-kind-we-have-never-seen" as never)).toBe("unsupported");
   });
 });
 
@@ -74,21 +70,13 @@ describe("toInboundMessage", () => {
   });
 
   it("maps isTagMe to isMentioned without making any decision from it", () => {
-    expect(toInboundMessage(fixture({ isTagMe: true }), {})?.isMentioned).toBe(
-      true,
-    );
-    expect(toInboundMessage(fixture({ isTagMe: false }), {})?.isMentioned).toBe(
-      false,
-    );
+    expect(toInboundMessage(fixture({ isTagMe: true }), {})?.isMentioned).toBe(true);
+    expect(toInboundMessage(fixture({ isTagMe: false }), {})?.isMentioned).toBe(false);
   });
 
   it("maps isPrefix to isCommand without making any decision from it", () => {
-    expect(toInboundMessage(fixture({ isPrefix: true }), {})?.isCommand).toBe(
-      true,
-    );
-    expect(toInboundMessage(fixture({ isPrefix: false }), {})?.isCommand).toBe(
-      false,
-    );
+    expect(toInboundMessage(fixture({ isPrefix: true }), {})?.isCommand).toBe(true);
+    expect(toInboundMessage(fixture({ isPrefix: false }), {})?.isCommand).toBe(false);
   });
 
   it("maps an empty text string to null rather than an empty string", () => {
@@ -102,10 +90,7 @@ describe("toInboundMessage", () => {
   });
 
   it("converts the epoch-ms timestamp to a Date", () => {
-    const message = toInboundMessage(
-      fixture({ timestamp: 1_755_000_000_000 }),
-      {},
-    );
+    const message = toInboundMessage(fixture({ timestamp: 1_755_000_000_000 }), {});
     expect(message?.sentAt).toEqual(new Date(1_755_000_000_000));
   });
 
@@ -120,9 +105,9 @@ describe("toInboundMessage", () => {
   });
 
   it("throws on a structurally invalid senderId rather than silently passing it through", () => {
-    expect(() =>
-      toInboundMessage(fixture({ senderId: "not-a-jid" }), {}),
-    ).toThrow(/not a recognised WhatsApp JID/);
+    expect(() => toInboundMessage(fixture({ senderId: "not-a-jid" }), {})).toThrow(
+      /not a recognised WhatsApp JID/,
+    );
   });
 
   it("maps a DM context (isGroup false, roomId is the peer's JID) the same way as a group", () => {
@@ -145,10 +130,7 @@ describe("toInboundMessage", () => {
   it("maps mentions to mentionedJids", () => {
     const message = toInboundMessage(
       fixture({
-        mentions: [
-          "919876543210@s.whatsapp.net",
-          "919000000001@s.whatsapp.net",
-        ],
+        mentions: ["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"],
       }),
       {},
     );
@@ -182,18 +164,15 @@ describe("toInboundMessage", () => {
 
 describe("toMentionedJids", () => {
   it("maps every raw string through toJid", () => {
-    expect(
-      toMentionedJids([
-        "919876543210@s.whatsapp.net",
-        "919000000001@s.whatsapp.net",
-      ]),
-    ).toEqual(["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"]);
+    expect(toMentionedJids(["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"])).toEqual(
+      ["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"],
+    );
   });
 
   it("drops (rather than throws on) an entry that isn't a recognised JID", () => {
-    expect(
-      toMentionedJids(["919876543210@s.whatsapp.net", "not-a-jid"]),
-    ).toEqual(["919876543210@s.whatsapp.net"]);
+    expect(toMentionedJids(["919876543210@s.whatsapp.net", "not-a-jid"])).toEqual([
+      "919876543210@s.whatsapp.net",
+    ]);
   });
 
   it("returns an empty array for an empty input", () => {
@@ -243,9 +222,7 @@ describe("extractRepliedToAccessor", () => {
   });
 });
 
-function deleteFixture(
-  overrides: Partial<ParsedDeletePayload> = {},
-): ParsedDeletePayload {
+function deleteFixture(overrides: Partial<ParsedDeletePayload> = {}): ParsedDeletePayload {
   return {
     key: {
       remoteJid: "120363012345678901@g.us",
@@ -312,15 +289,13 @@ describe("toInboundDelete", () => {
   });
 
   it("throws on a structurally invalid sender jid rather than silently passing it through", () => {
-    expect(() =>
-      toInboundDelete(deleteFixture({ sender: { jid: "not-a-jid" } })),
-    ).toThrow(/not a recognised WhatsApp JID/);
+    expect(() => toInboundDelete(deleteFixture({ sender: { jid: "not-a-jid" } }))).toThrow(
+      /not a recognised WhatsApp JID/,
+    );
   });
 
   it("converts the epoch-ms timestamp to a Date", () => {
-    const event = toInboundDelete(
-      deleteFixture({ timestamp: 1_755_000_000_000 }),
-    );
+    const event = toInboundDelete(deleteFixture({ timestamp: 1_755_000_000_000 }));
     expect(event?.deletedAt).toEqual(new Date(1_755_000_000_000));
   });
 });
@@ -337,12 +312,7 @@ describe("toInboundImage", () => {
   });
 
   it("maps every supported mimetype", () => {
-    for (const mimetype of [
-      "image/jpeg",
-      "image/png",
-      "image/gif",
-      "image/webp",
-    ]) {
+    for (const mimetype of ["image/jpeg", "image/png", "image/gif", "image/webp"]) {
       const image = toInboundImage("image", {
         media: { type: "image", mimetype, buffer: download },
       });
@@ -551,13 +521,7 @@ describe("toInboundAttachment", () => {
   const download = async () => Buffer.from("fake-bytes");
 
   it("maps every attachment kind, not just image", () => {
-    for (const kind of [
-      "image",
-      "video",
-      "audio",
-      "document",
-      "sticker",
-    ] as const) {
+    for (const kind of ["image", "video", "audio", "document", "sticker"] as const) {
       const attachment = toInboundAttachment({
         media: {
           type: kind,
@@ -742,9 +706,7 @@ describe("extractReadReceiptKey", () => {
   });
 
   it("is null when key.remoteJid or key.id is missing or empty", () => {
-    expect(
-      extractReadReceiptKey({ message: () => ({ key: { id: "3EB0ABC123" } }) }),
-    ).toBeNull();
+    expect(extractReadReceiptKey({ message: () => ({ key: { id: "3EB0ABC123" } }) })).toBeNull();
     expect(
       extractReadReceiptKey({
         message: () => ({ key: { remoteJid: "919876543210@s.whatsapp.net" } }),

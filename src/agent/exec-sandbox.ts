@@ -67,10 +67,7 @@
  */
 import { resolve } from "node:path";
 import type { Db } from "../db/index.js";
-import {
-  listShellEligibleCredentials,
-  retrieveCredential,
-} from "../broker/repository.js";
+import { listShellEligibleCredentials, retrieveCredential } from "../broker/repository.js";
 import type { ResourceScope } from "../scope/types.js";
 import type { Logger } from "../lib/logger.js";
 
@@ -250,10 +247,7 @@ export async function resolveExecSandbox(
     readonly claudeConfigDir: string | null;
   },
 ): Promise<ExecSandboxConfig> {
-  const eligible =
-    encryptionKey.length > 0
-      ? await listShellEligibleCredentials(db, scope)
-      : [];
+  const eligible = encryptionKey.length > 0 ? await listShellEligibleCredentials(db, scope) : [];
 
   const envVars: {
     name: string;
@@ -268,12 +262,7 @@ export async function resolveExecSandbox(
   const env: Record<string, string | undefined> = stripAmbientSecretsFromEnv();
 
   for (const credential of eligible) {
-    const secret = await retrieveCredential(
-      db,
-      encryptionKey,
-      scope,
-      credential.accountName,
-    );
+    const secret = await retrieveCredential(db, encryptionKey, scope, credential.accountName);
     // A credential can be revoked between listShellEligibleCredentials's
     // read and this decrypt (two separate statements) — skip it rather
     // than mask an env var that never gets set, which would otherwise

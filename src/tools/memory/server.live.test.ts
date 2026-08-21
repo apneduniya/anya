@@ -27,10 +27,7 @@ import {
 import { getOwnRecord, insertMemory } from "../../memory/repository.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
-import {
-  startMemoryToolServer,
-  type MemoryToolServerHandle,
-} from "./server.js";
+import { startMemoryToolServer, type MemoryToolServerHandle } from "./server.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -52,12 +49,7 @@ beforeAll(async () => {
   handle = connect(config.databaseUrl);
   await handle.db
     .insert(contacts)
-    .values([
-      { jid: priya },
-      { jid: rahul },
-      { jid: rahulNamesake },
-      { jid: ananya },
-    ])
+    .values([{ jid: priya }, { jid: rahul }, { jid: rahulNamesake }, { jid: ananya }])
     .onConflictDoNothing({ target: contacts.jid });
 
   const [org] = await handle.db
@@ -120,9 +112,7 @@ afterAll(async () => {
     .where(inArray(memories.subjectJid, [priya, rahul, rahulNamesake]));
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
   // `directory_profiles` cascades from `organizations`.
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db
     .delete(contacts)
     .where(inArray(contacts.jid, [priya, rahul, rahulNamesake, ananya]));
@@ -136,9 +126,7 @@ async function connectClient(url: string): Promise<Client> {
   // own connect call — the SDK's `Transport` interface and this concrete
   // class's property types don't quite line up under this project's
   // strict setting, unrelated to anything being tested here.
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
   return client;
 }
 
@@ -206,9 +194,7 @@ describe("startMemoryToolServer (live)", () => {
       name: "whatdoyouknow",
       arguments: {},
     });
-    const stillText = (
-      stillVisible.content as Array<{ type: string; text?: string }>
-    )
+    const stillText = (stillVisible.content as Array<{ type: string; text?: string }>)
       .map((c) => c.text ?? "")
       .join("\n");
     expect(stillText).not.toContain(row.content);
@@ -243,9 +229,7 @@ describe("startMemoryToolServer (live)", () => {
       name: "whatdoyouknow",
       arguments: {},
     });
-    const priyaText = (
-      priyaView.content as Array<{ type: string; text?: string }>
-    )
+    const priyaText = (priyaView.content as Array<{ type: string; text?: string }>)
       .map((c) => c.text ?? "")
       .join("\n");
     expect(priyaText).not.toContain(rahulRow.content);
@@ -257,9 +241,7 @@ describe("startMemoryToolServer (live)", () => {
         reason: "attempted cross-account forget",
       },
     });
-    const attemptText = (
-      attempt.content as Array<{ type: string; text?: string }>
-    )
+    const attemptText = (attempt.content as Array<{ type: string; text?: string }>)
       .map((c) => c.text ?? "")
       .join("\n");
     expect(attemptText).toContain("couldn't find");
@@ -281,9 +263,7 @@ describe("startMemoryToolServer (live)", () => {
       name: "whatdoyouknow",
       arguments: {},
     });
-    const rahulText = (
-      rahulView.content as Array<{ type: string; text?: string }>
-    )
+    const rahulText = (rahulView.content as Array<{ type: string; text?: string }>)
       .map((c) => c.text ?? "")
       .join("\n");
     expect(rahulText).toContain(rahulRow.content);

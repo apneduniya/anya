@@ -28,11 +28,7 @@ describe("checkClassifierReadiness", () => {
     await checkClassifierReadiness({ apiKey: "", model: "m" }, { log });
     const [context] = warn.mock.calls[0] ?? [];
     expect(context).toMatchObject({
-      affected: [
-        "memory extraction",
-        "write-confirmation gate",
-        "relevance classifier",
-      ],
+      affected: ["memory extraction", "write-confirmation gate", "relevance classifier"],
     });
   });
 });

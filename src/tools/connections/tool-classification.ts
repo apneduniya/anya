@@ -17,8 +17,6 @@ export type ConnectionsToolClassification = "read" | "write";
  * ADR 0011 §5's confirmation gate exists for, same posture as every write
  * `tools/roles/server.ts` gates despite also being self-directed.
  */
-export function classifyConnectionsTool(
-  toolName: string,
-): ConnectionsToolClassification {
+export function classifyConnectionsTool(toolName: string): ConnectionsToolClassification {
   return toolName === "list_connections" ? "read" : "write";
 }

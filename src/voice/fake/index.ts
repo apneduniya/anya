@@ -14,9 +14,7 @@ export interface FakeTranscriberOptions {
   readonly durationSeconds?: number;
 }
 
-export function createFakeTranscriber(
-  options: FakeTranscriberOptions = {},
-): Transcriber {
+export function createFakeTranscriber(options: FakeTranscriberOptions = {}): Transcriber {
   return {
     async transcribe(): Promise<TranscriptionResult | null> {
       if (options.failing) return null;

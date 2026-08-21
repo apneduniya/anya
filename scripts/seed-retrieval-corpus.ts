@@ -64,23 +64,11 @@ const embedder =
     : null;
 
 /** subject, kind, content */
-const CORPUS: readonly [
-  string,
-  "preference" | "commitment" | "fact",
-  string,
-][] = [
+const CORPUS: readonly [string, "preference" | "commitment" | "fact", string][] = [
   [priya, "preference", "Priya is vegetarian and avoids dairy"],
   [rahul, "preference", "Rahul is allergic to peanuts"],
-  [
-    ananya,
-    "preference",
-    "Ananya prefers vegetarian catering at chapter events",
-  ],
-  [
-    priya,
-    "commitment",
-    "Priya is handling the venue booking for the December meetup",
-  ],
+  [ananya, "preference", "Ananya prefers vegetarian catering at chapter events"],
+  [priya, "commitment", "Priya is handling the venue booking for the December meetup"],
   [vikram, "commitment", "Vikram is handling catering for the December meetup"],
   [sara, "commitment", "Sara is booking the AV and sound equipment"],
   [rahul, "preference", "Rahul prefers async written updates over calls"],
@@ -134,7 +122,5 @@ for (const [subject, kind, content] of CORPUS) {
   });
 }
 
-process.stdout.write(
-  `seeded ${CORPUS.length} adversarial rows (${embedded} embedded)\n`,
-);
+process.stdout.write(`seeded ${CORPUS.length} adversarial rows (${embedded} embedded)\n`);
 await handle.close();

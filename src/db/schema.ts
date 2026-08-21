@@ -36,8 +36,7 @@ import {
 /** `pg_try_advisory_lock(LEADER_LOCK_KEY)` at boot; without it, exit. */
 export const LEADER_LOCK_KEY = 8_170_425 as const;
 
-const ts = (name: string) =>
-  timestamp(name, { withTimezone: true, mode: "date" });
+const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 const now = () => ts("created_at").notNull().defaultNow();
 
 // ── Enums ────────────────────────────────────────────────────────────────────
@@ -47,11 +46,7 @@ const now = () => ts("created_at").notNull().defaultNow();
  * context survive; only the R2 object and this row's "you can retrieve
  * this" promise go away. `failed` covers a download that started (the
  * message/kind was recognised) but never completed. */
-export const attachmentStatusEnum = pgEnum("attachment_status", [
-  "stored",
-  "evicted",
-  "failed",
-]);
+export const attachmentStatusEnum = pgEnum("attachment_status", ["stored", "evicted", "failed"]);
 
 /** Mirrors `transport/types.ts`'s `AttachmentKind` — which WhatsApp media
  * builder method (`.image()`/`.video()`/`.audio()`/`.document()`/
@@ -99,10 +94,7 @@ export const memoryKindEnum = pgEnum("memory_kind", [
  * touched by it, regardless of what any external source says
  * (docs/decisions/0009-directory-sync.md).
  */
-export const roleGrantSourceEnum = pgEnum("role_grant_source", [
-  "manual",
-  "directory_sync",
-]);
+export const roleGrantSourceEnum = pgEnum("role_grant_source", ["manual", "directory_sync"]);
 
 /**
  * ADR 0011: how a pending write-tool confirmation's lifecycle can end.
@@ -172,10 +164,7 @@ export const organizations = pgTable(
     slug: text("slug").notNull(),
     name: text("name").notNull(),
     timezone: text("timezone").notNull().default("Asia/Kolkata"),
-    creatorContacts: jsonb("creator_contacts")
-      .$type<string[]>()
-      .notNull()
-      .default([]),
+    creatorContacts: jsonb("creator_contacts").$type<string[]>().notNull().default([]),
     createdAt: now(),
   },
   (t) => [uniqueIndex("organizations_slug_key").on(t.slug)],
@@ -238,15 +227,10 @@ export const chapterGroups = pgTable(
     domainId: uuid("domain_id").references(() => domains.id, {
       onDelete: "set null",
     }),
-    audienceTiers: jsonb("audience_tiers")
-      .$type<string[]>()
-      .notNull()
-      .default([]),
+    audienceTiers: jsonb("audience_tiers").$type<string[]>().notNull().default([]),
     createdAt: now(),
   },
-  (t) => [
-    uniqueIndex("chapter_groups_org_jid_key").on(t.organizationId, t.jid),
-  ],
+  (t) => [uniqueIndex("chapter_groups_org_jid_key").on(t.organizationId, t.jid)],
 );
 
 /**
@@ -306,10 +290,7 @@ export const groupParticipants = pgTable(
     leftAt: ts("left_at"),
   },
   (t) => [
-    uniqueIndex("group_participants_group_contact_key").on(
-      t.groupJid,
-      t.contactJid,
-    ),
+    uniqueIndex("group_participants_group_contact_key").on(t.groupJid, t.contactJid),
     /** The membership lookup every scoped read makes: "which groups is this
      * person currently in". */
     index("group_participants_contact_active_idx").on(t.contactJid, t.leftAt),
@@ -355,10 +336,7 @@ export const roleTiers = pgTable(
      * equal or more than their role".
      */
     rank: integer("rank").notNull().default(100),
-    capabilities: jsonb("capabilities")
-      .$type<Record<string, boolean>>()
-      .notNull()
-      .default({}),
+    capabilities: jsonb("capabilities").$type<Record<string, boolean>>().notNull().default({}),
     createdAt: now(),
   },
   (t) => [
@@ -405,9 +383,7 @@ export const roleGrants = pgTable(
      * before deciding whether it's allowed to touch a row. */
     source: roleGrantSourceEnum("source").notNull().default("manual"),
   },
-  (t) => [
-    index("role_grants_contact_active_idx").on(t.contactJid, t.revokedAt),
-  ],
+  (t) => [index("role_grants_contact_active_idx").on(t.contactJid, t.revokedAt)],
 );
 
 /**
@@ -431,10 +407,7 @@ export const directoryProfiles = pgTable(
       .references(() => contacts.jid),
     displayName: text("display_name"),
     bio: text("bio"),
-    socials: jsonb("socials")
-      .$type<Record<string, string>>()
-      .notNull()
-      .default({}),
+    socials: jsonb("socials").$type<Record<string, string>>().notNull().default({}),
     domainId: uuid("domain_id").references(() => domains.id, {
       onDelete: "set null",
     }),
@@ -453,12 +426,7 @@ export const directoryProfiles = pgTable(
     lastSyncedAt: ts("last_synced_at").notNull().defaultNow(),
     createdAt: now(),
   },
-  (t) => [
-    uniqueIndex("directory_profiles_org_contact_key").on(
-      t.organizationId,
-      t.contactJid,
-    ),
-  ],
+  (t) => [uniqueIndex("directory_profiles_org_contact_key").on(t.organizationId, t.contactJid)],
 );
 
 /**
@@ -697,13 +665,7 @@ export const pendingConfirmations = pgTable(
     resolvedAt: ts("resolved_at"),
     resolvedAs: confirmationResolutionEnum("resolved_as"),
   },
-  (t) => [
-    index("pending_confirmations_contact_open_idx").on(
-      t.contactJid,
-      t.chatId,
-      t.resolvedAt,
-    ),
-  ],
+  (t) => [index("pending_confirmations_contact_open_idx").on(t.contactJid, t.chatId, t.resolvedAt)],
 );
 
 // ── Scope grants (plan 0001 Phase 3) ────────────────────────────────────────
@@ -741,11 +703,7 @@ export const grantResourceKindEnum = pgEnum("grant_resource_kind", [
 /** Who a share is made out to. `role` is preferred over `person` wherever a
  * role exists: it grants and revokes automatically as tiers change, which an
  * enumerated list of JIDs cannot do (plan 0001, S14/S15). */
-export const grantSubjectKindEnum = pgEnum("grant_subject_kind", [
-  "person",
-  "role",
-  "group",
-]);
+export const grantSubjectKindEnum = pgEnum("grant_subject_kind", ["person", "role", "group"]);
 
 /**
  * One share, layered on top of a resource's base scope (plan 0001 §3.1).
@@ -780,14 +738,12 @@ export const scopeGrants = pgTable(
     subjectKind: grantSubjectKindEnum("subject_kind").notNull(),
     /** Exactly one of these three is non-null, matching `subjectKind` — the
      * CHECK below makes that inseparable rather than a convention. */
-    subjectPersonJid: text("subject_person_jid").references(
-      () => contacts.jid,
-      { onDelete: "cascade" },
-    ),
-    subjectRoleTierId: uuid("subject_role_tier_id").references(
-      () => roleTiers.id,
-      { onDelete: "cascade" },
-    ),
+    subjectPersonJid: text("subject_person_jid").references(() => contacts.jid, {
+      onDelete: "cascade",
+    }),
+    subjectRoleTierId: uuid("subject_role_tier_id").references(() => roleTiers.id, {
+      onDelete: "cascade",
+    }),
     /** Not an FK to `chapter_groups`: a share can target a group Anya is in
      * but nobody has configured yet (ADR 0013 discovery mode). */
     subjectGroupJid: text("subject_group_jid"),
@@ -808,11 +764,7 @@ export const scopeGrants = pgTable(
   },
   (t) => [
     /** The load every scoped read makes: active grants for a set of rows. */
-    index("scope_grants_resource_idx").on(
-      t.resourceKind,
-      t.resourceId,
-      t.revokedAt,
-    ),
+    index("scope_grants_resource_idx").on(t.resourceKind, t.resourceId, t.revokedAt),
     /** "What has been shared with me" — the reverse lookup a person's own
      * audit view needs. */
     index("scope_grants_person_idx").on(t.subjectPersonJid, t.revokedAt),
@@ -886,11 +838,7 @@ export const pipedreamConnections = pgTable(
     createdAt: now(),
   },
   (t) => [
-    index("pipedream_connections_org_app_idx").on(
-      t.organizationId,
-      t.appSlug,
-      t.revokedAt,
-    ),
+    index("pipedream_connections_org_app_idx").on(t.organizationId, t.appSlug, t.revokedAt),
     index("pipedream_connections_connector_idx").on(t.connectorJid),
   ],
 );
@@ -990,9 +938,7 @@ export const pipedreamToolCache = pgTable(
     refreshedAt: ts("refreshed_at").notNull().defaultNow(),
     createdAt: now(),
   },
-  (t) => [
-    uniqueIndex("pipedream_tool_cache_app_tool_key").on(t.appSlug, t.toolName),
-  ],
+  (t) => [uniqueIndex("pipedream_tool_cache_app_tool_key").on(t.appSlug, t.toolName)],
 );
 
 /** `"schedule"` fires by cron expression; `"event"` fires when a matching row
@@ -1001,10 +947,7 @@ export const pipedreamToolCache = pgTable(
  * LLM author new automation *logic* from scratch, only to parameterize a
  * fixed shape, so the fixed shapes an automation can be *triggered by* are a
  * closed set here too, extended by adding a case, never by user input. */
-export const automationTriggerKindEnum = pgEnum("automation_trigger_kind", [
-  "schedule",
-  "event",
-]);
+export const automationTriggerKindEnum = pgEnum("automation_trigger_kind", ["schedule", "event"]);
 
 /**
  * One person's standing automation (plan 0004, operator decision
@@ -1236,11 +1179,7 @@ export const brokerCredentials = pgTable(
     allowedHosts: jsonb("allowed_hosts").$type<readonly string[]>(),
   },
   (t) => [
-    index("broker_credentials_scope_account_idx").on(
-      t.scope,
-      t.accountName,
-      t.revokedAt,
-    ),
+    index("broker_credentials_scope_account_idx").on(t.scope, t.accountName, t.revokedAt),
     /** At most one *active* row per `(scope, accountName)` — found missing
      * in review 2026-08-15: `storeCredential`'s own revoke-then-insert
      * transaction only serializes concurrent callers when an active row
@@ -1287,7 +1226,5 @@ export const usageRecords = pgTable(
     costUsd: real("cost_usd").notNull(),
     recordedAt: ts("recorded_at").notNull().defaultNow(),
   },
-  (t) => [
-    index("usage_records_org_recorded_idx").on(t.organizationId, t.recordedAt),
-  ],
+  (t) => [index("usage_records_org_recorded_idx").on(t.organizationId, t.recordedAt)],
 );

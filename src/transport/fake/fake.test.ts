@@ -48,9 +48,7 @@ describe("createFakeTransport (fake-specific driver surface)", () => {
 
   it("does not record a rejected send attempt", async () => {
     const transport = createFakeTransport();
-    await expect(
-      transport.send(toJid("919999999999@s.whatsapp.net"), "hi"),
-    ).rejects.toThrow();
+    await expect(transport.send(toJid("919999999999@s.whatsapp.net"), "hi")).rejects.toThrow();
     expect(transport.sentMessages).toHaveLength(0);
   });
 

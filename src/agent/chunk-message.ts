@@ -46,10 +46,7 @@ const RESERVED_MARKER_CHARS = 12;
  * markers added) when the whole text already fits — the common case should
  * look exactly as it did before this existed.
  */
-export function chunkMessage(
-  text: string,
-  maxChars: number = MAX_CHARS_PER_CHUNK,
-): string[] {
+export function chunkMessage(text: string, maxChars: number = MAX_CHARS_PER_CHUNK): string[] {
   if (text.length <= maxChars) return [text];
 
   // Content is cut to this narrower budget throughout, not `maxChars`

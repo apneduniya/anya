@@ -49,10 +49,7 @@ export class NameResolver {
   ) {
     this.defaultCountry = defaultCountry;
     this.overrides = new Map(
-      Object.entries(overrides).map(([name, number]) => [
-        normaliseKey(name),
-        number,
-      ]),
+      Object.entries(overrides).map(([name, number]) => [normaliseKey(name), number]),
     );
     for (const contact of contacts) {
       const key = normaliseKey(contact.name);
@@ -87,8 +84,7 @@ export class NameResolver {
     }
 
     const numbers = this.byName.get(key);
-    if (!numbers || numbers.length === 0)
-      return { ok: false, reason: "not_found" };
+    if (!numbers || numbers.length === 0) return { ok: false, reason: "not_found" };
     if (numbers.length > 1) return { ok: false, reason: "ambiguous" };
     const [only] = numbers;
     if (!only) return { ok: false, reason: "not_found" };

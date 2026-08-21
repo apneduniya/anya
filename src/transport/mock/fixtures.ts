@@ -21,13 +21,7 @@
  */
 import { eq, and, isNull } from "drizzle-orm";
 import type { Db } from "../../db/index.js";
-import {
-  contacts,
-  directoryProfiles,
-  domains,
-  roleGrants,
-  roleTiers,
-} from "../../db/schema.js";
+import { contacts, directoryProfiles, domains, roleGrants, roleTiers } from "../../db/schema.js";
 import type { OrganizationProfile } from "../../identity/organization-profile.js";
 import { seedOrganizationProfile } from "../../identity/seed-profile.js";
 import { toJid } from "../jid.js";
@@ -204,11 +198,7 @@ export function mockGroup(): MockGroup {
  * stays here (S3), and that a non-member is refused (S4).
  */
 export function mockGroup2(): MockGroup {
-  const members = new Set([
-    MOCK_PEOPLE[0]?.jid,
-    MOCK_PEOPLE[1]?.jid,
-    MOCK_PEOPLE[4]?.jid,
-  ]);
+  const members = new Set([MOCK_PEOPLE[0]?.jid, MOCK_PEOPLE[1]?.jid, MOCK_PEOPLE[4]?.jid]);
   return {
     jid: MOCK_GROUP_2_JID,
     name: "Design Guild (mock)",
@@ -241,10 +231,7 @@ export async function seedMockEnvironment(db: Db): Promise<{
 }> {
   // `removedGroups` is intentionally ignored: the mock org's group list is a
   // constant in this file, so there is never a stale row to report to anyone.
-  const { organization: org } = await seedOrganizationProfile(
-    db,
-    MOCK_ORGANIZATION_PROFILE,
-  );
+  const { organization: org } = await seedOrganizationProfile(db, MOCK_ORGANIZATION_PROFILE);
 
   const domainRows = await db
     .select({ id: domains.id, slug: domains.slug })
@@ -278,10 +265,7 @@ export async function seedMockEnvironment(db: Db): Promise<{
         sourceSystem: SOURCE_SYSTEM,
       })
       .onConflictDoUpdate({
-        target: [
-          directoryProfiles.organizationId,
-          directoryProfiles.contactJid,
-        ],
+        target: [directoryProfiles.organizationId, directoryProfiles.contactJid],
         set: {
           displayName: person.pushName,
           bio: person.bio,
@@ -296,9 +280,7 @@ export async function seedMockEnvironment(db: Db): Promise<{
       : null;
     const roleTierId = tierIdBySlug.get(person.grant.tierSlug);
     if (!roleTierId) {
-      throw new Error(
-        `mock fixture references unknown tier slug '${person.grant.tierSlug}'`,
-      );
+      throw new Error(`mock fixture references unknown tier slug '${person.grant.tierSlug}'`);
     }
 
     const domainCondition = domainId

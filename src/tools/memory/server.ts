@@ -36,11 +36,7 @@ import {
   getDirectoryProfileSummary,
   resolvePersonTargetByName,
 } from "../../identity/roles-repository.js";
-import {
-  describeAudience,
-  shareMemory,
-  type ShareFailure,
-} from "../../scope/index.js";
+import { describeAudience, shareMemory, type ShareFailure } from "../../scope/index.js";
 import type { TurnScope } from "../../scope/index.js";
 import type { Asker, GrantSubject } from "../../scope/index.js";
 import type { Jid } from "../../transport/types.js";
@@ -142,15 +138,11 @@ function describeShareFailure(failure: ShareFailure): string {
 const shareTargetSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("group"),
-    label: z
-      .string()
-      .describe("The group's name, as it is known in this chapter."),
+    label: z.string().describe("The group's name, as it is known in this chapter."),
   }),
   z.object({
     kind: z.literal("person"),
-    name: z
-      .string()
-      .describe("The person's name, as it appears in the directory."),
+    name: z.string().describe("The person's name, as it appears in the directory."),
   }),
   z.object({
     kind: z.literal("role"),
@@ -191,10 +183,7 @@ function describeSubject(subject: GrantSubject): string {
  * reasonably conclude that three is all Anya has — which would make her answer
  * misleading while every individual line in it was true.
  */
-function formatOwnRecord(
-  record: Awaited<ReturnType<typeof getOwnRecord>>,
-  callerJid: Jid,
-): string {
+function formatOwnRecord(record: Awaited<ReturnType<typeof getOwnRecord>>, callerJid: Jid): string {
   const { rows, hiddenHereCount } = record;
   // The notice leads, and is phrased as an instruction rather than a trailing
   // parenthetical. It used to trail the list in brackets and the model treated
@@ -211,9 +200,7 @@ function formatOwnRecord(
       : `IMPORTANT — ${hiddenHereCount} further ${
           hiddenHereCount === 1 ? "record" : "records"
         } about this person exist and may NOT be read out in this chat. You must say that ${
-          hiddenHereCount === 1
-            ? "one more record exists"
-            : `${hiddenHereCount} more records exist`
+          hiddenHereCount === 1 ? "one more record exists" : `${hiddenHereCount} more records exist`
         }, and offer to go through everything in a direct message. Do not claim this list is complete; do not say "that's everything" or "nothing else".\n\n`;
 
   if (rows.length === 0) {
@@ -253,8 +240,7 @@ function formatOwnRecord(
         // way to tell the two apart — surfaced here rather than left
         // implicit, matching this function's own "say what must be done
         // with it" posture for `hiddenHereCount` above.
-        const authorship =
-          r.authoredByJid === callerJid ? "" : ", said by someone else";
+        const authorship = r.authoredByJid === callerJid ? "" : ", said by someone else";
         return `- [${r.id}] (${r.kind}, ${r.scope}${authorship}) ${r.content} — recorded ${r.observedAt.toISOString().slice(0, 10)}`;
       })
       .join("\n")
@@ -277,9 +263,9 @@ function formatSubjectRecord(
   }
 
   const header = profile
-    ? `${profile.displayName}${
-        profile.domainName ? ` — ${profile.domainName}` : ""
-      }${profile.bio ? `. ${profile.bio}` : ""}`
+    ? `${profile.displayName}${profile.domainName ? ` — ${profile.domainName}` : ""}${
+        profile.bio ? `. ${profile.bio}` : ""
+      }`
     : "No directory entry for this person, but there are remembered facts about them:";
 
   // Same "say what must be done with it" posture as `formatOwnRecord`'s own
@@ -347,14 +333,10 @@ export async function startMemoryToolServer(
         "reuse an id you only remember from earlier in the conversation — call whatdoyouknow " +
         "fresh instead. Confirm what you're forgetting to the person by its content, not its id.",
       inputSchema: {
-        memoryId: z
-          .string()
-          .describe("The exact memory id, as shown by whatdoyouknow."),
+        memoryId: z.string().describe("The exact memory id, as shown by whatdoyouknow."),
         reason: z
           .string()
-          .describe(
-            "A short note on why this is being forgotten, kept for the audit trail.",
-          ),
+          .describe("A short note on why this is being forgotten, kept for the audit trail."),
       },
     },
     async ({ memoryId, reason }) => {
@@ -388,9 +370,7 @@ export async function startMemoryToolServer(
         grantsRevoked === 0
           ? "Done — that's been forgotten."
           : `Done — that's been forgotten, and I've stopped ${
-              grantsRevoked === 1
-                ? "the one share"
-                : `all ${grantsRevoked} shares`
+              grantsRevoked === 1 ? "the one share" : `all ${grantsRevoked} shares`
             } of it. Anyone who already read it still read it; I can only stop it being shown again.`;
       return { content: [{ type: "text", text }] };
     },
@@ -411,9 +391,7 @@ export async function startMemoryToolServer(
         "resolved and reported on independently, so one bad name never blocks the others. " +
         "Describe the fact you're sharing to the person by its content, never by its id.",
       inputSchema: {
-        memoryId: z
-          .string()
-          .describe("The exact memory id, as shown by whatdoyouknow."),
+        memoryId: z.string().describe("The exact memory id, as shown by whatdoyouknow."),
         targets: z
           .array(shareTargetSchema)
           .min(1)
@@ -421,9 +399,7 @@ export async function startMemoryToolServer(
           .describe("Who to share it with — one or more targets."),
         reason: z
           .string()
-          .describe(
-            "A short note on why this is being shared, kept for the audit trail.",
-          ),
+          .describe("A short note on why this is being shared, kept for the audit trail."),
       },
     },
     async ({ memoryId, targets, reason }) => {
@@ -506,10 +482,7 @@ export async function startMemoryToolServer(
     },
     async () => {
       if (undoUsedThisTurn) {
-        log.debug(
-          {},
-          "memory: undo_last_change refused — already used once this turn",
-        );
+        log.debug({}, "memory: undo_last_change refused — already used once this turn");
         return {
           content: [
             {
@@ -544,9 +517,7 @@ export async function startMemoryToolServer(
         "turns. Look the id up with whatdoyouknow first, fresh — never reuse one remembered from " +
         "earlier in the conversation. Refer to the fact by its content when speaking to the person.",
       inputSchema: {
-        memoryId: z
-          .string()
-          .describe("The exact memory id, as shown by whatdoyouknow."),
+        memoryId: z.string().describe("The exact memory id, as shown by whatdoyouknow."),
       },
     },
     async ({ memoryId }) => {
@@ -596,11 +567,7 @@ export async function startMemoryToolServer(
         "works for someone already in the directory; if the name doesn't resolve, say so plainly " +
         "rather than guessing who they might mean.",
       inputSchema: {
-        name: z
-          .string()
-          .describe(
-            "The person's name, as it's known in this chapter's directory.",
-          ),
+        name: z.string().describe("The person's name, as it's known in this chapter's directory."),
       },
     },
     async ({ name }) => {
@@ -616,17 +583,9 @@ export async function startMemoryToolServer(
       }
       const organizationId = input.organizationId;
 
-      const resolved = await resolvePersonTargetByName(
-        db,
-        organizationId,
-        name,
-        log,
-      );
+      const resolved = await resolvePersonTargetByName(db, organizationId, name, log);
       if (!resolved.ok) {
-        log.debug(
-          { reason: resolved.reason },
-          "memory: who_is name resolution failed",
-        );
+        log.debug({ reason: resolved.reason }, "memory: who_is name resolution failed");
         const text =
           resolved.reason === "ambiguous"
             ? `More than one person matches "${name}" in the directory, and I won't guess which one you meant — ask with their fuller name.`
@@ -634,11 +593,7 @@ export async function startMemoryToolServer(
         return { content: [{ type: "text", text }] };
       }
 
-      const profile = await getDirectoryProfileSummary(
-        db,
-        organizationId,
-        resolved.contactJid,
-      );
+      const profile = await getDirectoryProfileSummary(db, organizationId, resolved.contactJid);
       const recallAsker: RecallAsker = {
         askerJid: input.asker.jid,
         isOrganiser: input.asker.isOrganiser,
@@ -646,12 +601,7 @@ export async function startMemoryToolServer(
         groupJids: input.asker.groupJids,
         roleTierIds: input.asker.roleTierIds,
       };
-      const record = await getRecordForSubject(
-        db,
-        recallAsker,
-        input.turn,
-        resolved.contactJid,
-      );
+      const record = await getRecordForSubject(db, recallAsker, input.turn, resolved.contactJid);
       log.debug(
         { hasProfile: profile !== null, factCount: record.rows.length },
         "memory: who_is queried",
@@ -699,9 +649,7 @@ export async function startMemoryToolServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    throw new Error(
-      "startMemoryToolServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startMemoryToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

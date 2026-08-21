@@ -28,19 +28,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "../db/index.js";
-import {
-  chapterGroups,
-  directoryProfiles,
-  memories,
-  roleTiers,
-} from "../db/schema.js";
+import { chapterGroups, directoryProfiles, memories, roleTiers } from "../db/schema.js";
 import type { Jid } from "../transport/types.js";
-import {
-  canShare,
-  insertGrant,
-  loadGrantsFor,
-  type ShareRefusal,
-} from "./grants.js";
+import { canShare, insertGrant, loadGrantsFor, type ShareRefusal } from "./grants.js";
 import { resourceScopeOf } from "./types.js";
 import type { Asker, GrantSubject } from "./types.js";
 import { isEntitled } from "./visible.js";
@@ -193,17 +183,12 @@ export async function shareMemory(
   // A superseded or tombstoned row is reported as absent rather than as
   // refused. It is gone as far as anyone outside the ledger is concerned, and
   // saying "you may not share that" would confirm it exists.
-  if (
-    row === undefined ||
-    row.validTo !== null ||
-    row.forgottenReason !== null
-  ) {
+  if (row === undefined || row.validTo !== null || row.forgottenReason !== null) {
     return { ok: false, failure: "memory_not_found" };
   }
 
   const scope = resourceScopeOf(row);
-  const grants =
-    (await loadGrantsFor(db, "memory", [row.id])).get(row.id) ?? [];
+  const grants = (await loadGrantsFor(db, "memory", [row.id])).get(row.id) ?? [];
 
   // Visibility is asked twice, and the difference between the answers *is* rule
   // 4's input. There is no other way to know it: "can I see this at all" and
@@ -222,11 +207,7 @@ export async function shareMemory(
   if (!visibleAtAll) return { ok: false, failure: "not_visible_to_sharer" };
   const visibleWithoutGrants = isEntitled(asker, scope, []);
 
-  const resolved = await resolveShareTarget(
-    db,
-    input.organizationId,
-    input.target,
-  );
+  const resolved = await resolveShareTarget(db, input.organizationId, input.target);
   if (!resolved.ok) return { ok: false, failure: resolved.failure };
 
   const decision = canShare(asker, {

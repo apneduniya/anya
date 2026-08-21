@@ -3,12 +3,7 @@
  * `ClientOptions` directly, so every "what did we actually configure and why"
  * question has one place to answer it.
  */
-import {
-  Client,
-  FileAuthStore,
-  type AuthStoreBundle,
-  type ClientOptions,
-} from "zaileys";
+import { Client, FileAuthStore, type AuthStoreBundle, type ClientOptions } from "zaileys";
 import type { AuthStoreConfig } from "../types.js";
 
 /**
@@ -38,9 +33,7 @@ export function createClient(config: ZaileysClientConfig): Client {
     // Spread conditionally rather than assign `undefined` directly —
     // `exactOptionalPropertyTypes` distinguishes "key absent" from "key present
     // with value undefined", and ClientOptions.phoneNumber wants the former.
-    ...(config.phoneNumber !== undefined
-      ? { phoneNumber: config.phoneNumber }
-      : {}),
+    ...(config.phoneNumber !== undefined ? { phoneNumber: config.phoneNumber } : {}),
     auth: toAuthStoreBundle(config.authStore),
     commandPrefix: config.commandPrefix,
     // We drive `connect()` explicitly (see zaileys/index.ts) rather than trust

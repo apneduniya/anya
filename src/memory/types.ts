@@ -15,13 +15,7 @@ export type MemoryScope = "private" | "organisers" | "group" | "internal";
  * `"rapport"` is the one deliberate exception to "no inferred attributes";
  * every other kind is fact-only.
  */
-export type MemoryKind =
-  | "preference"
-  | "skill"
-  | "commitment"
-  | "fact"
-  | "correction"
-  | "rapport";
+export type MemoryKind = "preference" | "skill" | "commitment" | "fact" | "correction" | "rapport";
 
 /**
  * How a recalled row was found. Surfaced to the model on purpose (ADR 0014

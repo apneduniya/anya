@@ -47,9 +47,7 @@ describe("classifyBrowserTool", () => {
   });
 
   it("an unreachable scope kind (organisers/internal) fails safe to write", () => {
-    expect(classifyBrowserTool("navigate", { kind: "organisers" })).toBe(
-      "write",
-    );
+    expect(classifyBrowserTool("navigate", { kind: "organisers" })).toBe("write");
     expect(classifyBrowserTool("navigate", { kind: "internal" })).toBe("write");
   });
 

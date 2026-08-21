@@ -54,12 +54,7 @@ describe("rerankSimilarMatches", () => {
     // lose recall to an API blip, while the rows it keeps still carry their
     // `match: similar` warning into the prompt.
     const rows = [row("a", "similar"), row("b", "exact")];
-    const result = await rerankSimilarMatches(
-      noKey,
-      silent,
-      "a question",
-      rows,
-    );
+    const result = await rerankSimilarMatches(noKey, silent, "a question", rows);
     expect(result.rows).toEqual(rows);
     expect(result.rejected).toBe(0);
     expect(result.degraded).toBe(true);

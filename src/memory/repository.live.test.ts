@@ -49,13 +49,7 @@ async function makeCandidate(overrides: {
   subjectJid: Jid;
   scope?: "private" | "organisers" | "group" | "internal";
   scopeGroupJid?: Jid | null;
-  kind?:
-    | "preference"
-    | "skill"
-    | "commitment"
-    | "fact"
-    | "correction"
-    | "rapport";
+  kind?: "preference" | "skill" | "commitment" | "fact" | "correction" | "rapport";
   content: string;
   authoredByJid?: Jid;
 }) {
@@ -66,8 +60,7 @@ async function makeCandidate(overrides: {
     // Mirrors the database CHECK constraint so a fixture cannot express the
     // impossible state the schema rejects: a group row always carries a JID,
     // every other scope never does.
-    scopeGroupJid:
-      overrides.scopeGroupJid ?? (scope === "group" ? toJid(chatId) : null),
+    scopeGroupJid: overrides.scopeGroupJid ?? (scope === "group" ? toJid(chatId) : null),
     kind: overrides.kind ?? "fact",
     content: overrides.content,
     sourceMessageId,
@@ -105,9 +98,7 @@ afterAll(async () => {
   // deleting either parent first violates the FK constraint. Caught for
   // real, not hypothetically: the first run of this suite errored here
   // before this fix, leaving a `messages` row Postgres refused to delete.
-  await handle.db
-    .delete(memories)
-    .where(inArray(memories.subjectJid, [priya, rahul, member]));
+  await handle.db.delete(memories).where(inArray(memories.subjectJid, [priya, rahul, member]));
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
   await handle.db.delete(contacts).where(eq(contacts.jid, priya));
   await handle.db.delete(contacts).where(eq(contacts.jid, rahul));
@@ -516,13 +507,7 @@ describe("forgetMemory is subject-scoped (live)", () => {
         content: `forget me ${randomUUID()}`,
       }),
     );
-    const result = await forgetMemory(
-      handle.db,
-      member,
-      row.id,
-      "test cleanup",
-      new Date(),
-    );
+    const result = await forgetMemory(handle.db, member, row.id, "test cleanup", new Date());
     expect(result.result).toBe("forgotten");
     expect(result.grantsRevoked).toBe(0);
     const { rows: own } = await getOwnRecord(handle.db, member);

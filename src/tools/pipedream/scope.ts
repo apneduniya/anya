@@ -46,9 +46,7 @@ export function resolveConnectionScope(
   classification: PipedreamToolClassification | "immediate",
   connectorJid: string,
 ): ResourceScope {
-  const override = scopes.find(
-    (row) => row.toolName === toolName && row.classification === null,
-  );
+  const override = scopes.find((row) => row.toolName === toolName && row.classification === null);
   if (override) {
     const parsed = parseScope(override.scope);
     if (parsed) return parsed;

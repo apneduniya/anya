@@ -48,9 +48,7 @@ export interface PipedreamToolAnnotations {
  * `scripts/inspect-mcp-tools.ts` has connected to the real endpoint and listed
  * the real tool.
  */
-const PIPEDREAM_TOOL_OVERRIDES: Readonly<
-  Record<string, PipedreamToolClassification>
-> = {};
+const PIPEDREAM_TOOL_OVERRIDES: Readonly<Record<string, PipedreamToolClassification>> = {};
 
 function overrideKey(appSlug: string, toolName: string): string {
   return `${appSlug}:${toolName}`;
@@ -96,14 +94,12 @@ export interface OverrideEntry {
  * override always wins over the annotation regardless.
  */
 export function listOverrideEntries(): readonly OverrideEntry[] {
-  return Object.entries(PIPEDREAM_TOOL_OVERRIDES).map(
-    ([key, classification]) => {
-      const separator = key.indexOf(":");
-      return {
-        appSlug: key.slice(0, separator),
-        toolName: key.slice(separator + 1),
-        classification,
-      };
-    },
-  );
+  return Object.entries(PIPEDREAM_TOOL_OVERRIDES).map(([key, classification]) => {
+    const separator = key.indexOf(":");
+    return {
+      appSlug: key.slice(0, separator),
+      toolName: key.slice(separator + 1),
+      classification,
+    };
+  });
 }

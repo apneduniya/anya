@@ -12,11 +12,7 @@
  */
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "../../db/index.js";
-import {
-  automationEvents,
-  automationRuns,
-  automations,
-} from "../../db/schema.js";
+import { automationEvents, automationRuns, automations } from "../../db/schema.js";
 import type { Clock } from "../../lib/time.js";
 import type { GrantSubject } from "../../scope/types.js";
 import type { Jid } from "../../transport/types.js";
@@ -79,9 +75,7 @@ function toAutomation(row: typeof automations.$inferSelect): Automation {
     ),
     createdBy: row.createdBy as Jid,
     createdAt: row.createdAt,
-    postTarget: row.postTarget
-      ? { groupJid: row.postTarget.groupJid as Jid }
-      : null,
+    postTarget: row.postTarget ? { groupJid: row.postTarget.groupJid as Jid } : null,
     revokedAt: row.revokedAt,
     lastRunAt: row.lastRunAt,
   };
@@ -140,12 +134,7 @@ export async function loadActiveAutomations(
   const rows = await db
     .select()
     .from(automations)
-    .where(
-      and(
-        eq(automations.organizationId, organizationId),
-        isNull(automations.revokedAt),
-      ),
-    );
+    .where(and(eq(automations.organizationId, organizationId), isNull(automations.revokedAt)));
   return rows.map(toAutomation);
 }
 
@@ -200,11 +189,7 @@ export async function claimScheduleRun(
  * atomically, so a one-shot automation can never be claimed a second time —
  * unlike a recurring `cron` automation, there is no "next" run to leave open.
  */
-export async function claimOnceRun(
-  db: Db,
-  clock: Clock,
-  automationId: string,
-): Promise<boolean> {
+export async function claimOnceRun(db: Db, clock: Clock, automationId: string): Promise<boolean> {
   const now = clock();
   const rows = await db
     .update(automations)
@@ -237,8 +222,7 @@ export async function loadActiveWatchAutomations(
   }[]
 > {
   const active = await loadActiveAutomations(db, organizationId);
-  const watches: { automationId: string; source: string; keyword: string }[] =
-    [];
+  const watches: { automationId: string; source: string; keyword: string }[] = [];
   for (const automation of active) {
     if (automation.triggerKind !== "event") continue;
     const config = automation.triggerConfig;
@@ -316,11 +300,7 @@ export async function checkWatchTriggers(
   const trimmed = args.messageText.trim();
   if (trimmed.length === 0) return false;
 
-  const watches = await loadActiveWatchAutomations(
-    db,
-    organizationId,
-    args.chatId,
-  );
+  const watches = await loadActiveWatchAutomations(db, organizationId, args.chatId);
   if (watches.length === 0) return false;
 
   const haystack = trimmed.toLowerCase();
@@ -364,20 +344,11 @@ export async function loadPendingEvents(
 
 /** Guarded the same way `claimScheduleRun` is — an event consumed by one
  * firing must not also be picked up by another. */
-export async function claimEvent(
-  db: Db,
-  clock: Clock,
-  eventId: string,
-): Promise<boolean> {
+export async function claimEvent(db: Db, clock: Clock, eventId: string): Promise<boolean> {
   const rows = await db
     .update(automationEvents)
     .set({ processedAt: clock() })
-    .where(
-      and(
-        eq(automationEvents.id, eventId),
-        isNull(automationEvents.processedAt),
-      ),
-    )
+    .where(and(eq(automationEvents.id, eventId), isNull(automationEvents.processedAt)))
     .returning({ id: automationEvents.id });
   return rows.length > 0;
 }

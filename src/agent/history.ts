@@ -62,9 +62,7 @@ function displayBody(kind: string, body: string): string {
     // "[sent an image]" into "(sent an image)" would be neutralising a string
     // that was never untrusted.
     const text = quoted(body);
-    return text.length > MAX_BODY_CHARS
-      ? `${text.slice(0, MAX_BODY_CHARS)}…`
-      : text;
+    return text.length > MAX_BODY_CHARS ? `${text.slice(0, MAX_BODY_CHARS)}…` : text;
   }
   const labels: Partial<Record<MessageKind, string>> = {
     image: "[sent an image]",
@@ -131,9 +129,7 @@ export async function loadRecentHistory(
  * `null` when there's nothing to show — a brand new chat, or (organiser DM,
  * pre-seed) no organization to have recorded anything against yet.
  */
-export function buildHistoryBlock(
-  history: readonly RecentMessage[],
-): string | null {
+export function buildHistoryBlock(history: readonly RecentMessage[]): string | null {
   if (history.length === 0) return null;
   const lines = history.map((m) => {
     const who = quoted(m.senderName ?? anonymousLabel(m.senderJid));

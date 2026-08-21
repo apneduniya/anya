@@ -64,10 +64,7 @@ import {
   insertHistoricalMessagesBatch,
   type HistoricalMessageInput,
 } from "../src/import/historical-message.js";
-import {
-  parseWhatsAppExport,
-  type DateOrder,
-} from "../src/import/whatsapp-export-parser.js";
+import { parseWhatsAppExport, type DateOrder } from "../src/import/whatsapp-export-parser.js";
 import { extractMemoriesFromTurn } from "../src/memory/extract.js";
 import { deriveTurnScope } from "../src/scope/index.js";
 import { toJid } from "../src/transport/jid.js";
@@ -159,12 +156,7 @@ function readJsonFile<T>(path: string, schema: z.ZodType<T>): T {
  * same chat never inserts the same historical line twice — the same
  * (chatId, providerMessageId) dedup key `recordInboundMessage` already
  * relies on for live-redelivery, repurposed here for re-import safety. */
-function syntheticMessageId(
-  chatId: string,
-  senderJid: string,
-  sentAt: Date,
-  text: string,
-): string {
+function syntheticMessageId(chatId: string, senderJid: string, sentAt: Date, text: string): string {
   const hash = createHash("sha256")
     .update(`${chatId}|${senderJid}|${sentAt.toISOString()}|${text}`)
     .digest("hex");
@@ -201,9 +193,7 @@ async function mapWithConcurrency<T>(
       await fn(item, index);
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(limitConcurrent, items.length) }, worker),
-  );
+  await Promise.all(Array.from({ length: Math.min(limitConcurrent, items.length) }, worker));
 }
 
 async function main(): Promise<void> {
@@ -213,11 +203,8 @@ async function main(): Promise<void> {
   const raw = readFileSync(resolvePath(filePath), "utf8");
   const { messages: parsed } = parseWhatsAppExport(raw, dateOrder);
   const withinCutoff =
-    beforeCutoff !== undefined
-      ? parsed.filter((m) => m.sentAt < beforeCutoff)
-      : parsed;
-  const bounded =
-    limit !== undefined ? withinCutoff.slice(0, limit) : withinCutoff;
+    beforeCutoff !== undefined ? parsed.filter((m) => m.sentAt < beforeCutoff) : parsed;
+  const bounded = limit !== undefined ? withinCutoff.slice(0, limit) : withinCutoff;
   if (beforeCutoff !== undefined) {
     log.info(
       {
@@ -231,22 +218,14 @@ async function main(): Promise<void> {
   // `--limit` reports a system-line count from lines outside the slice being
   // tested, which can exceed `totalLines` and makes no sense to the reader.
   const systemLineCount = bounded.filter((m) => m.senderName === null).length;
-  log.info(
-    { totalLines: bounded.length, systemLineCount },
-    "import: parsed export file",
-  );
+  log.info({ totalLines: bounded.length, systemLineCount }, "import: parsed export file");
 
   // ── Contact resolution ──────────────────────────────────────────────────
   let contactEntries: readonly ContactEntry[] = [];
   if (args["contacts-json"]) {
-    contactEntries = readJsonFile(
-      args["contacts-json"],
-      z.array(contactEntrySchema),
-    );
+    contactEntries = readJsonFile(args["contacts-json"], z.array(contactEntrySchema));
   } else if (!args["skip-contacts-lookup"]) {
-    const cachePath = resolvePath(
-      args["contacts-cache"] ?? ".anya-import-cache/contacts.json",
-    );
+    const cachePath = resolvePath(args["contacts-cache"] ?? ".anya-import-cache/contacts.json");
     if (existsSync(cachePath)) {
       contactEntries = readJsonFile(cachePath, z.array(contactEntrySchema));
       log.info({ cachePath }, "import: loaded cached Contacts export");
@@ -273,19 +252,13 @@ async function main(): Promise<void> {
     }
   }
 
-  const overrides = args.overrides
-    ? readJsonFile(args.overrides, overridesSchema)
-    : {};
+  const overrides = args.overrides ? readJsonFile(args.overrides, overridesSchema) : {};
   const overridesWithSelf: Record<string, string> = { ...overrides };
   if (args["self-phone"]) {
     overridesWithSelf.you = args["self-phone"];
   }
 
-  const resolver = new NameResolver(
-    contactEntries,
-    overridesWithSelf,
-    config.phoneDefaultCountry,
-  );
+  const resolver = new NameResolver(contactEntries, overridesWithSelf, config.phoneDefaultCountry);
 
   const displayNameOverride = new Map<string, string>();
   if (args["self-name"]) displayNameOverride.set("you", args["self-name"]);
@@ -294,10 +267,7 @@ async function main(): Promise<void> {
     bounded.map((m) => m.senderName).filter((n): n is string => n !== null),
   );
 
-  const resolvedBySenderName = new Map<
-    string,
-    { jid: Jid; displayName: string }
-  >();
+  const resolvedBySenderName = new Map<string, { jid: Jid; displayName: string }>();
   const unresolved: { name: string; reason: "ambiguous" | "not_found" }[] = [];
   const resolutionCounts = { override: 0, "raw-number": 0, contacts: 0 };
 
@@ -346,10 +316,7 @@ async function main(): Promise<void> {
   // ── DB-backed phase ──────────────────────────────────────────────────────
   const handle = connect(config.databaseUrl);
   try {
-    const organization = await getOrganization(
-      handle.db,
-      config.organizationSlug,
-    );
+    const organization = await getOrganization(handle.db, config.organizationSlug);
     if (!organization) {
       log.warn(
         "import: no organization seeded (pnpm seed:org) — messages will still " +
@@ -360,9 +327,7 @@ async function main(): Promise<void> {
     let chatId: Jid;
     if (args["chat-label"]) {
       if (!organization) {
-        usageError(
-          "--chat-label requires a seeded organization; use --chat <jid> instead",
-        );
+        usageError("--chat-label requires a seeded organization; use --chat <jid> instead");
       }
       const target = await resolveGroupTargetByLabel(
         handle.db,
@@ -423,12 +388,7 @@ async function main(): Promise<void> {
         skippedUnresolved++;
         continue;
       }
-      const providerMessageId = syntheticMessageId(
-        chatId,
-        resolved.jid,
-        line.sentAt,
-        line.text,
-      );
+      const providerMessageId = syntheticMessageId(chatId, resolved.jid, line.sentAt, line.text);
       candidates.push({
         chatId,
         senderJid: resolved.jid,
@@ -453,9 +413,7 @@ async function main(): Promise<void> {
     const inserted = candidates
       .map((c) => {
         const id = insertedIds.get(c.providerMessageId);
-        return id
-          ? { id, senderJid: c.senderJid, text: c.text, sentAt: c.sentAt }
-          : null;
+        return id ? { id, senderJid: c.senderJid, text: c.text, sentAt: c.sentAt } : null;
       })
       .filter(
         (
@@ -484,9 +442,7 @@ async function main(): Promise<void> {
       return;
     }
     if (config.model.openaiApiKey.length === 0) {
-      log.warn(
-        "import: OPENAI_API_KEY not set — skipping memory-extraction pass entirely",
-      );
+      log.warn("import: OPENAI_API_KEY not set — skipping memory-extraction pass entirely");
       return;
     }
 
@@ -494,14 +450,9 @@ async function main(): Promise<void> {
       { messageCount: inserted.length, model: config.model.cheap, concurrency },
       "import: starting memory-extraction pass over newly-inserted messages",
     );
-    const embedder = createOpenAiEmbedder(
-      { apiKey: config.model.openaiApiKey },
-      { log },
-    );
+    const embedder = createOpenAiEmbedder({ apiKey: config.model.openaiApiKey }, { log });
     const configuredGroupJids = organization
-      ? new Set(
-          (await getChapterGroups(handle.db, organization.id, log)).keys(),
-        )
+      ? new Set((await getChapterGroups(handle.db, organization.id, log)).keys())
       : new Set<string>();
 
     let processed = 0;
@@ -523,13 +474,9 @@ async function main(): Promise<void> {
         },
       );
       processed++;
-      extracted +=
-        outcome.replaced.length > 0 || outcome.kept.length > 0 ? 1 : 0;
+      extracted += outcome.replaced.length > 0 || outcome.kept.length > 0 ? 1 : 0;
       if (processed % 100 === 0) {
-        log.info(
-          { processed, total: inserted.length },
-          "import: extraction progress",
-        );
+        log.info({ processed, total: inserted.length }, "import: extraction progress");
       }
     });
 

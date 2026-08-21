@@ -67,12 +67,7 @@ describe("createReplyDirectednessGate", () => {
     expect(classifyCalls).toBe(1);
 
     // 30s later, still within the 60s cooldown — no classifier call at all.
-    const second = await gate.evaluate(
-      fixedClock(30_000),
-      log,
-      "chat-1",
-      input,
-    );
+    const second = await gate.evaluate(fixedClock(30_000), log, "chat-1", input);
     expect(second).toEqual({
       triggered: false,
       score: null,
@@ -95,12 +90,7 @@ describe("createReplyDirectednessGate", () => {
     });
 
     await gate.evaluate(fixedClock(0), log, "chat-1", input);
-    const afterCooldown = await gate.evaluate(
-      fixedClock(60_001),
-      log,
-      "chat-1",
-      input,
-    );
+    const afterCooldown = await gate.evaluate(fixedClock(60_001), log, "chat-1", input);
     expect(afterCooldown.triggered).toBe(true);
     expect(classifyCalls).toBe(2);
   });
@@ -115,12 +105,7 @@ describe("createReplyDirectednessGate", () => {
     });
 
     await gate.evaluate(fixedClock(0), log, "chat-1", input);
-    const otherChat = await gate.evaluate(
-      fixedClock(1_000),
-      log,
-      "chat-2",
-      input,
-    );
+    const otherChat = await gate.evaluate(fixedClock(1_000), log, "chat-2", input);
     expect(otherChat.triggered).toBe(true);
   });
 

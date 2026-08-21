@@ -9,16 +9,8 @@
  * silently drifting out of sync with a hand-copied table.
  */
 import { ZodError } from "zod";
-import {
-  isFatalDisconnect,
-  isRateLimited,
-  type DisconnectReasonDomain,
-} from "zaileys";
-import {
-  VendorError,
-  type ErrorContext,
-  type VendorFailure,
-} from "../../lib/errors.js";
+import { isFatalDisconnect, isRateLimited, type DisconnectReasonDomain } from "zaileys";
+import { VendorError, type ErrorContext, type VendorFailure } from "../../lib/errors.js";
 
 /**
  * `bad-session` is the one reason zaileys itself still classifies as
@@ -26,9 +18,7 @@ import {
  * flag repeated occurrences as corrupted creds where retrying will never help.
  * Everything else maps directly from zaileys' own classification.
  */
-export function classifyDisconnectFailure(
-  reason: DisconnectReasonDomain,
-): VendorFailure {
+export function classifyDisconnectFailure(reason: DisconnectReasonDomain): VendorFailure {
   if (isRateLimited(reason)) return "rate_limited";
   if (isFatalDisconnect(reason)) return "unauthorized";
   return "unavailable";
@@ -40,10 +30,7 @@ export function classifyDisconnectFailure(
  * disconnect) into a `VendorError`. Always `vendor: "zaileys"` so a future
  * adapter swap is visible in every log line without grepping message text.
  */
-export function toVendorError(
-  cause: unknown,
-  context: ErrorContext,
-): VendorError {
+export function toVendorError(cause: unknown, context: ErrorContext): VendorError {
   if (cause instanceof ZodError) {
     return new VendorError({
       vendor: "zaileys",

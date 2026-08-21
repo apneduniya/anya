@@ -30,20 +30,17 @@ import { computeZaileysUniqueId } from "./unique-id.js";
  * the concrete mechanism behind "normalisation never crashes on an
  * unrecognised vendor kind" (the contract-test suite asserts this generically).
  */
-const KIND_MAP: Partial<Record<ParsedMessageContext["chatType"], MessageKind>> =
-  {
-    text: "text",
-    image: "image",
-    video: "video",
-    audio: "audio",
-    document: "document",
-    sticker: "sticker",
-    poll: "poll",
-  };
+const KIND_MAP: Partial<Record<ParsedMessageContext["chatType"], MessageKind>> = {
+  text: "text",
+  image: "image",
+  video: "video",
+  audio: "audio",
+  document: "document",
+  sticker: "sticker",
+  poll: "poll",
+};
 
-export function toMessageKind(
-  chatType: ParsedMessageContext["chatType"],
-): MessageKind {
+export function toMessageKind(chatType: ParsedMessageContext["chatType"]): MessageKind {
   return KIND_MAP[chatType] ?? "unsupported";
 }
 
@@ -54,9 +51,7 @@ const SUPPORTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   "image/webp",
 ]);
 
-function isSupportedImageMimeType(
-  value: string,
-): value is SupportedImageMimeType {
+function isSupportedImageMimeType(value: string): value is SupportedImageMimeType {
   return SUPPORTED_IMAGE_MIME_TYPES.has(value);
 }
 
@@ -150,8 +145,7 @@ function extractVoiceNoteMedia(raw: unknown): {
   }
   return {
     mimetype: candidate.mimetype,
-    fileSize:
-      typeof candidate.fileSize === "number" ? candidate.fileSize : null,
+    fileSize: typeof candidate.fileSize === "number" ? candidate.fileSize : null,
     buffer: candidate.buffer.bind(media) as () => Promise<Buffer>,
   };
 }
@@ -236,10 +230,8 @@ function extractMediaAttachment(raw: unknown): {
   return {
     kind: candidate.type,
     mimetype: candidate.mimetype,
-    fileName:
-      typeof candidate.fileName === "string" ? candidate.fileName : null,
-    fileSize:
-      typeof candidate.fileSize === "number" ? candidate.fileSize : null,
+    fileName: typeof candidate.fileName === "string" ? candidate.fileName : null,
+    fileSize: typeof candidate.fileSize === "number" ? candidate.fileSize : null,
     buffer: candidate.buffer.bind(media) as () => Promise<Buffer>,
   };
 }
@@ -298,9 +290,7 @@ export function toInboundAttachment(raw: unknown): InboundAttachment | null {
  * `unique-id.ts`'s own doc comment for why this has to reproduce zaileys'
  * internal hash rather than reading a field it exposes directly.
  */
-export function toInboundDelete(
-  payload: ParsedDeletePayload,
-): InboundDelete | null {
+export function toInboundDelete(payload: ParsedDeletePayload): InboundDelete | null {
   if (payload.deletedFor !== "everyone") return null;
   const remoteJid = payload.key.remoteJid;
   const messageId = payload.key.id;
@@ -354,9 +344,7 @@ export function toMentionedJids(mentions: readonly string[]): Jid[] {
  * reason to throw out of a lazily-invoked accessor deep in trigger
  * evaluation.
  */
-export function extractRepliedToAccessor(
-  raw: unknown,
-): RepliedToAccessor | null {
+export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null {
   if (typeof raw !== "object" || raw === null) return null;
   const replied = (raw as { replied?: unknown }).replied;
   if (typeof replied !== "function") return null;
@@ -419,10 +407,7 @@ export function extractReadReceiptKey(raw: unknown): InboundMessageKey | null {
   return { remoteJid, id, participant: participant ?? null };
 }
 
-export function toInboundMessage(
-  ctx: ParsedMessageContext,
-  raw: unknown,
-): InboundMessage | null {
+export function toInboundMessage(ctx: ParsedMessageContext, raw: unknown): InboundMessage | null {
   if (ctx.roomId === null) return null;
 
   return {

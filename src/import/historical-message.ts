@@ -57,10 +57,7 @@ export async function insertHistoricalMessagesBatch(
 ): Promise<ReadonlyMap<string, string>> {
   if (items.length === 0) return new Map();
 
-  const bounds = new Map<
-    Jid,
-    { pushName: string | null; first: Date; last: Date }
-  >();
+  const bounds = new Map<Jid, { pushName: string | null; first: Date; last: Date }>();
   for (const item of items) {
     const existing = bounds.get(item.senderJid);
     if (!existing) {

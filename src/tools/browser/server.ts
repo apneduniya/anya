@@ -308,20 +308,11 @@ export async function startBrowserToolServer(
 ): Promise<BrowserToolServerHandle | null> {
   const { log, callerJid } = input;
   const scope = ambientWorkspaceScope(input.turn);
-  const allowed = await canAccessWorkspace(
-    input.db,
-    input.asker,
-    input.turn,
-    scope,
-  );
+  const allowed = await canAccessWorkspace(input.db, input.asker, input.turn, scope);
   if (!allowed) return null;
 
   const profileDir = browserProfileDir(input.workspaceBaseDir, scope);
-  const store = openWorkspaceStore(
-    input.workspaceBaseDir,
-    input.workspaceQuotaBytes,
-    scope,
-  );
+  const store = openWorkspaceStore(input.workspaceBaseDir, input.workspaceQuotaBytes, scope);
 
   let context: BrowserContext | null = null;
   /** Which of `context.pages()` subsequent tool calls act on. Explicit
@@ -398,12 +389,10 @@ export async function startBrowserToolServer(
     },
     async ({ url }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
 
       const opened = await ensureContext();
-      if (!opened.ok)
-        return { content: [{ type: "text", text: opened.message }] };
+      if (!opened.ok) return { content: [{ type: "text", text: opened.message }] };
 
       const page = await currentPage(opened.context);
       try {
@@ -499,20 +488,15 @@ export async function startBrowserToolServer(
         selector: z
           .string()
           .min(1)
-          .describe(
-            'A CSS selector or a Playwright text selector, e.g. text="Sign in".',
-          ),
+          .describe('A CSS selector or a Playwright text selector, e.g. text="Sign in".'),
       },
     },
     async ({ selector }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -543,22 +527,16 @@ export async function startBrowserToolServer(
         "Types text into an input field on the currently open page. selector is a Playwright-style " +
         "CSS selector for the field. Call read_page first to see what's on the page.",
       inputSchema: {
-        selector: z
-          .string()
-          .min(1)
-          .describe("A CSS selector for the input field."),
+        selector: z.string().min(1).describe("A CSS selector for the input field."),
         text: z.string().describe("The text to type into it."),
       },
     },
     async ({ selector, text }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -594,9 +572,7 @@ export async function startBrowserToolServer(
     async () => {
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -638,29 +614,20 @@ export async function startBrowserToolServer(
         "on screen, so page through it with fromChar instead. Scroll only when a page loads more " +
         "content as you go; clicking and typing already scroll their own target into view.",
       inputSchema: {
-        direction: z
-          .enum(["down", "up", "top", "bottom"])
-          .describe("Which way to scroll."),
+        direction: z.enum(["down", "up", "top", "bottom"]).describe("Which way to scroll."),
       },
     },
     async ({ direction }) => {
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
       await page.evaluate((dir) => {
         if (dir === "top") window.scrollTo(0, 0);
-        else if (dir === "bottom")
-          window.scrollTo(0, document.body.scrollHeight);
-        else
-          window.scrollBy(
-            0,
-            dir === "down" ? window.innerHeight : -window.innerHeight,
-          );
+        else if (dir === "bottom") window.scrollTo(0, document.body.scrollHeight);
+        else window.scrollBy(0, dir === "down" ? window.innerHeight : -window.innerHeight);
       }, direction);
       const text = await readVisibleText(page);
       return {
@@ -682,21 +649,15 @@ export async function startBrowserToolServer(
         "search box after type_text, or 'Escape' to close a dialog. Use Playwright's own key " +
         'names (e.g. "Enter", "Tab", "Escape", "ArrowDown").',
       inputSchema: {
-        key: z
-          .string()
-          .min(1)
-          .describe('The key name, e.g. "Enter", "Tab", "Escape".'),
+        key: z.string().min(1).describe('The key name, e.g. "Enter", "Tab", "Escape".'),
       },
     },
     async ({ key }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -708,9 +669,7 @@ export async function startBrowserToolServer(
           "browser: press_key rejected an unrecognised key name",
         );
         return {
-          content: [
-            { type: "text", text: `"${key}" isn't a recognised key name.` },
-          ],
+          content: [{ type: "text", text: `"${key}" isn't a recognised key name.` }],
         };
       }
       return { content: [{ type: "text", text: `Done — pressed ${key}.` }] };
@@ -731,17 +690,12 @@ export async function startBrowserToolServer(
     async ({ text }) => {
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
       try {
-        await page
-          .getByText(text)
-          .first()
-          .waitFor({ state: "visible", timeout: 10_000 });
+        await page.getByText(text).first().waitFor({ state: "visible", timeout: 10_000 });
       } catch (err: unknown) {
         log.debug(
           { err, senderJid: callerJid },
@@ -771,9 +725,7 @@ export async function startBrowserToolServer(
     async () => {
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -794,24 +746,16 @@ export async function startBrowserToolServer(
         "is a Playwright-style CSS selector for the dropdown; value is the option's value or " +
         "visible label. Call read_page first to see what's on the page.",
       inputSchema: {
-        selector: z
-          .string()
-          .min(1)
-          .describe("A CSS selector for the <select> element."),
-        value: z
-          .string()
-          .describe("The option's value or visible text to select."),
+        selector: z.string().min(1).describe("A CSS selector for the <select> element."),
+        value: z.string().describe("The option's value or visible text to select."),
       },
     },
     async ({ selector, value }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -850,9 +794,7 @@ export async function startBrowserToolServer(
     async () => {
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -872,18 +814,13 @@ export async function startBrowserToolServer(
         "Hovers the mouse over an element on the currently open page, without clicking — use this " +
         "for hover-triggered menus or tooltips. Call read_page first to see what's on the page.",
       inputSchema: {
-        selector: z
-          .string()
-          .min(1)
-          .describe("A CSS selector or a Playwright text selector."),
+        selector: z.string().min(1).describe("A CSS selector or a Playwright text selector."),
       },
     },
     async ({ selector }) => {
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -941,19 +878,14 @@ export async function startBrowserToolServer(
         "Opens a new tab in this conversation's browser, optionally navigating it to a URL right " +
         "away, and makes it the active tab other tools act on.",
       inputSchema: {
-        url: z
-          .string()
-          .optional()
-          .describe("A URL to open in the new tab, if any."),
+        url: z.string().optional().describe("A URL to open in the new tab, if any."),
       },
     },
     async ({ url }) => {
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       const opened = await ensureContext();
-      if (!opened.ok)
-        return { content: [{ type: "text", text: opened.message }] };
+      if (!opened.ok) return { content: [{ type: "text", text: opened.message }] };
 
       const page = await opened.context.newPage();
       activeTabIndex = opened.context.pages().length - 1;
@@ -978,17 +910,12 @@ export async function startBrowserToolServer(
           };
         }
       }
-      log.info(
-        { senderJid: callerJid, tabIndex: activeTabIndex },
-        "browser: new_tab opened a tab",
-      );
+      log.info({ senderJid: callerJid, tabIndex: activeTabIndex }, "browser: new_tab opened a tab");
       return {
         content: [
           {
             type: "text",
-            text: `Done — opened tab ${activeTabIndex}${
-              url ? ` at ${url}` : ""
-            }, now active.`,
+            text: `Done — opened tab ${activeTabIndex}${url ? ` at ${url}` : ""}, now active.`,
           },
         ],
       };
@@ -1002,11 +929,7 @@ export async function startBrowserToolServer(
         "Makes a specific already-open tab the active one other tools act on. Use list_tabs first " +
         "to see the index of each open tab.",
       inputSchema: {
-        index: z
-          .number()
-          .int()
-          .min(0)
-          .describe("The tab's index, from list_tabs."),
+        index: z.number().int().min(0).describe("The tab's index, from list_tabs."),
       },
     },
     async ({ index }) => {
@@ -1034,11 +957,7 @@ export async function startBrowserToolServer(
         "Closes a specific open tab. Use list_tabs first to see the index of each open tab. If " +
         "the active tab is closed, another open tab (or a fresh blank one) becomes active.",
       inputSchema: {
-        index: z
-          .number()
-          .int()
-          .min(0)
-          .describe("The tab's index, from list_tabs."),
+        index: z.number().int().min(0).describe("The tab's index, from list_tabs."),
       },
     },
     async ({ index }) => {
@@ -1116,8 +1035,7 @@ export async function startBrowserToolServer(
         };
       }
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
           content: [
@@ -1186,16 +1104,11 @@ export async function startBrowserToolServer(
         "write_file/list_files) into a file-input field on the currently open page. workspacePath " +
         "is a path within this conversation's own workspace, not a path on any real computer.",
       inputSchema: {
-        selector: z
-          .string()
-          .min(1)
-          .describe("A CSS selector for the file-input element."),
+        selector: z.string().min(1).describe("A CSS selector for the file-input element."),
         workspacePath: z
           .string()
           .min(1)
-          .describe(
-            "The file's path within this conversation's own workspace.",
-          ),
+          .describe("The file's path within this conversation's own workspace."),
       },
     },
     async ({ selector, workspacePath }) => {
@@ -1219,13 +1132,10 @@ export async function startBrowserToolServer(
         };
       }
       const quotaRefusal = await refuseIfOverQuota();
-      if (quotaRefusal)
-        return { content: [{ type: "text", text: quotaRefusal }] };
+      if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       let data: Buffer | null;
@@ -1296,18 +1206,13 @@ export async function startBrowserToolServer(
         "can and more, so it always needs confirmation first, in every scope. Example: " +
         "\"document.querySelectorAll('a').length\".",
       inputSchema: {
-        code: z
-          .string()
-          .min(1)
-          .describe("A JavaScript expression to evaluate on the page."),
+        code: z.string().min(1).describe("A JavaScript expression to evaluate on the page."),
       },
     },
     async ({ code }) => {
       if (!context) {
         return {
-          content: [
-            { type: "text", text: "Nothing is open yet — use navigate first." },
-          ],
+          content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
         };
       }
       const page = await currentPage(context);
@@ -1321,9 +1226,7 @@ export async function startBrowserToolServer(
           "browser: evaluate_js threw while running the caller's script",
         );
         return {
-          content: [
-            { type: "text", text: `That failed to run: ${truncated(message)}` },
-          ],
+          content: [{ type: "text", text: `That failed to run: ${truncated(message)}` }],
         };
       }
       log.info(
@@ -1331,9 +1234,7 @@ export async function startBrowserToolServer(
         "browser: evaluate_js ran — the one unconditionally-gated primitive here",
       );
       const rendered =
-        typeof result === "string"
-          ? result
-          : (JSON.stringify(result) ?? String(result));
+        typeof result === "string" ? result : (JSON.stringify(result) ?? String(result));
       return { content: [{ type: "text", text: truncated(rendered) }] };
     },
   );
@@ -1382,10 +1283,7 @@ export async function startBrowserToolServer(
 
   const httpServer: HttpServer = createServer((req, res) => {
     void transport.handleRequest(req, res).catch((err: unknown) => {
-      log.error(
-        { err, senderJid: callerJid },
-        "browser: MCP request handling failed",
-      );
+      log.error({ err, senderJid: callerJid }, "browser: MCP request handling failed");
       if (!res.headersSent) res.writeHead(500).end();
     });
   });
@@ -1398,9 +1296,7 @@ export async function startBrowserToolServer(
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
     if (context) await (context as BrowserContext).close().catch(() => {});
-    throw new Error(
-      "startBrowserToolServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startBrowserToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

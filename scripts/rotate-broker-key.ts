@@ -67,9 +67,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const oldKey = config.broker.encryptionKey;
   if (oldKey.length === 0) {
-    throw new ConfigError(
-      "BROKER_ENCRYPTION_KEY is not set — nothing to rotate from.",
-    );
+    throw new ConfigError("BROKER_ENCRYPTION_KEY is not set — nothing to rotate from.");
   }
   if (oldKey === newKey) {
     process.stderr.write(
@@ -134,9 +132,7 @@ async function main(): Promise<void> {
             ) AS roundtrip
         `);
         if (!reencrypted) {
-          throw new Error(
-            `rotate:broker-key: row ${row.id} produced no result`,
-          );
+          throw new Error(`rotate:broker-key: row ${row.id} produced no result`);
         }
         if (reencrypted.roundtrip !== reencrypted.plaintext) {
           // Should be unreachable — pgp_sym_decrypt/encrypt round-tripping

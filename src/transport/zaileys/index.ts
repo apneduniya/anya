@@ -26,11 +26,7 @@ import type {
   WhatsAppTransport,
 } from "../types.js";
 import { createClient } from "./client.js";
-import {
-  classifyDisconnectFailure,
-  createBadSessionCounter,
-  toVendorError,
-} from "./errors.js";
+import { classifyDisconnectFailure, createBadSessionCounter, toVendorError } from "./errors.js";
 import { toInboundDelete, toInboundMessage } from "./normalise.js";
 import { deletePayloadSchema, messageContextSchema } from "./schema.js";
 
@@ -63,9 +59,7 @@ export function createZaileysTransport(
   const { log } = deps;
   const client = createClient({
     authMethod: config.authMethod,
-    ...(config.phoneNumber !== undefined
-      ? { phoneNumber: config.phoneNumber }
-      : {}),
+    ...(config.phoneNumber !== undefined ? { phoneNumber: config.phoneNumber } : {}),
     authStore: config.authStore,
     commandPrefix: config.commandPrefix,
   });
@@ -160,10 +154,7 @@ export function createZaileysTransport(
         // Stop trusting zaileys' own retry — repeated bad-session means the
         // creds are corrupted and no amount of retrying fixes that.
         void client.disconnect().catch((err: unknown) => {
-          log.warn(
-            { err },
-            "transport: error while stopping after bad-session threshold",
-          );
+          log.warn({ err }, "transport: error while stopping after bad-session threshold");
         });
         return;
       }
@@ -191,10 +182,7 @@ export function createZaileysTransport(
         "transport: rate-limited — expect a multi-minute delay before reconnect",
       );
     } else {
-      log.warn(
-        { reason, willReconnect },
-        "transport: disconnected, reconnect expected",
-      );
+      log.warn({ reason, willReconnect }, "transport: disconnected, reconnect expected");
     }
     setState({ status: "disconnected" });
   });
@@ -217,10 +205,7 @@ export function createZaileysTransport(
       message = toInboundMessage(parsed.data, ctx);
     } catch (cause) {
       const vendorError = toVendorError(cause, { event: "message" });
-      log.error(
-        { err: vendorError },
-        "transport: dropping a message that failed normalisation",
-      );
+      log.error({ err: vendorError }, "transport: dropping a message that failed normalisation");
       return;
     }
 
@@ -300,10 +285,7 @@ export function createZaileysTransport(
       try {
         await client.disconnect();
       } catch (cause) {
-        log.debug(
-          { err: cause },
-          "transport: stop() on an already-stopped client",
-        );
+        log.debug({ err: cause }, "transport: stop() on an already-stopped client");
       }
       setState({ status: "disconnected" });
     },
@@ -325,14 +307,11 @@ export function createZaileysTransport(
 
     async send(chatId, text, options?: SendOptions): Promise<SendResult> {
       if (state.status !== "connected") {
-        throw toVendorError(
-          new Error(`cannot send while transport is ${state.status}`),
-          {
-            event: "send",
-            chatId,
-            status: state.status,
-          },
-        );
+        throw toVendorError(new Error(`cannot send while transport is ${state.status}`), {
+          event: "send",
+          chatId,
+          status: state.status,
+        });
       }
 
       try {
@@ -355,10 +334,11 @@ export function createZaileysTransport(
       if (state.status !== "connected") {
         // Thrown, unlike a refusal below: "not connected" is a transport fault
         // the caller should see, not WhatsApp declining an old unsend.
-        throw toVendorError(
-          new Error(`cannot delete while transport is ${state.status}`),
-          { event: "deleteMessage", chatId, status: state.status },
-        );
+        throw toVendorError(new Error(`cannot delete while transport is ${state.status}`), {
+          event: "deleteMessage",
+          chatId,
+          status: state.status,
+        });
       }
       try {
         // `fromMe: true` is what makes the key reconstructible from a bare id at
@@ -391,10 +371,11 @@ export function createZaileysTransport(
       options?: { readonly animated?: boolean },
     ): Promise<SendResult> {
       if (state.status !== "connected") {
-        throw toVendorError(
-          new Error(`cannot send while transport is ${state.status}`),
-          { event: "sendSticker", chatId, status: state.status },
-        );
+        throw toVendorError(new Error(`cannot send while transport is ${state.status}`), {
+          event: "sendSticker",
+          chatId,
+          status: state.status,
+        });
       }
       try {
         // Verified (`node_modules/zaileys/dist/builder/builder.d.ts`):
@@ -418,10 +399,11 @@ export function createZaileysTransport(
       options?: SendAttachmentOptions,
     ): Promise<SendResult> {
       if (state.status !== "connected") {
-        throw toVendorError(
-          new Error(`cannot send while transport is ${state.status}`),
-          { event: "sendAttachment", chatId, status: state.status },
-        );
+        throw toVendorError(new Error(`cannot send while transport is ${state.status}`), {
+          event: "sendAttachment",
+          chatId,
+          status: state.status,
+        });
       }
       try {
         // Verified (`node_modules/zaileys/dist/builder/builder.d.ts`):
@@ -555,10 +537,7 @@ export function createZaileysTransport(
       }
     },
 
-    async setTyping(
-      chatId,
-      presence: "composing" | "recording" | "paused",
-    ): Promise<void> {
+    async setTyping(chatId, presence: "composing" | "recording" | "paused"): Promise<void> {
       if (state.status !== "connected") return;
       try {
         // `client.presence`'s own `.typing()`/`.recording()` each auto-clear
@@ -632,10 +611,7 @@ export function createZaileysTransport(
               // string — trust the boolean when present, fall back to the
               // string for older payload shapes rather than assuming
               // either is always set.
-              isAdmin:
-                p.isAdmin === true ||
-                p.admin === "admin" ||
-                p.admin === "superadmin",
+              isAdmin: p.isAdmin === true || p.admin === "admin" || p.admin === "superadmin",
             };
           }),
         );

@@ -26,10 +26,7 @@ import type { Logger } from "../../lib/logger.js";
 import type { Jid, WhatsAppTransport } from "../../transport/types.js";
 
 export const ARCHIVE_MCP_SERVER_NAME = "archive";
-export const ARCHIVE_TOOL_NAMES = [
-  "search_chat_history",
-  "send_attachment",
-] as const;
+export const ARCHIVE_TOOL_NAMES = ["search_chat_history", "send_attachment"] as const;
 
 export interface ArchiveToolServerHandle {
   readonly url: string;
@@ -67,10 +64,7 @@ export interface ArchiveToolServerDeps {
    * posture as `agent/handle-message.ts`'s own `Pick<WhatsAppTransport, ...>`
    * field. `null` disables `send_attachment` entirely (see that tool's
    * handler) rather than this server failing to construct. */
-  readonly whatsapp: Pick<
-    WhatsAppTransport,
-    "sendAttachment" | "capabilities"
-  > | null;
+  readonly whatsapp: Pick<WhatsAppTransport, "sendAttachment" | "capabilities"> | null;
   /** `null` when R2 isn't configured — same posture as everywhere else this
    * codebase already treats "not configured" as "feature absent," not an
    * error. */
@@ -81,8 +75,7 @@ export interface ArchiveToolServerDeps {
 export async function startArchiveToolServer(
   deps: ArchiveToolServerDeps,
 ): Promise<ArchiveToolServerHandle> {
-  const { db, asker, turn, currentChatId, whatsapp, attachmentStore, log } =
-    deps;
+  const { db, asker, turn, currentChatId, whatsapp, attachmentStore, log } = deps;
   const mcp = new McpServer({
     name: ARCHIVE_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -101,17 +94,12 @@ export async function startArchiveToolServer(
         query: z
           .string()
           .min(1)
-          .describe(
-            'What to search for — a few keywords, e.g. "event poster" or "venue".',
-          ),
+          .describe('What to search for — a few keywords, e.g. "event poster" or "venue".'),
       },
     },
     async ({ query }) => {
       const results = await searchArchive(db, asker, turn, query);
-      log.debug(
-        { resultCount: results.length },
-        "archive: search_chat_history executed",
-      );
+      log.debug({ resultCount: results.length }, "archive: search_chat_history executed");
       if (results.length === 0) {
         return {
           content: [
@@ -141,9 +129,7 @@ export async function startArchiveToolServer(
         messageId: z
           .string()
           .min(1)
-          .describe(
-            "The exact id from a search_chat_history result's [message:...] reference.",
-          ),
+          .describe("The exact id from a search_chat_history result's [message:...] reference."),
       },
     },
     async ({ messageId }) => {
@@ -181,12 +167,7 @@ export async function startArchiveToolServer(
       // actually saw. See `getVisibleAttachmentForMessage`'s own doc
       // comment for why this can't be skipped as "already proven by
       // search."
-      const attachment = await getVisibleAttachmentForMessage(
-        db,
-        asker,
-        turn,
-        messageId,
-      );
+      const attachment = await getVisibleAttachmentForMessage(db, asker, turn, messageId);
       if (attachment === null) {
         log.debug(
           { messageId },
@@ -208,9 +189,7 @@ export async function startArchiveToolServer(
           "archive: send_attachment failed — attachment no longer available in storage",
         );
         return {
-          content: [
-            { type: "text", text: "That attachment is no longer available." },
-          ],
+          content: [{ type: "text", text: "That attachment is no longer available." }],
         };
       }
       await whatsapp.sendAttachment(
@@ -220,10 +199,7 @@ export async function startArchiveToolServer(
         attachment.mimeType,
         attachment.fileName ? { fileName: attachment.fileName } : undefined,
       );
-      log.info(
-        { messageId, mimeType: attachment.mimeType },
-        "archive: attachment sent",
-      );
+      log.info({ messageId, mimeType: attachment.mimeType }, "archive: attachment sent");
       return { content: [{ type: "text", text: "Sent." }] };
     },
   );
@@ -248,9 +224,7 @@ export async function startArchiveToolServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    throw new Error(
-      "startArchiveToolServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startArchiveToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

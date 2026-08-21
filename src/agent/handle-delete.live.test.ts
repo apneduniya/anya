@@ -62,14 +62,11 @@ async function seedMessage(): Promise<string> {
       id: messages.id,
       providerMessageId: messages.providerMessageId,
     });
-  if (!row?.providerMessageId)
-    throw new Error("fixture message insert returned no row");
+  if (!row?.providerMessageId) throw new Error("fixture message insert returned no row");
   return row.id;
 }
 
-async function seedSelfAuthoredMemory(
-  sourceMessageId: string,
-): Promise<string> {
+async function seedSelfAuthoredMemory(sourceMessageId: string): Promise<string> {
   const row = await insertMemory(handle.db, {
     subjectJid: author,
     authoredByJid: author,
@@ -88,8 +85,7 @@ async function providerIdFor(messageId: string): Promise<string> {
     .select({ providerMessageId: messages.providerMessageId })
     .from(messages)
     .where(eq(messages.id, messageId));
-  if (!row?.providerMessageId)
-    throw new Error("fixture message has no providerMessageId");
+  if (!row?.providerMessageId) throw new Error("fixture message has no providerMessageId");
   return row.providerMessageId;
 }
 
@@ -130,9 +126,7 @@ afterAll(async () => {
     .where(inArray(memories.subjectJid, [author, groupAdmin, thirdParty]));
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
   // `directory_profiles` cascades from `organizations`.
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(eq(contacts.jid, author));
   await handle.db.delete(contacts).where(eq(contacts.jid, groupAdmin));
   await handle.db.delete(contacts).where(eq(contacts.jid, thirdParty));
@@ -243,9 +237,7 @@ describe("handleDeletedMessage (live)", () => {
       .select({ forgottenReason: memories.forgottenReason })
       .from(memories)
       .where(eq(memories.id, memoryId));
-    expect(secondPass?.forgottenReason).toBe(
-      "source message deleted by author",
-    );
+    expect(secondPass?.forgottenReason).toBe("source message deleted by author");
   });
 
   it("does nothing for a delete of a message this deployment never recorded", async () => {
@@ -280,8 +272,7 @@ describe("D4 + D8 integration: one message, two subjects, one deletion (live)", 
         isGroup: true,
         chatId: toJid(chatId),
         sourceMessageId: messageId,
-        messageText:
-          "I'm handling registration this year, and Meera is running the AV setup",
+        messageText: "I'm handling registration this year, and Meera is running the AV setup",
         observedAt: new Date(),
         turn: { kind: "group", groupJid: toJid(chatId), configured: true },
         organizationId,

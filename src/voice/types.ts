@@ -24,8 +24,5 @@ export interface Transcriber {
    * this voice note" and replies with a plain, honest, deterministic message
    * rather than silently dropping the message or fabricating a transcript.
    */
-  transcribe(
-    audio: Buffer,
-    mimeType: string,
-  ): Promise<TranscriptionResult | null>;
+  transcribe(audio: Buffer, mimeType: string): Promise<TranscriptionResult | null>;
 }

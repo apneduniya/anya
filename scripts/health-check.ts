@@ -123,11 +123,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger({ level: config.logLevel, pretty: false });
 
-  const results: CheckResult[] = [
-    checkMemory(),
-    checkLoad(),
-    checkDisk(config.workspace.rootDir),
-  ];
+  const results: CheckResult[] = [checkMemory(), checkLoad(), checkDisk(config.workspace.rootDir)];
 
   let anyFailed = false;
   for (const result of results) {

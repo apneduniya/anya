@@ -107,27 +107,19 @@ afterAll(async () => {
     .from(messages)
     .where(inArray(messages.senderJid, [priya, rahul]));
   for (const row of rows) {
-    await handle.db
-      .delete(attachments)
-      .where(eq(attachments.messageId, row.id));
+    await handle.db.delete(attachments).where(eq(attachments.messageId, row.id));
   }
   // Before the contacts: `scope_grants.granted_by_jid` is a foreign key to
   // `contacts`, so leaving a grant behind makes the contact delete fail and takes
   // the whole file's teardown down with it. Added when this file started
   // inserting grants.
-  await handle.db
-    .delete(scopeGrants)
-    .where(inArray(scopeGrants.grantedByJid, [priya, rahul]));
-  await handle.db
-    .delete(messages)
-    .where(inArray(messages.senderJid, [priya, rahul]));
+  await handle.db.delete(scopeGrants).where(inArray(scopeGrants.grantedByJid, [priya, rahul]));
+  await handle.db.delete(messages).where(inArray(messages.senderJid, [priya, rahul]));
   if (roleTierId !== null) {
     await handle.db.delete(roleTiers).where(eq(roleTiers.id, roleTierId));
   }
   if (organizationId !== null) {
-    await handle.db
-      .delete(organizations)
-      .where(eq(organizations.id, organizationId));
+    await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   }
   await handle.db.delete(contacts).where(eq(contacts.jid, priya));
   await handle.db.delete(contacts).where(eq(contacts.jid, rahul));
@@ -312,11 +304,7 @@ describe("searchArchive — full-text matching (live)", () => {
       dmTurn,
       `eventposter${marker}`,
     );
-    expect(
-      results.some(
-        (r) => r.attachment?.fileName === `eventposter${marker}.pdf`,
-      ),
-    ).toBe(true);
+    expect(results.some((r) => r.attachment?.fileName === `eventposter${marker}.pdf`)).toBe(true);
   });
 
   it("degrades to a plain recency read on blank query text, rather than throwing", async () => {
@@ -364,8 +352,7 @@ describe("searchArchive — grants (live)", () => {
       ...overrides,
     };
   }
-  const idsOf = (rows: Awaited<ReturnType<typeof searchArchive>>) =>
-    rows.map((r) => r.messageId);
+  const idsOf = (rows: Awaited<ReturnType<typeof searchArchive>>) => rows.map((r) => r.messageId);
 
   it("admits a message granted to a GROUP the asker is in", async () => {
     const token = `orrinvale${randomUUID().slice(0, 6)}`;
@@ -428,12 +415,7 @@ describe("searchArchive — grants (live)", () => {
 
     expect(
       idsOf(
-        await searchArchive(
-          handle.db,
-          asker({ roleTierIds: new Set([tierId]) }),
-          dmTurn,
-          token,
-        ),
+        await searchArchive(handle.db, asker({ roleTierIds: new Set([tierId]) }), dmTurn, token),
       ),
     ).toContain(id);
 
@@ -472,9 +454,7 @@ describe("searchArchive — grants (live)", () => {
       reason: "live test",
     });
 
-    expect(
-      idsOf(await searchArchive(handle.db, asker(), dmTurn, token)),
-    ).toEqual([id]);
+    expect(idsOf(await searchArchive(handle.db, asker(), dmTurn, token))).toEqual([id]);
   });
 
   it("makes a granted message speakable IN the group it was shared into", async () => {
@@ -496,11 +476,9 @@ describe("searchArchive — grants (live)", () => {
 
     const member = asker({ groupJids: new Set([toJid(groupChatId)]) });
     // Speakable in the group it was shared into...
-    expect(
-      idsOf(
-        await searchArchive(handle.db, member, inGroup(groupChatId), token),
-      ),
-    ).toContain(id);
+    expect(idsOf(await searchArchive(handle.db, member, inGroup(groupChatId), token))).toContain(
+      id,
+    );
     // ...and not in a sibling group, even to the same person.
     expect(
       idsOf(
@@ -537,14 +515,10 @@ describe("searchArchive — grants (live)", () => {
 
     const member = asker({ groupJids: new Set([toJid(groupChatId)]) });
     // Readable in his own DM — entitlement passed...
-    expect(
-      idsOf(await searchArchive(handle.db, member, dmTurn, token)),
-    ).toContain(id);
+    expect(idsOf(await searchArchive(handle.db, member, dmTurn, token))).toContain(id);
     // ...and refused in the group — the room did not widen.
     expect(
-      idsOf(
-        await searchArchive(handle.db, member, inGroup(groupChatId), token),
-      ),
+      idsOf(await searchArchive(handle.db, member, inGroup(groupChatId), token)),
     ).not.toContain(id);
   });
 
@@ -563,16 +537,12 @@ describe("searchArchive — grants (live)", () => {
       grantedByJid: priya,
       reason: "live test",
     });
-    expect(
-      idsOf(await searchArchive(handle.db, asker(), dmTurn, token)),
-    ).toContain(id);
+    expect(idsOf(await searchArchive(handle.db, asker(), dmTurn, token))).toContain(id);
 
     await revokeGrantsForResource(handle.db, () => new Date(), "message", id);
 
     // Revocation stops future reads. It cannot un-read what someone already saw
     // (plan 0001, S13) — but it must stop this.
-    expect(
-      idsOf(await searchArchive(handle.db, asker(), dmTurn, token)),
-    ).not.toContain(id);
+    expect(idsOf(await searchArchive(handle.db, asker(), dmTurn, token))).not.toContain(id);
   });
 });

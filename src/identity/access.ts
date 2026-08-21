@@ -11,11 +11,7 @@
  * already implies "the configured group." Re-checking it here would be dead
  * code.
  */
-import {
-  CAPABILITY_KEYS,
-  resolveCapabilities,
-  type CapabilityKey,
-} from "./capabilities.js";
+import { CAPABILITY_KEYS, resolveCapabilities, type CapabilityKey } from "./capabilities.js";
 import type { Organization } from "./organization.js";
 import type { Db } from "../db/index.js";
 import type { Logger } from "../lib/logger.js";
