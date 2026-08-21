@@ -22,7 +22,7 @@ import type { Logger } from "../lib/logger.js";
 import { createChatCooldown, type ChatCooldown } from "./cooldown.js";
 import { createMessageVolumeTracker, type MessageVolumeTracker } from "./message-volume.js";
 import { loadPersona } from "./persona/index.js";
-import { createRelevanceGate, type RelevanceGate } from "./relevance.js";
+import { classifyNameMention, createRelevanceGate, type RelevanceGate } from "./relevance.js";
 import { createReplyDirectednessGate, type ReplyDirectednessGate } from "./reply-directedness.js";
 
 export interface TriggerEvalContext {
@@ -115,6 +115,22 @@ export function createNameKeywordRule(
   name: string,
   cooldown: ChatCooldown,
   clock: Clock,
+  /**
+   * Decides whether a message that said her name is actually *addressed* to
+   * her. Gate and logger travel together so the invariant is structural —
+   * there is no way to hold a judge without somewhere to record its verdicts.
+   * `null` falls back to the timer alone, which is what happens when no
+   * cheap-model key is configured — a missing classifier must degrade to the
+   * old behaviour, never to silence.
+   *
+   * The timer cannot answer this question. It let the first named message
+   * through on merit it never assessed and muted the next one for five minutes
+   * regardless of what it said; "anya can you check the venue" and "anya's been
+   * really useful this week" are indistinguishable to a clock. So when a judge
+   * is available the timer becomes a thin anti-flood floor and the judgement
+   * decides.
+   */
+  judgement: { readonly gate: RelevanceGate; readonly log: Logger } | null = null,
 ): TriggerRule {
   // `@` is deliberately NOT in the lookbehind, though `.` and `/` still are.
   //
@@ -147,15 +163,28 @@ export function createNameKeywordRule(
     // apply — she was named — it just declines this time. Falling through to
     // the paid classifier here would be the worst of both, spending money to
     // re-decide a message this rule already matched.
-    if (cooldown.isBlocked(clock, ctx.message.chatId)) {
-      return {
-        triggered: false,
-        rule: "name_keyword",
-        detail: "on cooldown",
-      };
+    if (judgement === null) {
+      if (cooldown.isBlocked(clock, ctx.message.chatId)) {
+        return { triggered: false, rule: "name_keyword", detail: "on cooldown" };
+      }
+      cooldown.start(clock, ctx.message.chatId);
+      return { triggered: true, rule: "name_keyword" };
     }
-    cooldown.start(clock, ctx.message.chatId);
-    return { triggered: true, rule: "name_keyword" };
+
+    // The gate owns the floor cooldown, the hold-before-await and the
+    // threshold comparison — reused rather than reimplemented, so a burst of
+    // named messages cannot each pay for a call and each fire.
+    const verdict = await judgement.gate.evaluate(
+      clock,
+      judgement.log,
+      ctx.message.chatId,
+      ctx.message.text,
+    );
+    return {
+      triggered: verdict.triggered,
+      rule: "name_keyword",
+      detail: verdict.score === null ? verdict.reason : `${verdict.reason} (${verdict.score})`,
+    };
   };
 }
 
@@ -423,7 +452,33 @@ export async function buildGroupTriggerSetup(
     // literal here — the two could drift, and a renamed persona whose trigger
     // still watched for "anya" would fail silently.
     const persona = await loadPersona();
-    rules.push(createNameKeywordRule(persona.name, nameCooldown, deps.clock));
+    // The judge needs the cheap-model key. Without it the rule keeps working on
+    // the timer alone: a deployment with no OPENAI_API_KEY should lose the
+    // judgement, not the trigger.
+    const nameJudge = config.model.openaiApiKey
+      ? createRelevanceGate({
+          apiKey: config.model.openaiApiKey,
+          model: config.model.cheap,
+          thresholdScore: config.relevance.nameKeywordThreshold,
+          cooldown: nameCooldown,
+          classify: classifyNameMention,
+        })
+      : null;
+    if (nameJudge === null) {
+      deps.log.warn(
+        {},
+        "agent: no OPENAI_API_KEY — the name-keyword rule will fire on the cooldown " +
+          "alone rather than judging whether she was actually addressed",
+      );
+    }
+    rules.push(
+      createNameKeywordRule(
+        persona.name,
+        nameCooldown,
+        deps.clock,
+        nameJudge === null ? null : { gate: nameJudge, log: deps.log },
+      ),
+    );
   }
 
   if (config.continuation.enabled && config.continuation.replyToAnyaEnabled) {

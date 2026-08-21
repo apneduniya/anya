@@ -218,6 +218,11 @@ const schema = z.object({
      * *discussing* her says her name repeatedly, and each fire is a real
      * priced turn, so this bounds a runaway without imposing silence. */
     nameKeywordCooldownSeconds: blankAsUnset(z.coerce.number().nonnegative().default(60)),
+    /** 0-100, the bar a *named* message must clear to be treated as addressed
+     * to her rather than about her. Deliberately lower than `threshold` above:
+     * being named is already real evidence, so the classifier's job here is to
+     * catch third-person chatter, not to be talked into speaking. */
+    nameKeywordThreshold: blankAsUnset(z.coerce.number().int().min(1).max(100).default(40)),
   }),
 
   /**
@@ -623,6 +628,7 @@ function read(env: NodeJS.ProcessEnv) {
       volumeWindowMinutes: env.ANYA_RELEVANCE_VOLUME_WINDOW_MINUTES,
       nameKeywordEnabled: env.ANYA_NAME_KEYWORD_TRIGGER_ENABLED,
       nameKeywordCooldownSeconds: env.ANYA_NAME_KEYWORD_COOLDOWN_SECONDS,
+      nameKeywordThreshold: env.ANYA_NAME_KEYWORD_THRESHOLD,
     },
     continuation: {
       enabled: env.ANYA_CONTINUATION_ENABLED,
