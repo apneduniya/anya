@@ -271,6 +271,12 @@ export function createZaileysTransport(
       attachments: true,
       deleteForEveryone: true,
       readReceipts: true,
+      // Both false until the adapter actually wires them. A capability flag
+      // that overstates what the adapter does is worse than no flag: callers
+      // are required to trust it (vendor-adapters.md rule 4), so a premature
+      // `true` turns "check the flag" into a lie they cannot detect.
+      replyQuotes: false,
+      reactions: false,
       typingIndicator: true,
     },
 
