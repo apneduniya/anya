@@ -11,7 +11,19 @@
  *
  * Usage: `pnpm mock:whatsapp`
  *
- * Needs a real `DATABASE_URL`. `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
+ * **Writes to `MOCK_DATABASE_URL`, never `DATABASE_URL` — required, not
+ * optional; see `assertMockDatabaseIsSeparate` below and `scripts/
+ * sync-mock-db.ts`'s header for the real incident (2026-08-20/21) that made
+ * this mandatory.** Every turn this REPL drives is otherwise completely
+ * real — `recordInboundMessage`/`recordOutboundMessage`, memory extraction,
+ * `create_automation` all genuinely write rows, and for a while those rows
+ * landed in the real production database because `DATABASE_URL` was the
+ * only connection this script had. `docker compose --profile mock-db up -d`
+ * gives you a free local Postgres for this; `pnpm sync:mock-db` copies real
+ * names/roles/groups into it (never chat content) so testing still looks
+ * realistic without ever being able to touch what real production reads.
+ *
+ * `ANTHROPIC_API_KEY` does NOT need to be set in `.env` —
  * `agent/rocky/index.ts`'s `resolveDefaultProvider` checks for a usable
  * `claude` CLI session first (verified empirically, 2026-08-11: a turn
  * succeeds off the CLI's own already-authenticated session, the headless-auth
@@ -29,19 +41,23 @@
  *
  * Does NOT acquire the Postgres leadership advisory lock
  * (`db/index.ts`'s `acquireLeadership`) — that exists to stop two *real*
- * instances double-connecting one WhatsApp session, which has no meaning
- * for a disposable local testing tool; running this alongside a real `pnpm
- * dev`/production instance against the same database is fine.
+ * instances double-connecting one WhatsApp session, which has no meaning for
+ * a disposable local testing tool. Running this alongside a real `pnpm dev`/
+ * production instance is fine *because* they now connect to two different
+ * databases (`MOCK_DATABASE_URL` vs `DATABASE_URL`) — before that separation
+ * existed, "fine" was the wrong word: see the header note above.
  *
- * Uses real data whenever a real organization is already seeded
- * (`ORGANIZATION_SLUG`/the one organizations row `getOrganization` finds):
- * real `directory_profiles` people, real `chapter_groups`/`group_participants`
- * membership, and `ANYA_ORGANISER_DM_JID` from your real `.env` for the
- * organiser-DM test subject (`src/transport/mock/real-cast.ts`) — so testing
- * never has to juggle a separate fake cast alongside real production data.
- * Only falls back to the fixed fixture cast (`src/transport/mock/
- * fixtures.ts`, the fabricated "anya-mock" org) when no real organization
- * exists yet — a fresh deployment with nothing seeded.
+ * Uses real-looking data whenever the mock database has been populated by
+ * `pnpm sync:mock-db` (checked via `ORGANIZATION_SLUG`/the one organizations
+ * row `getOrganization` finds — in the *mock* database, not the real one):
+ * real names, real roles, real `chapter_groups`/`group_participants`
+ * membership as of the last sync, and `ANYA_ORGANISER_DM_JID` from `.env` for
+ * the organiser-DM test subject (`src/transport/mock/real-cast.ts`) — so
+ * testing still looks like the real chapter instead of a separate,
+ * increasingly-stale fake cast. Only falls back to the fixed fixture cast
+ * (`src/transport/mock/fixtures.ts`, the fabricated "anya-mock" org) when
+ * `pnpm sync:mock-db` has never been run — a fresh mock database with
+ * nothing in it yet.
  */
 import { createInterface } from "node:readline/promises";
 import {
@@ -63,6 +79,7 @@ import { createR2AttachmentStore, isR2Configured } from "../src/attachments/r2.j
 import { createOpenAiEmbedder } from "../src/embeddings/index.js";
 import { createOpenAiTranscriber } from "../src/voice/index.js";
 import { loadConfig } from "../src/config/index.js";
+import { assertMockDatabaseIsSeparate } from "./mock-db-safety.js";
 import { connect } from "../src/db/index.js";
 import { getChapterGroups, getOrganization, syncGroupParticipants } from "../src/identity/index.js";
 import { createLogger, systemClock } from "../src/lib/index.js";
@@ -137,6 +154,7 @@ function printCast(
 async function main(): Promise<void> {
   const config = loadConfig();
   const log = createLogger({ level: config.logLevel, pretty: false });
+  const mockDatabaseUrl = assertMockDatabaseIsSeparate(config);
 
   // Before `connect()`, same as src/index.ts: this spawns two `claude`
   // subprocesses and needs nothing from the database, so a failure here
@@ -148,7 +166,7 @@ async function main(): Promise<void> {
     config.model.claudeConfigDir ?? null,
   );
 
-  const { db, close } = connect(config.databaseUrl);
+  const { db, close } = connect(mockDatabaseUrl);
   // src/index.ts wraps its post-connect work in try/catch because a leaked
   // `max: 1` connection there keeps a *production* instance alive holding the
   // leadership lock. This script never takes that lock, so the stakes are

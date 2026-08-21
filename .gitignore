@@ -19,6 +19,7 @@ node_modules
 /dist/
 build
 *.tsbuildinfo
+viewer/web/dist/
 
 # Environment & secrets — never commit these
 .env

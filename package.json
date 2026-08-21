@@ -31,6 +31,7 @@
     "inspect:mcp-tools": "tsx scripts/inspect-mcp-tools.ts",
     "check:pipedream-annotations": "tsx --env-file=.env scripts/check-pipedream-annotations.ts",
     "mock:whatsapp": "tsx --env-file=.env scripts/mock-whatsapp.ts",
+    "sync:mock-db": "tsx --env-file=.env scripts/sync-mock-db.ts",
     "backfill:embeddings": "tsx --env-file=.env scripts/backfill-embeddings.ts",
     "seed:retrieval-corpus": "tsx --env-file=.env scripts/seed-retrieval-corpus.ts",
     "backup:workspaces": "tsx --env-file=.env scripts/backup-workspaces.ts",

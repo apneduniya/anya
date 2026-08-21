@@ -1399,6 +1399,33 @@ Pipedream's own page directly — not used here, and not included in this codeba
 Confirm directly against a real Pipedream invoice or account rep before ever trusting a number for
 this specific line.
 
+## 30. Neon branching — considered and not used for mock-test isolation (verified 2026-08-21)
+
+A real incident (2026-08-20/21, see `scripts/sync-mock-db.ts`'s header) needed `pnpm mock:whatsapp`
+moved off the real production database entirely. Neon's own branching feature was the first
+candidate — verified directly against Neon's own docs and pricing page, not assumed:
+
+- **Branches are genuinely, fully isolated.** Neon's docs state a branch "is isolated from its
+  originating data" via copy-on-write, and writes to a branch are saved as a delta that never
+  reaches the parent — "does not increase load on the parent branch or affect it in any way."
+  <https://neon.com/docs/introduction/branching>
+- **Creation is one CLI command**: `neon branches create` returns a ready-to-use connection string
+  directly in its response. <https://neon.com/docs/guides/branching-neon-cli>
+- **Free-tier limit: 10 branches per project, 0.5 GB storage per project** — confirmed on Neon's own
+  pricing page, not a third-party summary. <https://neon.com/pricing>
+
+**Not used, for one reason: branch storage is shared with the parent project.** A Neon branch
+containing this deployment's real `messages`/`memories` would count against the *same* 0.5 GB/project
+quota `AGENTS.md` already treats as a live, actively-managed constraint (`EMBEDDING_DIMENSIONS` was
+chosen specifically to fit inside it). A full-database branch also means real chat content
+physically exists in a second location — more data than mock testing actually needs, and exactly the
+category of thing this org's confidentiality rules single out. `scripts/sync-mock-db.ts` copies only
+`organizations`/`domains`/`role_tiers`/`contacts`/`directory_profiles`/`chapter_groups`/
+`group_participants`/`role_grants` into a genuinely separate, tiny database instead (a free local
+`pgvector/pgvector:pg17` container by default) — smaller footprint, and portable to any Postgres, not
+Neon-specific. Branching remains the right tool for a different job this codebase doesn't have yet
+(schema-migration testing, a preview deploy per PR) — revisit if one comes up.
+
 ## Sources for platform-policy claims
 
 - Meta Groups API (8 participants, OBA, invite-only, 10k groups/number, 1 Cloud API business
