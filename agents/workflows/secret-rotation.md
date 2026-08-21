@@ -118,6 +118,25 @@ scope should be reviewed (`list_connections`) since a compromised host could hav
 underlying OAuth tokens themselves are never present on this host at all (ADR 0011 §3's whole point:
 Anya reaches every capability through MCP, never a locally-held vendor credential).
 
+### `ANYA_HEALTH_PING_URL` (dead-man's switch)
+
+Capability-bearing rather than access-granting, and the distinction matters for how urgently this
+gets rotated: the URL grants no read access to anything, but anyone holding it can POST a success
+ping and thereby **silence the outage alarm** while Anya is down. That is a monitoring-integrity
+problem, not a data-exposure one — so it does not need the drop-everything treatment the broker key
+or the WhatsApp session get, but it does need doing, because a compromised host means whoever took
+it can now hide the next outage from you.
+
+Rotate by creating a new check in the monitoring provider (healthchecks.io — see
+`docs/research/platform-research.md` §31), putting its URL in `.env`, restarting, confirming one
+successful ping arrives on the new check, then deleting the old one. Deleting first would leave a
+window with no monitoring at all.
+
+`ANYA_ALERT_COMMAND` alongside it is not itself a secret, but it commonly *embeds* one (a Slack
+webhook URL, an API token in a `curl`). Rotate whatever it embeds by that vendor's own process, and
+remember this file is where someone will look for it — a webhook URL pasted into an alert command is
+easy to forget precisely because it does not look like a credential field.
+
 ## After any rotation, suspected-compromise or routine
 
 - Confirm the process actually restarted cleanly (`systemctl status anya.service`,
