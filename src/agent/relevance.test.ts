@@ -59,12 +59,7 @@ describe("createRelevanceGate", () => {
     expect(classifyCalls).toBe(1);
 
     // 30s later, still within the 60s cooldown — no classifier call at all.
-    const second = await gate.evaluate(
-      fixedClock(30_000),
-      log,
-      "chat-1",
-      "hi again",
-    );
+    const second = await gate.evaluate(fixedClock(30_000), log, "chat-1", "hi again");
     expect(second).toEqual({
       triggered: false,
       score: null,
@@ -87,12 +82,7 @@ describe("createRelevanceGate", () => {
     });
 
     await gate.evaluate(fixedClock(0), log, "chat-1", "hi");
-    const afterCooldown = await gate.evaluate(
-      fixedClock(60_001),
-      log,
-      "chat-1",
-      "hi again",
-    );
+    const afterCooldown = await gate.evaluate(fixedClock(60_001), log, "chat-1", "hi again");
     expect(afterCooldown.triggered).toBe(true);
     expect(classifyCalls).toBe(2);
   });
@@ -107,12 +97,7 @@ describe("createRelevanceGate", () => {
     });
 
     await gate.evaluate(fixedClock(0), log, "chat-1", "hi");
-    const otherChat = await gate.evaluate(
-      fixedClock(1_000),
-      log,
-      "chat-2",
-      "hi",
-    );
+    const otherChat = await gate.evaluate(fixedClock(1_000), log, "chat-2", "hi");
     expect(otherChat.triggered).toBe(true);
   });
 

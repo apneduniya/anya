@@ -23,8 +23,6 @@ export type ArchiveToolClassification = "read" | "write";
  */
 const READ_TOOLS = new Set(["search_chat_history"]);
 
-export function classifyArchiveTool(
-  toolName: string,
-): ArchiveToolClassification {
+export function classifyArchiveTool(toolName: string): ArchiveToolClassification {
   return READ_TOOLS.has(toolName) ? "read" : "write";
 }

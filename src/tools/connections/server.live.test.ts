@@ -93,8 +93,7 @@ async function startServerAs(
     groupJids: overrides.groupJids ?? new Set<Jid>(),
     pipedream: pipedreamConfig,
     mintPipedreamToken: async () => "fake-token",
-    createConnectToken:
-      overrides.createConnectToken ?? fakeCreateConnectToken(),
+    createConnectToken: overrides.createConnectToken ?? fakeCreateConnectToken(),
     whatsapp: overrides.noTransport ? null : whatsapp,
     log: testLog,
   });
@@ -103,9 +102,7 @@ async function startServerAs(
     version: "1.0.0",
   });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
   return { server, client, whatsapp };
 }
 
@@ -126,9 +123,7 @@ beforeAll(async () => {
   await handle.db
     .insert(chapterGroups)
     .values({ organizationId, jid: designGroupJid, label: "Design" });
-  await handle.db
-    .insert(groupParticipants)
-    .values({ groupJid: designGroupJid, contactJid: alice });
+  await handle.db.insert(groupParticipants).values({ groupJid: designGroupJid, contactJid: alice });
 });
 
 afterAll(async () => {
@@ -145,15 +140,9 @@ afterAll(async () => {
   await handle.db
     .delete(pipedreamConnections)
     .where(eq(pipedreamConnections.organizationId, organizationId));
-  await handle.db
-    .delete(groupParticipants)
-    .where(eq(groupParticipants.groupJid, designGroupJid));
-  await handle.db
-    .delete(chapterGroups)
-    .where(eq(chapterGroups.organizationId, organizationId));
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(groupParticipants).where(eq(groupParticipants.groupJid, designGroupJid));
+  await handle.db.delete(chapterGroups).where(eq(chapterGroups.organizationId, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, [alice, bob]));
   await handle.close();
 });
@@ -424,9 +413,7 @@ describe("revoke_connection", () => {
       name: "revoke_connection",
       arguments: { connectionId: connection.id },
     });
-    expect(textOf(result).toLowerCase()).toContain(
-      "couldn't find an active connection",
-    );
+    expect(textOf(result).toLowerCase()).toContain("couldn't find an active connection");
 
     const [after] = await handle.db
       .select()
@@ -457,17 +444,14 @@ describe("revoke_connection — no admin override exists", () => {
           eq(pipedreamConnections.connectorJid, alice),
         ),
       );
-    if (!connection)
-      throw new Error("expected the dropbox connection to exist");
+    if (!connection) throw new Error("expected the dropbox connection to exist");
 
     const asBob = await startServerAs(bob);
     const result = await asBob.client.callTool({
       name: "revoke_connection",
       arguments: { connectionId: connection.id },
     });
-    expect(textOf(result).toLowerCase()).toContain(
-      "couldn't find an active connection",
-    );
+    expect(textOf(result).toLowerCase()).toContain("couldn't find an active connection");
 
     const [after] = await handle.db
       .select()

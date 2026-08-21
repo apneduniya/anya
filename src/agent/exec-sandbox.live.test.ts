@@ -46,9 +46,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await handle.db
-    .delete(brokerCredentials)
-    .where(eq(brokerCredentials.scope, `private:${owner}`));
+  await handle.db.delete(brokerCredentials).where(eq(brokerCredentials.scope, `private:${owner}`));
   await handle.db.delete(contacts).where(eq(contacts.jid, owner));
   await handle.close();
 });
@@ -64,13 +62,7 @@ describe("resolveExecSandbox (live)", () => {
       allowedHosts: ["api.example.com"],
     });
 
-    const result = await resolveExecSandbox(
-      log,
-      handle.db,
-      ENCRYPTION_KEY,
-      scope,
-      TEST_PATHS,
-    );
+    const result = await resolveExecSandbox(log, handle.db, ENCRYPTION_KEY, scope, TEST_PATHS);
 
     const envValues = Object.values(result.env);
     expect(envValues).toContain(secret);
@@ -105,13 +97,7 @@ describe("resolveExecSandbox (live)", () => {
       // allowedHosts deliberately omitted
     });
 
-    const result = await resolveExecSandbox(
-      log,
-      handle.db,
-      ENCRYPTION_KEY,
-      scope,
-      TEST_PATHS,
-    );
+    const result = await resolveExecSandbox(log, handle.db, ENCRYPTION_KEY, scope, TEST_PATHS);
     const envNames = Object.keys(result.env);
     expect(envNames.some((n) => n.includes("NOT_SHELL_ELIGIBLE"))).toBe(false);
   });
@@ -125,20 +111,9 @@ describe("resolveExecSandbox (live)", () => {
       createdByJid: owner,
       allowedHosts: ["revoked.example.com"],
     });
-    await revokeCredential(
-      handle.db,
-      clockAt(new Date()),
-      scope,
-      "revoked-account",
-    );
+    await revokeCredential(handle.db, clockAt(new Date()), scope, "revoked-account");
 
-    const result = await resolveExecSandbox(
-      log,
-      handle.db,
-      ENCRYPTION_KEY,
-      scope,
-      TEST_PATHS,
-    );
+    const result = await resolveExecSandbox(log, handle.db, ENCRYPTION_KEY, scope, TEST_PATHS);
     const settings = result.settings as {
       sandbox: {
         credentials: { envVars: { injectHosts: readonly string[] }[] };
@@ -151,20 +126,12 @@ describe("resolveExecSandbox (live)", () => {
   });
 
   it("an unconfigured broker (empty encryption key) still returns a real, enabled sandbox with no real credential to mask", async () => {
-    const result = await resolveExecSandbox(
-      log,
-      handle.db,
-      "",
-      scope,
-      TEST_PATHS,
-    );
+    const result = await resolveExecSandbox(log, handle.db, "", scope, TEST_PATHS);
     // `env` is never literally empty any more — it always carries the
     // ambient-secret-stripping entries below — so this checks for the
     // absence of any real (string-valued) credential rather than a zero
     // key count.
-    expect(Object.values(result.env).some((v) => typeof v === "string")).toBe(
-      false,
-    );
+    expect(Object.values(result.env).some((v) => typeof v === "string")).toBe(false);
     const settings = result.settings as { sandbox: { enabled: boolean } };
     expect(settings.sandbox.enabled).toBe(true);
   });
@@ -178,13 +145,7 @@ describe("resolveExecSandbox (live)", () => {
       allowedHosts: ["api.example.com"],
     });
 
-    const result = await resolveExecSandbox(
-      log,
-      handle.db,
-      ENCRYPTION_KEY,
-      scope,
-      TEST_PATHS,
-    );
+    const result = await resolveExecSandbox(log, handle.db, ENCRYPTION_KEY, scope, TEST_PATHS);
 
     // Every one of this app's own real secret env vars must be explicitly
     // `undefined` in the returned env — this is what suppresses the CLI

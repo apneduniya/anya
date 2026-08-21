@@ -144,9 +144,7 @@ export interface RelevanceGate {
   ): Promise<RelevanceEvaluation>;
 }
 
-export function createRelevanceGate(
-  config: RelevanceGateConfig,
-): RelevanceGate {
+export function createRelevanceGate(config: RelevanceGateConfig): RelevanceGate {
   const classify = config.classify ?? classifyRelevance;
 
   return {

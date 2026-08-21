@@ -39,10 +39,7 @@ import {
   WorkspaceQuotaExceededError,
 } from "../../workspace/store.js";
 import type { Jid } from "../../transport/types.js";
-import {
-  RESERVED_DIR_NAME,
-  touchesReservedProfilePath,
-} from "../browser/profile.js";
+import { RESERVED_DIR_NAME, touchesReservedProfilePath } from "../browser/profile.js";
 
 /**
  * **Not `"workspace"`, deliberately — that name is silently reserved by the
@@ -108,18 +105,12 @@ export interface WorkspaceToolServerInput {
 }
 
 const scopeTargetSchema = z.discriminatedUnion("kind", [
-  z
-    .object({ kind: z.literal("private") })
-    .describe("The requester's own private workspace."),
+  z.object({ kind: z.literal("private") }).describe("The requester's own private workspace."),
   z.object({
     kind: z.literal("group"),
-    label: z
-      .string()
-      .describe("The group's name, exactly as it is known in this chapter."),
+    label: z.string().describe("The group's name, exactly as it is known in this chapter."),
   }),
-  z
-    .object({ kind: z.literal("organisers") })
-    .describe("The organisers' shared workspace."),
+  z.object({ kind: z.literal("organisers") }).describe("The organisers' shared workspace."),
 ]);
 
 type ScopeTarget = z.infer<typeof scopeTargetSchema>;
@@ -142,19 +133,14 @@ async function resolveTargetScope(
   if (organizationId === null) {
     return {
       ok: false,
-      message:
-        "I'm not set up with a chapter here, so there's no such workspace.",
+      message: "I'm not set up with a chapter here, so there's no such workspace.",
     };
   }
   if (target.kind === "organisers") {
     return { ok: true, scope: { kind: "organisers" } };
   }
 
-  const resolved = await resolveGroupTargetByLabel(
-    db,
-    organizationId,
-    target.label,
-  );
+  const resolved = await resolveGroupTargetByLabel(db, organizationId, target.label);
   if (!resolved.ok) {
     return {
       ok: false,
@@ -239,13 +225,7 @@ export async function startWorkspaceToolServer(
       }
     | { readonly ok: false; readonly message: string }
   > {
-    const resolved = await resolveTargetScope(
-      db,
-      callerJid,
-      organizationId,
-      ambient,
-      target,
-    );
+    const resolved = await resolveTargetScope(db, callerJid, organizationId, ambient, target);
     if (!resolved.ok) return resolved;
 
     const allowed = await canAccessWorkspace(db, asker, turn, resolved.scope);
@@ -256,18 +236,13 @@ export async function startWorkspaceToolServer(
       );
       return {
         ok: false,
-        message:
-          "That workspace isn't something you can reach here, so nothing was done.",
+        message: "That workspace isn't something you can reach here, so nothing was done.",
       };
     }
     return {
       ok: true,
       scope: resolved.scope,
-      store: openWorkspaceStore(
-        input.workspaceBaseDir,
-        input.workspaceQuotaBytes,
-        resolved.scope,
-      ),
+      store: openWorkspaceStore(input.workspaceBaseDir, input.workspaceQuotaBytes, resolved.scope),
     };
   }
 
@@ -289,10 +264,7 @@ export async function startWorkspaceToolServer(
       },
     },
     async ({ path: relativeDir, scope }) => {
-      if (
-        relativeDir !== undefined &&
-        touchesReservedProfilePath(relativeDir)
-      ) {
+      if (relativeDir !== undefined && touchesReservedProfilePath(relativeDir)) {
         return {
           content: [
             {
@@ -357,10 +329,7 @@ export async function startWorkspaceToolServer(
         "Nothing is stranded by the size limit. Binary files are reported as unreadable rather " +
         "than printed as garbled text.",
       inputSchema: {
-        path: z
-          .string()
-          .min(1)
-          .describe("File path, relative to the workspace root."),
+        path: z.string().min(1).describe("File path, relative to the workspace root."),
         fromChar: z
           .number()
           .int()
@@ -454,10 +423,7 @@ export async function startWorkspaceToolServer(
         "Overwrites silently if the file already exists — check with list_files/read_file first if " +
         "that matters.",
       inputSchema: {
-        path: z
-          .string()
-          .min(1)
-          .describe("File path, relative to the workspace root."),
+        path: z.string().min(1).describe("File path, relative to the workspace root."),
         content: z.string().describe("The file's full new contents."),
         scope: scopeTargetSchema.optional(),
       },
@@ -540,10 +506,7 @@ export async function startWorkspaceToolServer(
         "workspace; pass scope to delete from a different one you've been given access to instead. " +
         "Deleting a file that doesn't exist is not an error.",
       inputSchema: {
-        path: z
-          .string()
-          .min(1)
-          .describe("File path, relative to the workspace root."),
+        path: z.string().min(1).describe("File path, relative to the workspace root."),
         scope: scopeTargetSchema.optional(),
       },
     },
@@ -604,10 +567,7 @@ export async function startWorkspaceToolServer(
 
   const httpServer: HttpServer = createServer((req, res) => {
     void transport.handleRequest(req, res).catch((err: unknown) => {
-      log.error(
-        { err, senderJid: callerJid },
-        "workspace: MCP request handling failed",
-      );
+      log.error({ err, senderJid: callerJid }, "workspace: MCP request handling failed");
       if (!res.headersSent) res.writeHead(500).end();
     });
   });
@@ -619,9 +579,7 @@ export async function startWorkspaceToolServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    throw new Error(
-      "startWorkspaceToolServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startWorkspaceToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

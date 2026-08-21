@@ -10,9 +10,10 @@ describe("extractRetractMarker", () => {
   });
 
   it("strips the marker and flags the retraction", () => {
-    expect(
-      extractRetractMarker("Sorry, taking that back. [[retract]]"),
-    ).toEqual({ text: "Sorry, taking that back.", retract: true });
+    expect(extractRetractMarker("Sorry, taking that back. [[retract]]")).toEqual({
+      text: "Sorry, taking that back.",
+      retract: true,
+    });
   });
 
   it("collapses repeats to one retraction", () => {

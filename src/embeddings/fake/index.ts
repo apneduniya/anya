@@ -16,9 +16,7 @@ export interface FakeEmbedderOptions {
   readonly failing?: boolean;
 }
 
-export function createFakeEmbedder(
-  options: FakeEmbedderOptions = {},
-): Embedder {
+export function createFakeEmbedder(options: FakeEmbedderOptions = {}): Embedder {
   return {
     async embed(text: string): Promise<readonly number[] | null> {
       if (options.failing) return null;

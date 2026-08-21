@@ -52,9 +52,7 @@ describe("isEntitled — private has no override (plan 0001 §6 Q1)", () => {
   });
 
   it("does NOT let an organiser see someone else's private row", () => {
-    expect(
-      isEntitled(asker({ jid: RAHUL, isOrganiser: true }), priyaPrivate),
-    ).toBe(false);
+    expect(isEntitled(asker({ jid: RAHUL, isOrganiser: true }), priyaPrivate)).toBe(false);
   });
 
   it("does not let another plain member see it either", () => {
@@ -68,15 +66,11 @@ describe("isEntitled — group scope is per group (plan 0001, D1/S3/S8)", () => 
   });
 
   it("blocks a member of a different group", () => {
-    expect(
-      isEntitled(asker({ groupJids: new Set([GROUP_B]) }), groupAScoped),
-    ).toBe(false);
+    expect(isEntitled(asker({ groupJids: new Set([GROUP_B]) }), groupAScoped)).toBe(false);
   });
 
   it("blocks a DM-only contact who is in no group at all", () => {
-    expect(isEntitled(asker({ groupJids: new Set() }), groupAScoped)).toBe(
-      false,
-    );
+    expect(isEntitled(asker({ groupJids: new Set() }), groupAScoped)).toBe(false);
   });
 
   it("blocks someone who has left the group, since membership is read now (S6)", () => {
@@ -85,20 +79,15 @@ describe("isEntitled — group scope is per group (plan 0001, D1/S3/S8)", () => 
   });
 
   it("does not let an organiser bypass group membership", () => {
-    expect(
-      isEntitled(
-        asker({ isOrganiser: true, groupJids: new Set() }),
-        groupAScoped,
-      ),
-    ).toBe(false);
+    expect(isEntitled(asker({ isOrganiser: true, groupJids: new Set() }), groupAScoped)).toBe(
+      false,
+    );
   });
 });
 
 describe("isEntitled — organisers scope", () => {
   it("is visible to an organiser_scope holder", () => {
-    expect(
-      isEntitled(asker({ isOrganiser: true }), { kind: "organisers" }),
-    ).toBe(true);
+    expect(isEntitled(asker({ isOrganiser: true }), { kind: "organisers" })).toBe(true);
   });
 
   it("is not visible to a plain member", () => {
@@ -112,9 +101,7 @@ describe("isEntitled — internal is visible to nobody, ever", () => {
   });
 
   it("hides it from an organiser", () => {
-    expect(isEntitled(asker({ isOrganiser: true }), { kind: "internal" })).toBe(
-      false,
-    );
+    expect(isEntitled(asker({ isOrganiser: true }), { kind: "internal" })).toBe(false);
   });
 
   it("hides it even from someone holding an explicit grant", () => {
@@ -145,11 +132,9 @@ describe("isEntitled — grants (plan 0001, S12–S15)", () => {
 
   it("a role grant applies to whoever currently holds the tier (S14)", () => {
     expect(
-      isEntitled(
-        asker({ jid: RAHUL, roleTierIds: new Set(["tier-lead"]) }),
-        priyaPrivate,
-        [grant({ subject: { kind: "role", roleTierId: "tier-lead" } })],
-      ),
+      isEntitled(asker({ jid: RAHUL, roleTierIds: new Set(["tier-lead"]) }), priyaPrivate, [
+        grant({ subject: { kind: "role", roleTierId: "tier-lead" } }),
+      ]),
     ).toBe(true);
   });
 
@@ -163,11 +148,9 @@ describe("isEntitled — grants (plan 0001, S12–S15)", () => {
 
   it("a group grant applies to current members of that group", () => {
     expect(
-      isEntitled(
-        asker({ jid: RAHUL, groupJids: new Set([GROUP_B]) }),
-        priyaPrivate,
-        [grant({ subject: { kind: "group", groupJid: GROUP_B } })],
-      ),
+      isEntitled(asker({ jid: RAHUL, groupJids: new Set([GROUP_B]) }), priyaPrivate, [
+        grant({ subject: { kind: "group", groupJid: GROUP_B } }),
+      ]),
     ).toBe(true);
   });
 });
@@ -221,11 +204,7 @@ describe("visibleTo — both halves are required", () => {
 
   it("hides Group B's row from a turn running in Group A (D1)", () => {
     expect(
-      visibleTo(
-        asker({ groupJids: new Set([GROUP_A, GROUP_B]) }),
-        inGroupA,
-        groupBScoped,
-      ),
+      visibleTo(asker({ groupJids: new Set([GROUP_A, GROUP_B]) }), inGroupA, groupBScoped),
     ).toBe(false);
   });
 });

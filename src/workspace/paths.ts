@@ -57,10 +57,7 @@ export type PathValidation =
  * the path to actually exist on disk; this function only proves the
  * *requested* path, taken at face value, cannot resolve outside the root.
  */
-export function resolveWithinWorkspace(
-  root: string,
-  relativePath: string,
-): PathValidation {
+export function resolveWithinWorkspace(root: string, relativePath: string): PathValidation {
   if (relativePath.length === 0) return { ok: false, reason: "empty" };
 
   // Absolute paths are rejected outright rather than "resolved relative to

@@ -34,11 +34,7 @@ export function dayKey(at: Date, timezone: string): string {
  * than silence — a "tomorrow!" reminder three days after the event.
  * The staleness window (reconciliation.md case 8).
  */
-export function isStale(
-  scheduledFor: Date,
-  now: Date,
-  windowMs: number,
-): boolean {
+export function isStale(scheduledFor: Date, now: Date, windowMs: number): boolean {
   return now.getTime() - scheduledFor.getTime() > windowMs;
 }
 

@@ -15,10 +15,7 @@
  * malformed sheet row crash the sync — the default import is the one this
  * module actually wants, renamed on import so that mistake can't recur.
  */
-import parsePhoneNumberFromString, {
-  getCountries,
-  type CountryCode,
-} from "libphonenumber-js/max";
+import parsePhoneNumberFromString, { getCountries, type CountryCode } from "libphonenumber-js/max";
 
 export interface NormalisedPhone {
   readonly e164: string;
@@ -40,10 +37,7 @@ function isCountryCode(value: string): value is CountryCode {
  * try/catch. `undefined` covers empty strings, "N/A", a name typed into the
  * phone column, and anything else with no extractable number.
  */
-export function normalisePhone(
-  raw: string,
-  defaultCountry: string,
-): NormalisedPhone | undefined {
+export function normalisePhone(raw: string, defaultCountry: string): NormalisedPhone | undefined {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
   if (!isCountryCode(defaultCountry)) {

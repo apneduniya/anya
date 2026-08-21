@@ -12,21 +12,12 @@ import {
 } from "./agent/handle-message.js";
 import { resolveBuildInfo } from "./lib/build-info.js";
 import { handleDeletedMessage } from "./agent/handle-delete.js";
-import {
-  computeNextAutomationWake,
-  runSchedulerTick,
-} from "./scheduler/tick.js";
-import {
-  createSchedulerWaker,
-  type SchedulerWaker,
-} from "./scheduler/waker.js";
+import { computeNextAutomationWake, runSchedulerTick } from "./scheduler/tick.js";
+import { createSchedulerWaker, type SchedulerWaker } from "./scheduler/waker.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
-import {
-  createRockyProxy,
-  resolveDefaultProvider,
-} from "./agent/rocky/index.js";
+import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js";
 import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { createChatMessageQueue } from "./agent/message-queue.js";
@@ -37,11 +28,7 @@ import { connect, type DbHandle } from "./db/index.js";
 import { createOpenAiEmbedder } from "./embeddings/index.js";
 import { createOpenAiTranscriber } from "./voice/index.js";
 import type { ChapterGroup } from "./identity/groups.js";
-import {
-  getChapterGroups,
-  getOrganization,
-  syncGroupParticipants,
-} from "./identity/index.js";
+import { getChapterGroups, getOrganization, syncGroupParticipants } from "./identity/index.js";
 import {
   ConfigError,
   createLogger,
@@ -81,11 +68,7 @@ const AUTOMATION_SCHEDULER_INTERVAL_MS = 60 * 1000;
  * so each caller keeps its own exact, pre-existing wording and `ConfigError`
  * detail shape.
  */
-function parseConfiguredJid(
-  raw: string,
-  invalidMessage: string,
-  detailKey: string,
-): Jid {
+function parseConfiguredJid(raw: string, invalidMessage: string, detailKey: string): Jid {
   try {
     return toJid(raw);
   } catch (cause) {
@@ -162,13 +145,7 @@ interface StartDeps {
   readonly provider: ProviderId;
 }
 
-async function start({
-  config,
-  log,
-  handle,
-  sessionFactory,
-  provider,
-}: StartDeps): Promise<void> {
+async function start({ config, log, handle, sessionFactory, provider }: StartDeps): Promise<void> {
   const { db, acquireLeadership, close } = handle;
 
   if (!(await acquireLeadership())) {
@@ -196,10 +173,8 @@ async function start({
     "anya: leadership acquired",
   );
 
-  if (config.safety.dryRun)
-    log.warn("ANYA_DRY_RUN is on — nothing will be sent");
-  if (config.safety.shadowMode)
-    log.warn("ANYA_SHADOW_MODE is on — proactive output goes to DM");
+  if (config.safety.dryRun) log.warn("ANYA_DRY_RUN is on — nothing will be sent");
+  if (config.safety.shadowMode) log.warn("ANYA_SHADOW_MODE is on — proactive output goes to DM");
   // Same absent-means-disabled posture Notion used to have: an unconfigured
   // deployment logs once, at boot, rather than every turn silently reaching
   // for a broker that was never set up.
@@ -219,9 +194,7 @@ async function start({
     bucketName: config.attachments.r2BucketName,
     endpoint: config.attachments.r2Endpoint,
   };
-  const attachmentStore = isR2Configured(r2Config)
-    ? createR2AttachmentStore(r2Config)
-    : null;
+  const attachmentStore = isR2Configured(r2Config) ? createR2AttachmentStore(r2Config) : null;
   if (attachmentStore === null) {
     log.warn(
       "R2 attachment storage is not fully configured — inbound images/documents/etc. will not be captured for the chat archive",
@@ -255,11 +228,7 @@ async function start({
   // on at startup, not silently dropping the one entry that's wrong.
   const configuredCreatorJids = new Set<Jid>(
     config.whatsapp.creatorJids.map((raw) =>
-      parseConfiguredJid(
-        raw,
-        "ANYA_CREATOR_JIDS contains a JID that is not valid",
-        "creatorJid",
-      ),
+      parseConfiguredJid(raw, "ANYA_CREATOR_JIDS contains a JID that is not valid", "creatorJid"),
     ),
   );
 
@@ -285,10 +254,7 @@ async function start({
   const configuredGroups = new Map<string, ChapterGroup>(
     organization ? await getChapterGroups(db, organization.id, log) : [],
   );
-  if (
-    configuredGroupJid !== null &&
-    !configuredGroups.has(configuredGroupJid)
-  ) {
+  if (configuredGroupJid !== null && !configuredGroups.has(configuredGroupJid)) {
     configuredGroups.set(configuredGroupJid, {
       jid: configuredGroupJid,
       label: "Main Group (WHATSAPP_GROUP_JID)",
@@ -312,8 +278,11 @@ async function start({
     { log },
   );
 
-  const { rules: groupTriggerRules, volumeTracker } =
-    await buildGroupTriggerSetup(config, { clock: systemClock, log, db });
+  const { rules: groupTriggerRules, volumeTracker } = await buildGroupTriggerSetup(config, {
+    clock: systemClock,
+    log,
+    db,
+  });
 
   // ADR 0014: the only place an embedding vendor is chosen. `null` when
   // OPENAI_API_KEY is unset, which degrades recall to full-text plus trigram
@@ -348,12 +317,7 @@ async function start({
       }
     : null;
   const mcpAccountSource = pipedreamConfig
-    ? createPipedreamAccountSource(
-        pipedreamConfig,
-        mintAccessToken,
-        config.nodeEnv,
-        log,
-      )
+    ? createPipedreamAccountSource(pipedreamConfig, mintAccessToken, config.nodeEnv, log)
     : null;
 
   // The scheduler: a coarse poll as the durability net (unchanged cadence —
@@ -392,15 +356,10 @@ async function start({
           // created since the last arm) may have changed what's soonest due.
           // Errors here are non-fatal: worst case, the next coarse poll
           // (`AUTOMATION_SCHEDULER_INTERVAL_MS`) still catches it.
-          const next = await computeNextAutomationWake(db, orgId).catch(
-            (err: unknown) => {
-              log.error(
-                { err },
-                "failed to compute the scheduler's next wake-up",
-              );
-              return null;
-            },
-          );
+          const next = await computeNextAutomationWake(db, orgId).catch((err: unknown) => {
+            log.error({ err }, "failed to compute the scheduler's next wake-up");
+            return null;
+          });
           if (next) scheduleWaker?.wakeAt(next);
         });
     };
@@ -420,10 +379,7 @@ async function start({
     // a minute for no reason. `identity/sync.ts`'s group-participant sync
     // just below already gets this right; the scheduler never did.
     runTick();
-    const schedulerTimer = setInterval(
-      runTick,
-      AUTOMATION_SCHEDULER_INTERVAL_MS,
-    );
+    const schedulerTimer = setInterval(runTick, AUTOMATION_SCHEDULER_INTERVAL_MS);
     schedulerTimer.unref();
   }
 
@@ -534,20 +490,13 @@ async function start({
     const runGroupSync = (): void => {
       for (const jid of configuredGroups.keys()) {
         try {
-          void syncGroupParticipants(
-            transport,
-            db,
-            systemClock,
-            toJid(jid),
-            log,
-          ).catch((err: unknown) => {
-            log.error({ err, groupJid: jid }, "group participant sync failed");
-          });
-        } catch (err: unknown) {
-          log.error(
-            { err, groupJid: jid },
-            "group JID from chapter_groups failed validation",
+          void syncGroupParticipants(transport, db, systemClock, toJid(jid), log).catch(
+            (err: unknown) => {
+              log.error({ err, groupJid: jid }, "group participant sync failed");
+            },
           );
+        } catch (err: unknown) {
+          log.error({ err, groupJid: jid }, "group JID from chapter_groups failed validation");
         }
       }
     };
@@ -606,19 +555,14 @@ async function start({
     void acquireLeadership()
       .then((stillLeader) => {
         if (!stillLeader) {
-          log.fatal(
-            "lost leadership — another instance may be running; shutting down",
-          );
+          log.fatal("lost leadership — another instance may be running; shutting down");
           // Non-zero: losing the lock is a fault, and reporting success to a
           // supervisor here would suppress the restart this needs.
           runShutdown("lock-lost", 1);
         }
       })
       .catch((err: unknown) => {
-        log.error(
-          { err },
-          "leadership re-assert failed — will retry on the next tick",
-        );
+        log.error({ err }, "leadership re-assert failed — will retry on the next tick");
       });
   }, LEADERSHIP_REASSERT_MS);
   leadershipTimer.unref();

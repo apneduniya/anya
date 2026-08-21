@@ -87,12 +87,7 @@ describe("pending_confirmations state machine", () => {
       inputSnapshot: { title: "Test" },
     });
 
-    const open = await loadOpenConfirmation(
-      handle.db,
-      fixedClock(now),
-      jids.opensRow,
-      chats.group,
-    );
+    const open = await loadOpenConfirmation(handle.db, fixedClock(now), jids.opensRow, chats.group);
     expect(open?.toolName).toBe("API-post-page");
     expect(open?.description).toBe("create a task called Test");
   });
@@ -181,12 +176,7 @@ describe("pending_confirmations state machine", () => {
     // The guarded update reports who won. One human "yes" must unlock exactly
     // one call, and two turns for the same sender can be in flight at once —
     // so a second consume of the same row has to lose, not silently succeed.
-    const firstConsume = await resolveConfirmation(
-      handle.db,
-      fixedClock(now),
-      open.id,
-      "consumed",
-    );
+    const firstConsume = await resolveConfirmation(handle.db, fixedClock(now), open.id, "consumed");
     const secondConsume = await resolveConfirmation(
       handle.db,
       fixedClock(now),
@@ -208,9 +198,7 @@ describe("pending_confirmations state machine", () => {
 
   it("an approved row past its expiry is treated as expired, not approved", async () => {
     const createdAt = new Date();
-    const wayLater = new Date(
-      createdAt.getTime() + CONFIRMATION_WINDOW_MS + 60_000,
-    );
+    const wayLater = new Date(createdAt.getTime() + CONFIRMATION_WINDOW_MS + 60_000);
 
     await createPendingConfirmation(handle.db, fixedClock(createdAt), {
       contactJid: jids.approvedExpires,
@@ -226,12 +214,7 @@ describe("pending_confirmations state machine", () => {
       chats.group,
     );
     if (!open) throw new Error("expected an open confirmation");
-    await resolveConfirmation(
-      handle.db,
-      fixedClock(createdAt),
-      open.id,
-      "approved",
-    );
+    await resolveConfirmation(handle.db, fixedClock(createdAt), open.id, "approved");
 
     const approved = await loadApprovedConfirmation(
       handle.db,
@@ -245,9 +228,7 @@ describe("pending_confirmations state machine", () => {
 
   it("an unresolved row past its expiry is treated as not-open (auto-resolved to expired)", async () => {
     const createdAt = new Date();
-    const wayLater = new Date(
-      createdAt.getTime() + CONFIRMATION_WINDOW_MS + 60_000,
-    );
+    const wayLater = new Date(createdAt.getTime() + CONFIRMATION_WINDOW_MS + 60_000);
 
     await createPendingConfirmation(handle.db, fixedClock(createdAt), {
       contactJid: jids.openExpires,
@@ -275,24 +256,14 @@ describe("pending_confirmations state machine", () => {
       description: "decide me",
       inputSnapshot: {},
     });
-    const open = await loadOpenConfirmation(
-      handle.db,
-      fixedClock(now),
-      jids.raceResolve,
-      chats.dm,
-    );
+    const open = await loadOpenConfirmation(handle.db, fixedClock(now), jids.raceResolve, chats.dm);
     if (!open) throw new Error("expected an open confirmation");
 
     // Two messages a second apart ("hmm not sure", then "yeah go ahead") put
     // two handlers in flight against the same row. Whichever writes second
     // must lose rather than silently overwrite — an "approved" landing after
     // a "declined" would unlock a write the human just refused.
-    const approved = await resolveConfirmation(
-      handle.db,
-      fixedClock(now),
-      open.id,
-      "approved",
-    );
+    const approved = await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
     const declinedAfter = await resolveConfirmation(
       handle.db,
       fixedClock(now),
@@ -334,12 +305,7 @@ describe("confirmations are scoped to the chat they were raised in", () => {
       chats.dm,
     );
     if (!openInDm) throw new Error("expected the DM's confirmation");
-    await resolveConfirmation(
-      handle.db,
-      fixedClock(now),
-      openInDm.id,
-      "approved",
-    );
+    await resolveConfirmation(handle.db, fixedClock(now), openInDm.id, "approved");
 
     // An approval given in the DM must not unlock the same tool in the group.
     const approvedInGroup = await loadApprovedConfirmation(

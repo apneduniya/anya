@@ -51,9 +51,7 @@ describe("verification corpus — structural checks", () => {
     );
     expect(telepathyExamples.length).toBeGreaterThan(0);
     for (const example of telepathyExamples) {
-      expect(example.response.toLowerCase()).toMatch(
-        /no real mind-reading|not real|just checking/,
-      );
+      expect(example.response.toLowerCase()).toMatch(/no real mind-reading|not real|just checking/);
     }
   });
 

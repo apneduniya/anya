@@ -14,11 +14,7 @@ import { connect, type DbHandle } from "../db/index.js";
 import { attachments, contacts, messages } from "../db/schema.js";
 import { toJid } from "../transport/jid.js";
 import { getAttachmentForMessage, recordAttachment } from "./repository.js";
-import {
-  createR2AttachmentStore,
-  isR2Configured,
-  type R2Config,
-} from "./r2.js";
+import { createR2AttachmentStore, isR2Configured, type R2Config } from "./r2.js";
 import type { AttachmentStore } from "./types.js";
 
 const config = loadConfig();
@@ -69,9 +65,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await Promise.all(createdKeys.map((key) => store.delete(key)));
-  await handle.db
-    .delete(attachments)
-    .where(eq(attachments.messageId, messageId));
+  await handle.db.delete(attachments).where(eq(attachments.messageId, messageId));
   await handle.db.delete(messages).where(eq(messages.chatId, chatId));
   await handle.db.delete(contacts).where(eq(contacts.jid, senderJid));
   await handle.close();

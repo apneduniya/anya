@@ -106,17 +106,13 @@ describe("buildHistoryBlock", () => {
   });
 
   it("shows a bracketed placeholder for a non-text kind with an empty body", () => {
-    const block = buildHistoryBlock([
-      msg({ kind: "image", body: "" }),
-    ]) as string;
+    const block = buildHistoryBlock([msg({ kind: "image", body: "" })]) as string;
     expect(block).toContain("[sent an image]");
   });
 
   it("still shows real text for a non-text kind that does carry a body", () => {
     // e.g. a captioned image, where transport/repository.ts stored the caption
-    const block = buildHistoryBlock([
-      msg({ kind: "image", body: "check this out" }),
-    ]) as string;
+    const block = buildHistoryBlock([msg({ kind: "image", body: "check this out" })]) as string;
     expect(block).toContain("check this out");
     expect(block).not.toContain("[sent an image]");
   });

@@ -223,12 +223,7 @@ export async function listCredentials(
       createdByJid: brokerCredentials.createdByJid,
     })
     .from(brokerCredentials)
-    .where(
-      and(
-        eq(brokerCredentials.scope, scopeKey),
-        isNull(brokerCredentials.revokedAt),
-      ),
-    );
+    .where(and(eq(brokerCredentials.scope, scopeKey), isNull(brokerCredentials.revokedAt)));
   return rows.map((r) => ({ ...r, createdByJid: r.createdByJid as Jid }));
 }
 
@@ -257,12 +252,7 @@ export async function listShellEligibleCredentials(
       allowedHosts: brokerCredentials.allowedHosts,
     })
     .from(brokerCredentials)
-    .where(
-      and(
-        eq(brokerCredentials.scope, scopeKey),
-        isNull(brokerCredentials.revokedAt),
-      ),
-    );
+    .where(and(eq(brokerCredentials.scope, scopeKey), isNull(brokerCredentials.revokedAt)));
   const eligible: ShellEligibleCredential[] = [];
   for (const r of rows) {
     if (r.allowedHosts && r.allowedHosts.length > 0) {

@@ -48,8 +48,7 @@ function dbWith(
 ): Db {
   return {
     select: () => ({
-      from: (table: unknown) =>
-        chainableSelect(table === memories ? memoryRows : historyRows),
+      from: (table: unknown) => chainableSelect(table === memories ? memoryRows : historyRows),
     }),
     query: {
       directoryProfiles: { findFirst: async () => profile },
@@ -76,13 +75,7 @@ describe("assembleContext", () => {
       },
     } as unknown as Db;
 
-    const context = await assembleContext(
-      dbThatMustNotBeQueried,
-      null,
-      jid,
-      senderName,
-      chatId,
-    );
+    const context = await assembleContext(dbThatMustNotBeQueried, null, jid, senderName, chatId);
     expect(context.directoryProfileBlock).toBeNull();
     expect(context.creatorNoteBlock).toBeNull();
     expect(context.orgIdentityBlock).toBeNull();
@@ -112,13 +105,7 @@ describe("assembleContext", () => {
   });
 
   it("returns no creator note when the organization row is missing (pre-seed edge case)", async () => {
-    const context = await assembleContext(
-      dbWith(undefined),
-      orgId,
-      jid,
-      senderName,
-      chatId,
-    );
+    const context = await assembleContext(dbWith(undefined), orgId, jid, senderName, chatId);
     expect(context.creatorNoteBlock).toBeNull();
     expect(context.orgIdentityBlock).toBeNull();
   });
@@ -172,15 +159,9 @@ describe("assembleContext", () => {
       null,
       new Set(),
     );
-    expect(context.capabilitySummaryBlock).toContain(
-      "search old chat history: no",
-    );
-    expect(context.capabilitySummaryBlock).toContain(
-      "grant or revoke someone's role: no",
-    );
-    expect(context.capabilitySummaryBlock).toContain(
-      "run a real shell command: no",
-    );
+    expect(context.capabilitySummaryBlock).toContain("search old chat history: no");
+    expect(context.capabilitySummaryBlock).toContain("grant or revoke someone's role: no");
+    expect(context.capabilitySummaryBlock).toContain("run a real shell command: no");
     expect(context.capabilitySummaryBlock).toContain(
       "Task-board lookups/edits, posting to social platforms, and pulling event analytics are NOT decided by this list",
     );
@@ -197,15 +178,9 @@ describe("assembleContext", () => {
       null,
       new Set(["ask_chat_history", "manage_roles"]),
     );
-    expect(context.capabilitySummaryBlock).toContain(
-      "search old chat history: yes",
-    );
-    expect(context.capabilitySummaryBlock).toContain(
-      "grant or revoke someone's role: yes",
-    );
-    expect(context.capabilitySummaryBlock).toContain(
-      "run a real shell command: no",
-    );
+    expect(context.capabilitySummaryBlock).toContain("search old chat history: yes");
+    expect(context.capabilitySummaryBlock).toContain("grant or revoke someone's role: yes");
+    expect(context.capabilitySummaryBlock).toContain("run a real shell command: no");
   });
 
   it("instructs the model never to claim a capability marked 'no'", async () => {
@@ -235,9 +210,7 @@ describe("assembleContext", () => {
       null,
       new Set(["use_shell"]),
     );
-    expect(context.capabilitySummaryBlock).toContain(
-      "run a real shell command: yes",
-    );
+    expect(context.capabilitySummaryBlock).toContain("run a real shell command: yes");
   });
 
   it("still returns a group context block when organizationId is null (organiser-DM bypass)", async () => {
@@ -255,11 +228,7 @@ describe("assembleContext", () => {
 
   it("returns no history block when the chat has no recorded messages", async () => {
     const context = await assembleContext(
-      dbWith(
-        { creatorContacts: [], name: "GDG Example Chapter" },
-        undefined,
-        [],
-      ),
+      dbWith({ creatorContacts: [], name: "GDG Example Chapter" }, undefined, []),
       orgId,
       jid,
       senderName,
@@ -488,9 +457,7 @@ describe("buildCurrentTimeInstruction", () => {
     expect(instruction).toContain("20");
     expect(instruction).toContain("3:45:30");
     expect(instruction).toContain("Asia/Kolkata");
-    expect(instruction.toLowerCase()).toContain(
-      "never ask the person what time it is",
-    );
+    expect(instruction.toLowerCase()).toContain("never ask the person what time it is");
   });
 
   it("reflects a different IANA timezone distinctly, not a hardcoded one", () => {
@@ -522,8 +489,6 @@ describe("buildApprovedConfirmationInstruction", () => {
   });
 
   it("round-trips a non-object input snapshot (e.g. an empty-arg tool) without throwing", () => {
-    expect(() =>
-      buildApprovedConfirmationInstruction("some_tool", undefined),
-    ).not.toThrow();
+    expect(() => buildApprovedConfirmationInstruction("some_tool", undefined)).not.toThrow();
   });
 });

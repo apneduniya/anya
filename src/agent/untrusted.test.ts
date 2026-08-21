@@ -13,9 +13,7 @@ describe("quoted", () => {
   });
 
   it("leaves ordinary text alone", () => {
-    expect(quoted("can someone check the venue?")).toBe(
-      "can someone check the venue?",
-    );
+    expect(quoted("can someone check the venue?")).toBe("can someone check the venue?");
   });
 
   it("does not contain the real terminator after escaping", () => {

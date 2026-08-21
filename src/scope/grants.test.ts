@@ -35,20 +35,14 @@ describe("canShare — rule 1: the subject may always share their own record", (
   it("lets an owner share their own private row with no capability at all", () => {
     // Consent, not permission. Gating this would contradict the project's own
     // non-negotiable that a person's record is theirs.
-    expect(
-      canShare(
-        asker(),
-        request({ scope: priyaPrivate, hasShareCapability: false }),
-      ),
-    ).toEqual({ allowed: true });
+    expect(canShare(asker(), request({ scope: priyaPrivate, hasShareCapability: false }))).toEqual({
+      allowed: true,
+    });
   });
 
   it("does not extend that to someone else's private row", () => {
     expect(
-      canShare(
-        asker({ jid: RAHUL }),
-        request({ scope: priyaPrivate, hasShareCapability: false }),
-      ),
+      canShare(asker({ jid: RAHUL }), request({ scope: priyaPrivate, hasShareCapability: false })),
     ).toEqual({ allowed: false, refusal: "not_owner_and_no_capability" });
   });
 });
@@ -150,11 +144,7 @@ describe("canShare — refusals are distinguishable", () => {
       ].map((d) => (d.allowed ? "allowed" : d.refusal)),
     );
     expect(reasons).toEqual(
-      new Set([
-        "not_owner_and_no_capability",
-        "target_group_not_joined",
-        "reached_via_grant_only",
-      ]),
+      new Set(["not_owner_and_no_capability", "target_group_not_joined", "reached_via_grant_only"]),
     );
   });
 });

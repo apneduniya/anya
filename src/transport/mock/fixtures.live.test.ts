@@ -9,11 +9,7 @@ import { eq, and, isNull } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
-import {
-  directoryProfiles,
-  organizations,
-  roleGrants,
-} from "../../db/schema.js";
+import { directoryProfiles, organizations, roleGrants } from "../../db/schema.js";
 import { resolveCapabilities } from "../../identity/capabilities.js";
 import { mockContacts, mockGroup, seedMockEnvironment } from "./fixtures.js";
 
@@ -72,11 +68,7 @@ describe("seedMockEnvironment", () => {
     // Exactly one active grant even after seeding twice — the idempotency check.
     expect(priyaGrants).toHaveLength(1);
 
-    const priyaCapabilities = await resolveCapabilities(
-      handle.db,
-      first.organizationId,
-      priya.jid,
-    );
+    const priyaCapabilities = await resolveCapabilities(handle.db, first.organizationId, priya.jid);
     expect(priyaCapabilities.has("organiser_scope")).toBe(true); // top_lead-only capability
 
     const group = mockGroup();

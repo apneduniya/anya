@@ -17,18 +17,14 @@ export interface MessageVolumeTracker {
   recordAndCount(clock: Clock, chatId: string): number;
 }
 
-export function createMessageVolumeTracker(
-  windowMs: number,
-): MessageVolumeTracker {
+export function createMessageVolumeTracker(windowMs: number): MessageVolumeTracker {
   const timestampsByChat = new Map<string, number[]>();
 
   return {
     recordAndCount(clock, chatId) {
       const now = clock().getTime();
       const cutoff = now - windowMs;
-      const kept = (timestampsByChat.get(chatId) ?? []).filter(
-        (t) => t > cutoff,
-      );
+      const kept = (timestampsByChat.get(chatId) ?? []).filter((t) => t > cutoff);
       kept.push(now);
       timestampsByChat.set(chatId, kept);
       return kept.length;

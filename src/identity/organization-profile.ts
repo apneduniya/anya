@@ -184,10 +184,7 @@ export function assertValidRoleTierRanks(profile: OrganizationProfile): void {
       issues.push(
         `  roleTiers.${tier.slug}.rank: must be a whole number, got ${describeInvalidRank(tier.rank)}`,
       );
-    } else if (
-      tier.rank < ROLE_TIER_RANK_MIN ||
-      tier.rank > ROLE_TIER_RANK_MAX
-    ) {
+    } else if (tier.rank < ROLE_TIER_RANK_MIN || tier.rank > ROLE_TIER_RANK_MAX) {
       issues.push(
         `  roleTiers.${tier.slug}.rank: must be between ${ROLE_TIER_RANK_MIN} and ${ROLE_TIER_RANK_MAX} (Postgres's own integer column range), got ${tier.rank}`,
       );

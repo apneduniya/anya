@@ -127,9 +127,7 @@ export async function rerankSimilarMatches(
     // Only ids actually shown are honoured — a hallucinated id must not
     // resurrect a row, the same posture `insertMemory` takes on `supersedesId`.
     const shown = new Set(judged.map((r) => r.id));
-    const kept = new Set(
-      outcome.parsed.answering.filter((id) => shown.has(id)),
-    );
+    const kept = new Set(outcome.parsed.answering.filter((id) => shown.has(id)));
 
     const survivors = judged.filter((r) => kept.has(r.id));
     const rejected = judged.length - survivors.length;

@@ -112,9 +112,9 @@ function findReplyTarget(
   isFromMe: boolean,
   index: number,
 ): ReplyableMessageRecord | undefined {
-  return records.filter(
-    (record) => record.chatId === chatId && record.isFromMe === isFromMe,
-  )[index];
+  return records.filter((record) => record.chatId === chatId && record.isFromMe === isFromMe)[
+    index
+  ];
 }
 
 export interface MockTransport extends WhatsAppTransport {
@@ -221,11 +221,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       return () => deleteHandlers.delete(handler);
     },
 
-    async send(
-      chatId: Jid,
-      text: string,
-      _options?: SendOptions,
-    ): Promise<SendResult> {
+    async send(chatId: Jid, text: string, _options?: SendOptions): Promise<SendResult> {
       if (state.status !== "connected") {
         throw new VendorError({
           vendor: "mock",
@@ -242,16 +238,12 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         isFromMe: true,
         text,
       });
-      process.stdout.write(
-        `\n[Anya → ${chatNameFor(seed, chatId)}]: ${text}\n> `,
-      );
+      process.stdout.write(`\n[Anya → ${chatNameFor(seed, chatId)}]: ${text}\n> `);
       return { providerMessageId };
     },
 
     async deleteMessage(chatId: Jid, providerMessageId: string) {
-      process.stdout.write(
-        `\n[Anya deleted a message for everyone in ${chatId}]\n`,
-      );
+      process.stdout.write(`\n[Anya deleted a message for everyone in ${chatId}]\n`);
 
       deletedMessages.push({ chatId, providerMessageId });
 
@@ -310,19 +302,14 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       );
     },
 
-    async setTyping(
-      chatId: Jid,
-      presence: "composing" | "recording" | "paused",
-    ): Promise<void> {
+    async setTyping(chatId: Jid, presence: "composing" | "recording" | "paused"): Promise<void> {
       const label =
         presence === "composing"
           ? "is typing…"
           : presence === "recording"
             ? "is recording…"
             : "stopped typing";
-      process.stdout.write(
-        `\n[Anya ${label} in ${chatNameFor(seed, chatId)}]\n> `,
-      );
+      process.stdout.write(`\n[Anya ${label} in ${chatNameFor(seed, chatId)}]\n> `);
     },
 
     receiveMessage(input: ReceiveMessageInput) {
@@ -369,9 +356,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         readReceiptKey: {
           remoteJid: input.chatId,
           id: messageId,
-          participant: seed.groups.some((g) => g.jid === input.chatId)
-            ? input.senderJid
-            : null,
+          participant: seed.groups.some((g) => g.jid === input.chatId) ? input.senderJid : null,
         },
         raw: { mock: true },
       };
@@ -403,9 +388,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       return true;
     },
 
-    async getGroupParticipants(groupJid: Jid): Promise<
-      readonly GroupParticipant[]
-    > {
+    async getGroupParticipants(groupJid: Jid): Promise<readonly GroupParticipant[]> {
       return seed.groups.find((g) => g.jid === groupJid)?.participants ?? [];
     },
 

@@ -146,9 +146,7 @@ export async function callOpenAiClassifier<T>(
   }
 
   const parsedResponse = chatCompletionSchema.safeParse(body);
-  const choice = parsedResponse.success
-    ? parsedResponse.data.choices[0]
-    : undefined;
+  const choice = parsedResponse.success ? parsedResponse.data.choices[0] : undefined;
   if (!choice) return { kind: "unparseable" };
   if (choice.finish_reason === "length") return { kind: "truncated" };
   if (choice.message.refusal) return { kind: "refused" };

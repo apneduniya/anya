@@ -62,10 +62,7 @@ import {
   type MemoryToolServerHandle,
 } from "../tools/memory/server.js";
 import { qualifyMcpTool } from "./capabilities.js";
-import {
-  checkPendingConfirmation,
-  loadOpenConfirmation,
-} from "./confirmation.js";
+import { checkPendingConfirmation, loadOpenConfirmation } from "./confirmation.js";
 import { buildPermissionHandler } from "./permissions.js";
 
 const config = loadConfig();
@@ -189,9 +186,7 @@ beforeAll(async () => {
   // Same cast, same reason, as `tools/memory/server.live.test.ts`: the SDK's
   // concrete transport class is wider than its own `Transport` interface under
   // `exactOptionalPropertyTypes`, unrelated to anything tested here.
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
 });
 
 afterAll(async () => {
@@ -203,21 +198,15 @@ afterAll(async () => {
     .where(eq(memories.subjectJid, priya))
     .then((rows) => rows.map((r) => r.id));
   if (memoryIds.length > 0) {
-    await handle.db
-      .delete(scopeGrants)
-      .where(inArray(scopeGrants.resourceId, memoryIds));
+    await handle.db.delete(scopeGrants).where(inArray(scopeGrants.resourceId, memoryIds));
   }
   await handle.db
     .delete(pendingConfirmations)
     .where(inArray(pendingConfirmations.contactJid, [priya, rahul]));
   await handle.db.delete(memories).where(eq(memories.subjectJid, priya));
-  await handle.db
-    .delete(groupParticipants)
-    .where(eq(groupParticipants.groupJid, groupJid));
+  await handle.db.delete(groupParticipants).where(eq(groupParticipants.groupJid, groupJid));
   await handle.db.delete(messages).where(eq(messages.chatId, priya));
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(inArray(contacts.jid, [priya, rahul]));
   await handle.close();
 });

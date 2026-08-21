@@ -24,9 +24,7 @@ describe("loadConfig", () => {
   });
 
   it("rejects a non-boolean safety switch instead of coercing it to false", () => {
-    expect(() => loadConfig({ ...minimal, ANYA_DRY_RUN: "no" })).toThrow(
-      /safety.dryRun/,
-    );
+    expect(() => loadConfig({ ...minimal, ANYA_DRY_RUN: "no" })).toThrow(/safety.dryRun/);
   });
 
   it("requires a phone number when auth method is pairing (the default)", () => {
@@ -50,9 +48,9 @@ describe("loadConfig", () => {
   });
 
   it("rejects a phone number with a leading '+' or non-digit characters", () => {
-    expect(() =>
-      loadConfig({ ...minimal, WHATSAPP_PHONE_NUMBER: "+91 1234567890" }),
-    ).toThrow(/8-15 digits/);
+    expect(() => loadConfig({ ...minimal, WHATSAPP_PHONE_NUMBER: "+91 1234567890" })).toThrow(
+      /8-15 digits/,
+    );
   });
 
   it("treats an empty WHATSAPP_PHONE_NUMBER the same as unset, not a regex failure", () => {
@@ -66,9 +64,7 @@ describe("loadConfig", () => {
   });
 
   it("rejects an empty command prefix rather than silently matching every message", () => {
-    expect(() =>
-      loadConfig({ ...minimal, WHATSAPP_COMMAND_PREFIX: "" }),
-    ).toThrow();
+    expect(() => loadConfig({ ...minimal, WHATSAPP_COMMAND_PREFIX: "" })).toThrow();
   });
 
   it("leaves organizationSlug unset by default — found without being named (ADR 0008)", () => {
@@ -76,9 +72,7 @@ describe("loadConfig", () => {
   });
 
   it("treats an empty ORGANIZATION_SLUG the same as unset", () => {
-    expect(
-      loadConfig({ ...minimal, ORGANIZATION_SLUG: "" }).organizationSlug,
-    ).toBeUndefined();
+    expect(loadConfig({ ...minimal, ORGANIZATION_SLUG: "" }).organizationSlug).toBeUndefined();
   });
 });
 
@@ -95,11 +89,7 @@ describe("loadConfig", () => {
  */
 describe("a blanked variable means 'use the default', never a degenerate value", () => {
   it.each([
-    [
-      "ANYA_RELEVANCE_THRESHOLD",
-      (c: ReturnType<typeof loadConfig>) => c.relevance.threshold,
-      70,
-    ],
+    ["ANYA_RELEVANCE_THRESHOLD", (c: ReturnType<typeof loadConfig>) => c.relevance.threshold, 70],
     [
       "ANYA_RELEVANCE_COOLDOWN_MINUTES",
       (c: ReturnType<typeof loadConfig>) => c.relevance.cooldownMinutes,
@@ -122,8 +112,7 @@ describe("a blanked variable means 'use the default', never a degenerate value",
     ],
     [
       "ANYA_CONTINUATION_SAME_SENDER_WINDOW_MINUTES",
-      (c: ReturnType<typeof loadConfig>) =>
-        c.continuation.sameSenderWindowMinutes,
+      (c: ReturnType<typeof loadConfig>) => c.continuation.sameSenderWindowMinutes,
       5,
     ],
     [
@@ -151,31 +140,15 @@ describe("a blanked variable means 'use the default', never a degenerate value",
   });
 
   it.each([
-    [
-      "CHAPTER_TIMEZONE",
-      (c: ReturnType<typeof loadConfig>) => c.chapterTimezone,
-      "Asia/Kolkata",
-    ],
-    [
-      "ANYA_MODEL_MAIN",
-      (c: ReturnType<typeof loadConfig>) => c.model.main,
-      "claude-sonnet-5",
-    ],
-    [
-      "ANYA_MODEL_CHEAP",
-      (c: ReturnType<typeof loadConfig>) => c.model.cheap,
-      "gpt-4.1-mini",
-    ],
+    ["CHAPTER_TIMEZONE", (c: ReturnType<typeof loadConfig>) => c.chapterTimezone, "Asia/Kolkata"],
+    ["ANYA_MODEL_MAIN", (c: ReturnType<typeof loadConfig>) => c.model.main, "claude-sonnet-5"],
+    ["ANYA_MODEL_CHEAP", (c: ReturnType<typeof loadConfig>) => c.model.cheap, "gpt-4.1-mini"],
     [
       "WHATSAPP_SESSION_DIR",
       (c: ReturnType<typeof loadConfig>) => c.whatsapp.sessionDir,
       ".wa-session",
     ],
-    [
-      "PHONE_DEFAULT_COUNTRY",
-      (c: ReturnType<typeof loadConfig>) => c.phoneDefaultCountry,
-      "IN",
-    ],
+    ["PHONE_DEFAULT_COUNTRY", (c: ReturnType<typeof loadConfig>) => c.phoneDefaultCountry, "IN"],
   ])("%s", (key, read, expected) => {
     expect(read(loadConfig({ ...minimal, [key]: "" }))).toBe(expected);
   });
@@ -184,15 +157,11 @@ describe("a blanked variable means 'use the default', never a degenerate value",
   // reachable by accident. Turning the rule off is what ANYA_RELEVANCE_ENABLED
   // is for.
   it("rejects a relevance threshold of 0, which would disable the gate entirely", () => {
-    expect(() =>
-      loadConfig({ ...minimal, ANYA_RELEVANCE_THRESHOLD: "0" }),
-    ).toThrow(/threshold/);
+    expect(() => loadConfig({ ...minimal, ANYA_RELEVANCE_THRESHOLD: "0" })).toThrow(/threshold/);
   });
 
   it("still rejects a non-numeric value rather than defaulting it away", () => {
-    expect(() =>
-      loadConfig({ ...minimal, ANYA_RELEVANCE_THRESHOLD: "banana" }),
-    ).toThrow();
+    expect(() => loadConfig({ ...minimal, ANYA_RELEVANCE_THRESHOLD: "banana" })).toThrow();
   });
 
   it("rejects a reply-to-Anya threshold of 0, same 'always on by accident' trap as relevance.threshold", () => {
@@ -229,15 +198,13 @@ describe("multiBubble config defaults", () => {
 
   it("accepts 0 as a legitimate value (disables pacing, not a mistake)", () => {
     expect(
-      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0" }).multiBubble
-        .delayMultiplier,
+      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0" }).multiBubble.delayMultiplier,
     ).toBe(0);
   });
 
   it("accepts a fractional multiplier", () => {
     expect(
-      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0.5" })
-        .multiBubble.delayMultiplier,
+      loadConfig({ ...minimal, ANYA_BUBBLE_DELAY_MULTIPLIER: "0.5" }).multiBubble.delayMultiplier,
     ).toBe(0.5);
   });
 });
@@ -260,12 +227,8 @@ describe("messageBatching config defaults", () => {
   });
 
   it("rejects 0 — a zero-length debounce/max-wait is a config mistake, not a legitimate value", () => {
-    expect(() =>
-      loadConfig({ ...minimal, ANYA_MESSAGE_DEBOUNCE_MS: "0" }),
-    ).toThrow();
-    expect(() =>
-      loadConfig({ ...minimal, ANYA_MESSAGE_MAX_WAIT_MS: "0" }),
-    ).toThrow();
+    expect(() => loadConfig({ ...minimal, ANYA_MESSAGE_DEBOUNCE_MS: "0" })).toThrow();
+    expect(() => loadConfig({ ...minimal, ANYA_MESSAGE_MAX_WAIT_MS: "0" })).toThrow();
   });
 
   it("rejects maxWaitMs < debounceMs — an inverted pair silently disables debouncing rather than erroring at runtime (Greptile P2)", () => {

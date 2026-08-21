@@ -48,10 +48,7 @@ import {
   revokeConnection,
   setConnectionScope,
 } from "../pipedream/repository.js";
-import {
-  canWidenConnectionScope,
-  isShareableConnectionScope,
-} from "../pipedream/scope.js";
+import { canWidenConnectionScope, isShareableConnectionScope } from "../pipedream/scope.js";
 
 export const CONNECTIONS_MCP_SERVER_NAME = "connections";
 
@@ -96,9 +93,7 @@ const scopeTargetSchema = z.discriminatedUnion("kind", [
     .describe("Just the connection's own owner — the narrowest scope."),
   z.object({
     kind: z.literal("group"),
-    label: z
-      .string()
-      .describe("The group's name, exactly as it is known in this chapter."),
+    label: z.string().describe("The group's name, exactly as it is known in this chapter."),
   }),
   z
     .object({ kind: z.literal("organisers") })
@@ -118,9 +113,7 @@ const scopeSelectorSchema = z.discriminatedUnion("kind", [
     kind: z.literal("tool"),
     toolName: z
       .string()
-      .describe(
-        "One specific tool's bare name, overriding its classification default.",
-      ),
+      .describe("One specific tool's bare name, overriding its classification default."),
   }),
 ]);
 
@@ -142,23 +135,21 @@ function resolveScopeTarget(
   if (scope.kind === "organisers") {
     return Promise.resolve({ ok: true, scope: { kind: "organisers" } });
   }
-  return resolveGroupTargetByLabel(db, organizationId, scope.label).then(
-    (resolved) => {
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          message:
-            resolved.reason === "ambiguous"
-              ? `More than one group matches "${scope.label}" — I won't guess which one you meant.`
-              : `I couldn't find a group called "${scope.label}", so nothing was changed.`,
-        };
-      }
+  return resolveGroupTargetByLabel(db, organizationId, scope.label).then((resolved) => {
+    if (!resolved.ok) {
       return {
-        ok: true,
-        scope: { kind: "group", groupJid: resolved.group.jid },
+        ok: false,
+        message:
+          resolved.reason === "ambiguous"
+            ? `More than one group matches "${scope.label}" — I won't guess which one you meant.`
+            : `I couldn't find a group called "${scope.label}", so nothing was changed.`,
       };
-    },
-  );
+    }
+    return {
+      ok: true,
+      scope: { kind: "group", groupJid: resolved.group.jid },
+    };
+  });
 }
 
 export async function startConnectionsToolServer(
@@ -251,18 +242,16 @@ export async function startConnectionsToolServer(
         // The row exists but nobody was ever told about it — debris from a
         // step that didn't complete, not history worth keeping (see
         // `deleteConnection`'s own doc comment).
-        await deleteConnection(db, connection.id).catch(
-          (cleanupErr: unknown) => {
-            // Best-effort: the original failure is what the model needs to
-            // hear about; a cleanup failure on top of it changes nothing the
-            // person can act on, but it's still worth a log line so the
-            // orphaned row doesn't go unexplained.
-            log.error(
-              { err: cleanupErr, connectionId: connection.id },
-              "connections: connect_app's rollback delete also failed — a connection row may be orphaned",
-            );
-          },
-        );
+        await deleteConnection(db, connection.id).catch((cleanupErr: unknown) => {
+          // Best-effort: the original failure is what the model needs to
+          // hear about; a cleanup failure on top of it changes nothing the
+          // person can act on, but it's still worth a log line so the
+          // orphaned row doesn't go unexplained.
+          log.error(
+            { err: cleanupErr, connectionId: connection.id },
+            "connections: connect_app's rollback delete also failed — a connection row may be orphaned",
+          );
+        });
         return {
           content: [
             {
@@ -303,10 +292,7 @@ export async function startConnectionsToolServer(
             scopes.length === 0
               ? "private (just its owner)"
               : scopes
-                  .map(
-                    (row) =>
-                      `${row.toolName ?? row.classification}: ${row.scope}`,
-                  )
+                  .map((row) => `${row.toolName ?? row.classification}: ${row.scope}`)
                   .join(", ");
           return `- ${connection.appSlug} (id ${connection.id}) — ${scopeSummary}`;
         }),
@@ -327,9 +313,7 @@ export async function startConnectionsToolServer(
         "Talk about it the way they'd actually think about it: 'just you', 'the Design group " +
         "too', 'anyone organizing events'.",
       inputSchema: {
-        connectionId: z
-          .string()
-          .describe("The connection's id, from list_connections."),
+        connectionId: z.string().describe("The connection's id, from list_connections."),
         target: scopeSelectorSchema,
         scope: scopeTargetSchema,
         reason: z.string().optional().describe("A short note on why."),
@@ -348,12 +332,7 @@ export async function startConnectionsToolServer(
         };
       }
 
-      const resolved = await resolveScopeTarget(
-        callerJid,
-        scope,
-        organizationId,
-        db,
-      );
+      const resolved = await resolveScopeTarget(callerJid, scope, organizationId, db);
       if (!resolved.ok) {
         return { content: [{ type: "text", text: resolved.message }] };
       }
@@ -432,18 +411,11 @@ export async function startConnectionsToolServer(
         "revoke it — nobody else, including an org lead or whoever set it up on someone's " +
         "behalf, can revoke it for them.",
       inputSchema: {
-        connectionId: z
-          .string()
-          .describe("The connection's id, from list_connections."),
+        connectionId: z.string().describe("The connection's id, from list_connections."),
       },
     },
     async ({ connectionId }) => {
-      const revoked = await revokeConnection(
-        db,
-        () => new Date(),
-        connectionId,
-        callerJid,
-      );
+      const revoked = await revokeConnection(db, () => new Date(), connectionId, callerJid);
       log.info(
         { senderJid: callerJid, connectionId, revoked },
         "connections: revoke_connection processed",
@@ -468,10 +440,7 @@ export async function startConnectionsToolServer(
 
   const httpServer: HttpServer = createServer((req, res) => {
     void transport.handleRequest(req, res).catch((err: unknown) => {
-      log.error(
-        { err, senderJid: callerJid },
-        "connections: MCP request handling failed",
-      );
+      log.error({ err, senderJid: callerJid }, "connections: MCP request handling failed");
       if (!res.headersSent) res.writeHead(500).end();
     });
   });
@@ -483,9 +452,7 @@ export async function startConnectionsToolServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    throw new Error(
-      "startConnectionsToolServer: failed to bind an ephemeral 127.0.0.1 port",
-    );
+    throw new Error("startConnectionsToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {

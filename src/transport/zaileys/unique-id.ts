@@ -53,9 +53,7 @@ export interface ZaileysMessageKey {
  * 8 characters and concatenated, uppercased.
  */
 export function computeZaileysUniqueId(key: ZaileysMessageKey): string {
-  const input = `${key.remoteJid ?? ""}|${key.id ?? ""}|${
-    key.fromMe ? "1" : "0"
-  }`;
+  const input = `${key.remoteJid ?? ""}|${key.id ?? ""}|${key.fromMe ? "1" : "0"}`;
   const first = fnv1a32(input, FNV_OFFSET_BASIS).toString(16).padStart(8, "0");
   const second = fnv1a32(input, FNV_SECOND_SEED).toString(16).padStart(8, "0");
   return (first + second).toUpperCase();

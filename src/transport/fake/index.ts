@@ -52,10 +52,7 @@ export interface FakeTransport extends WhatsAppTransport {
   /** Forces a connection-state transition without going through start()/stop(). */
   emitStateChange(state: ConnectionState): void;
   /** Sets what getGroupParticipants(groupJid) resolves to for a given group. */
-  setGroupParticipants(
-    groupJid: Jid,
-    participants: readonly GroupParticipant[],
-  ): void;
+  setGroupParticipants(groupJid: Jid, participants: readonly GroupParticipant[]): void;
   readonly sentMessages: readonly SentMessage[];
   readonly sentStickers: readonly SentSticker[];
   readonly sentAttachments: readonly SentAttachment[];
@@ -156,11 +153,7 @@ export function createFakeTransport(
       return () => deleteHandlers.delete(handler);
     },
 
-    async send(
-      chatId: Jid,
-      text: string,
-      options?: SendOptions,
-    ): Promise<SendResult> {
+    async send(chatId: Jid, text: string, options?: SendOptions): Promise<SendResult> {
       if (state.status !== "connected") {
         throw new VendorError({
           vendor: "fake",
@@ -223,10 +216,7 @@ export function createFakeTransport(
       markedRead.push(message.readReceiptKey);
     },
 
-    async setTyping(
-      chatId: Jid,
-      presence: "composing" | "recording" | "paused",
-    ): Promise<void> {
+    async setTyping(chatId: Jid, presence: "composing" | "recording" | "paused"): Promise<void> {
       typingSignals.push({ chatId, presence });
     },
 

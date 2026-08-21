@@ -142,11 +142,7 @@ export class UnsafeClaudePermissionModeError extends Error {
   }
 }
 
-const UNSAFE_DEFAULT_MODES = new Set([
-  "auto",
-  "acceptEdits",
-  "bypassPermissions",
-]);
+const UNSAFE_DEFAULT_MODES = new Set(["auto", "acceptEdits", "bypassPermissions"]);
 
 /**
  * Reads the settings.json for whichever Claude Code identity a session
@@ -199,8 +195,7 @@ export type ClaudePermissionModeCheck =
 export function checkClaudePermissionMode(
   claudeConfigDir: string | null,
 ): ClaudePermissionModeCheck {
-  const effectiveDir =
-    claudeConfigDir ?? resolveClaudeConfigDir() ?? join(homedir(), ".claude");
+  const effectiveDir = claudeConfigDir ?? resolveClaudeConfigDir() ?? join(homedir(), ".claude");
   const settingsPath = join(effectiveDir, "settings.json");
   if (!existsSync(settingsPath)) return { unsafe: false, effectiveDir };
   try {
@@ -220,8 +215,7 @@ export function checkClaudePermissionMode(
       return {
         unsafe: true,
         effectiveDir,
-        reason:
-          "has a configured autoMode.environment block (auto-mode-setup was run against it)",
+        reason: "has a configured autoMode.environment block (auto-mode-setup was run against it)",
       };
     }
     return { unsafe: false, effectiveDir };
@@ -306,10 +300,7 @@ export function checkClaudePermissionMode(
  * adjacent, at the very start of boot, with nothing else scheduled to
  * observe `process.env` in between.
  */
-async function isClaudeCliUsable(
-  log: Logger,
-  claudeConfigDir: string | null,
-): Promise<boolean> {
+async function isClaudeCliUsable(log: Logger, claudeConfigDir: string | null): Promise<boolean> {
   const savedApiKey = process.env.ANTHROPIC_API_KEY;
   const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
   delete process.env.ANTHROPIC_API_KEY;
@@ -386,8 +377,7 @@ export async function resolveDefaultProvider(
    * binary, which a unit test can neither install nor log out of. Same
    * reasoning as `relevance.ts`'s `classify` seam: the decision logic here is
    * pure and worth testing without a real device. */
-  probeClaudeCli: (log: Logger) => Promise<boolean> = (l) =>
-    isClaudeCliUsable(l, claudeConfigDir),
+  probeClaudeCli: (log: Logger) => Promise<boolean> = (l) => isClaudeCliUsable(l, claudeConfigDir),
   /** Overridable for tests only, same reasoning as `probeClaudeCli` — the
    * real check reads a real settings.json off disk. */
   checkPermissionMode: (

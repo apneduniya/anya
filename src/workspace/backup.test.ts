@@ -37,10 +37,7 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
     const snapshot = await buildWorkspaceSnapshot(sourceDir);
 
     await restoreWorkspaceSnapshot(restoreDir, snapshot);
-    const restored = await fs.readFile(
-      path.join(restoreDir, "notes.txt"),
-      "utf8",
-    );
+    const restored = await fs.readFile(path.join(restoreDir, "notes.txt"), "utf8");
     expect(restored).toBe("hello workspace");
   });
 
@@ -50,10 +47,7 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
     const snapshot = await buildWorkspaceSnapshot(sourceDir);
 
     await restoreWorkspaceSnapshot(restoreDir, snapshot);
-    const restored = await fs.readFile(
-      path.join(restoreDir, "a", "b", "deep.txt"),
-      "utf8",
-    );
+    const restored = await fs.readFile(path.join(restoreDir, "a", "b", "deep.txt"), "utf8");
     expect(restored).toBe("deep");
   });
 
@@ -80,21 +74,12 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
     await fs.writeFile(path.join(sourceDir, "captured.txt"), "captured");
     const snapshot = await buildWorkspaceSnapshot(sourceDir);
 
-    await fs.writeFile(
-      path.join(restoreDir, "untouched.txt"),
-      "leave me alone",
-    );
+    await fs.writeFile(path.join(restoreDir, "untouched.txt"), "leave me alone");
     await restoreWorkspaceSnapshot(restoreDir, snapshot);
 
-    const untouched = await fs.readFile(
-      path.join(restoreDir, "untouched.txt"),
-      "utf8",
-    );
+    const untouched = await fs.readFile(path.join(restoreDir, "untouched.txt"), "utf8");
     expect(untouched).toBe("leave me alone");
-    const captured = await fs.readFile(
-      path.join(restoreDir, "captured.txt"),
-      "utf8",
-    );
+    const captured = await fs.readFile(path.join(restoreDir, "captured.txt"), "utf8");
     expect(captured).toBe("captured");
   });
 
@@ -106,12 +91,8 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
     const snapshot = await buildWorkspaceSnapshot(sourceDir);
     await restoreWorkspaceSnapshot(restoreDir, snapshot);
 
-    expect(await fs.readFile(path.join(restoreDir, "top.txt"), "utf8")).toBe(
-      "top",
-    );
-    expect(
-      await fs.readFile(path.join(restoreDir, "sub", "nested.txt"), "utf8"),
-    ).toBe("nested");
+    expect(await fs.readFile(path.join(restoreDir, "top.txt"), "utf8")).toBe("top");
+    expect(await fs.readFile(path.join(restoreDir, "sub", "nested.txt"), "utf8")).toBe("nested");
   });
 
   it("refuses a snapshot entry whose path escapes the restore root, and writes nothing outside it", async () => {
@@ -122,14 +103,11 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
       },
     ]);
 
-    await expect(
-      restoreWorkspaceSnapshot(restoreDir, snapshot),
-    ).rejects.toThrow(/does not resolve inside the workspace root/);
-
-    const escapedPath = path.join(
-      path.dirname(restoreDir),
-      "outside-victim.txt",
+    await expect(restoreWorkspaceSnapshot(restoreDir, snapshot)).rejects.toThrow(
+      /does not resolve inside the workspace root/,
     );
+
+    const escapedPath = path.join(path.dirname(restoreDir), "outside-victim.txt");
     await expect(fs.access(escapedPath)).rejects.toThrow();
   });
 
@@ -145,19 +123,15 @@ describe("buildWorkspaceSnapshot / restoreWorkspaceSnapshot", () => {
       },
     ]);
 
-    await expect(
-      restoreWorkspaceSnapshot(restoreDir, snapshot),
-    ).rejects.toThrow();
+    await expect(restoreWorkspaceSnapshot(restoreDir, snapshot)).rejects.toThrow();
     const entries = await fs.readdir(restoreDir);
     expect(entries).toEqual([]);
   });
 
   it("refuses a snapshot whose shape doesn't match (never trusts the parse)", async () => {
-    const malformed = await gzipAsync(
-      Buffer.from(JSON.stringify([{ notAPath: 123 }]), "utf8"),
+    const malformed = await gzipAsync(Buffer.from(JSON.stringify([{ notAPath: 123 }]), "utf8"));
+    await expect(restoreWorkspaceSnapshot(restoreDir, malformed)).rejects.toThrow(
+      /did not match the expected shape/,
     );
-    await expect(
-      restoreWorkspaceSnapshot(restoreDir, malformed),
-    ).rejects.toThrow(/did not match the expected shape/);
   });
 });

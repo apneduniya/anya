@@ -34,11 +34,7 @@
  * non-string `message` field leaking through as if it were one.
  */
 import { z } from "zod";
-import {
-  VendorError,
-  type ErrorContext,
-  type VendorFailure,
-} from "./errors.js";
+import { VendorError, type ErrorContext, type VendorFailure } from "./errors.js";
 
 const openAiErrorBodySchema = z.object({
   error: z

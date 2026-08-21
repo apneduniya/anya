@@ -46,9 +46,7 @@ describe("parseWhatsAppExport", () => {
     ].join("\n");
     const { messages } = parseWhatsAppExport(sample, "DMY");
     expect(messages).toHaveLength(1);
-    expect(messages[0]?.text).toBe(
-      "First line\nsecond line, no timestamp\nthird line",
-    );
+    expect(messages[0]?.text).toBe("First line\nsecond line, no timestamp\nthird line");
   });
 
   it("treats a message whose own text contains a colon correctly", () => {

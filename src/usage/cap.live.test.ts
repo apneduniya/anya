@@ -33,12 +33,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await handle.db
-    .delete(usageRecords)
-    .where(eq(usageRecords.organizationId, organizationId));
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(usageRecords).where(eq(usageRecords.organizationId, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.close();
 });
 
@@ -148,12 +144,8 @@ describe("checkUsageCap (live)", () => {
       // This org's own total should still be ~1080, nowhere near 5000+.
       expect(check.spentUsd).toBeLessThan(2000);
     } finally {
-      await handle.db
-        .delete(usageRecords)
-        .where(eq(usageRecords.organizationId, otherOrg.id));
-      await handle.db
-        .delete(organizations)
-        .where(eq(organizations.id, otherOrg.id));
+      await handle.db.delete(usageRecords).where(eq(usageRecords.organizationId, otherOrg.id));
+      await handle.db.delete(organizations).where(eq(organizations.id, otherOrg.id));
     }
   });
 });

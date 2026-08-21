@@ -7,11 +7,7 @@
  */
 import type { CapabilityKey } from "../identity/capabilities.js";
 import type { ChapterGroup } from "../identity/groups.js";
-import type {
-  InboundImage,
-  InboundVoiceNote,
-  Jid,
-} from "../transport/types.js";
+import type { InboundImage, InboundVoiceNote, Jid } from "../transport/types.js";
 import type { StickerMood } from "./persona/stickers/manifest.js";
 
 export interface AgentTurnInput {

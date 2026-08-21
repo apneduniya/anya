@@ -113,8 +113,7 @@ export async function classifyReplyDirectedness(
   return outcome.parsed;
 }
 
-export interface ReplyDirectednessGateConfig
-  extends ReplyDirectednessClassifierConfig {
+export interface ReplyDirectednessGateConfig extends ReplyDirectednessClassifierConfig {
   /** 0-100. A reply must score at or above this to soft-trigger a turn. */
   readonly thresholdScore: number;
   /** The per-chat anti-spam backstop shared with every other soft rule

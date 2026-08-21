@@ -35,8 +35,6 @@ describe("normalisePhone", () => {
   });
 
   it("throws a clear config error for an invalid default-country code, rather than misparsing", () => {
-    expect(() => normalisePhone("9876543210", "XX")).toThrow(
-      /not a recognised ISO country code/,
-    );
+    expect(() => normalisePhone("9876543210", "XX")).toThrow(/not a recognised ISO country code/);
   });
 });

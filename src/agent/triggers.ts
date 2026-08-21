@@ -15,24 +15,15 @@
 import type { Config } from "../config/index.js";
 import { isTriggered } from "../identity/trigger.js";
 import type { Db } from "../db/index.js";
-import {
-  ANYA_CONTACT_JID,
-  isContinuationOfAnyaReply,
-} from "../transport/repository.js";
+import { ANYA_CONTACT_JID, isContinuationOfAnyaReply } from "../transport/repository.js";
 import type { InboundMessage, Jid } from "../transport/types.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import { createChatCooldown, type ChatCooldown } from "./cooldown.js";
-import {
-  createMessageVolumeTracker,
-  type MessageVolumeTracker,
-} from "./message-volume.js";
+import { createMessageVolumeTracker, type MessageVolumeTracker } from "./message-volume.js";
 import { loadPersona } from "./persona/index.js";
 import { createRelevanceGate, type RelevanceGate } from "./relevance.js";
-import {
-  createReplyDirectednessGate,
-  type ReplyDirectednessGate,
-} from "./reply-directedness.js";
+import { createReplyDirectednessGate, type ReplyDirectednessGate } from "./reply-directedness.js";
 
 export interface TriggerEvalContext {
   readonly message: InboundMessage;
@@ -72,9 +63,7 @@ export interface TriggerVerdict {
 
 /** A rule that has an opinion returns a verdict; a rule that doesn't apply
  * to this message at all returns `null` so the next rule gets a turn. */
-export type TriggerRule = (
-  ctx: TriggerEvalContext,
-) => Promise<TriggerVerdict | null>;
+export type TriggerRule = (ctx: TriggerEvalContext) => Promise<TriggerVerdict | null>;
 
 /** Runs `rules` in order; the first non-null verdict wins. No rule producing
  * one at all is a real, expected outcome (most messages aren't for Anya),
@@ -223,9 +212,7 @@ export function createSameSenderContinuationRule(deps: {
       return null;
     }
 
-    const since = new Date(
-      deps.clock().getTime() - deps.windowMinutes * 60_000,
-    );
+    const since = new Date(deps.clock().getTime() - deps.windowMinutes * 60_000);
     const isContinuation = await checkContinuation(
       deps.db,
       ctx.message.chatId,
@@ -283,12 +270,10 @@ export function createReplyToAnyaRule(deps: {
     if (replied === null || !replied.isFromMe) return null;
     if (replied.text === null) return null;
 
-    const evaluation = await deps.gate.evaluate(
-      deps.clock,
-      deps.log,
-      message.chatId,
-      { replyText: message.text, anyaMessageText: replied.text },
-    );
+    const evaluation = await deps.gate.evaluate(deps.clock, deps.log, message.chatId, {
+      replyText: message.text,
+      anyaMessageText: replied.text,
+    });
     deps.log.debug(
       {
         chatId: message.chatId,
@@ -388,9 +373,7 @@ export async function buildGroupTriggerSetup(
 
   // One cooldown, shared by every soft rule below except the same-sender
   // continuation rule (deliberately — see that rule's own doc comment).
-  const cooldown = createChatCooldown(
-    config.relevance.cooldownMinutes * 60_000,
-  );
+  const cooldown = createChatCooldown(config.relevance.cooldownMinutes * 60_000);
 
   // Must precede `createNameKeywordRule` below — see
   // `createSameSenderContinuationRule`'s own doc comment for why the
@@ -429,9 +412,7 @@ export async function buildGroupTriggerSetup(
         thresholdScore: config.continuation.replyToAnyaThreshold,
         cooldown,
       });
-      rules.push(
-        createReplyToAnyaRule({ gate, clock: deps.clock, log: deps.log }),
-      );
+      rules.push(createReplyToAnyaRule({ gate, clock: deps.clock, log: deps.log }));
     }
   }
 
@@ -461,9 +442,7 @@ export async function buildGroupTriggerSetup(
     }
   }
 
-  const volumeTracker = createMessageVolumeTracker(
-    config.relevance.volumeWindowMinutes * 60_000,
-  );
+  const volumeTracker = createMessageVolumeTracker(config.relevance.volumeWindowMinutes * 60_000);
 
   return { rules, volumeTracker };
 }

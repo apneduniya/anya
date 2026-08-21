@@ -1,17 +1,11 @@
 import { ZodError, z } from "zod";
 import { describe, expect, it } from "vitest";
-import {
-  classifyDisconnectFailure,
-  createBadSessionCounter,
-  toVendorError,
-} from "./errors.js";
+import { classifyDisconnectFailure, createBadSessionCounter, toVendorError } from "./errors.js";
 
 describe("classifyDisconnectFailure", () => {
   it("classifies fatal reasons as unauthorized", () => {
     expect(classifyDisconnectFailure("logged-out")).toBe("unauthorized");
-    expect(classifyDisconnectFailure("connection-replaced")).toBe(
-      "unauthorized",
-    );
+    expect(classifyDisconnectFailure("connection-replaced")).toBe("unauthorized");
     expect(classifyDisconnectFailure("forbidden")).toBe("unauthorized");
   });
 
@@ -103,9 +97,7 @@ describe("createBadSessionCounter", () => {
     counter.record(t0);
     counter.record(new Date(t0.getTime() + 11 * 60 * 1000)); // 11 min later, outside the 10 min window
     counter.record(new Date(t0.getTime() + 12 * 60 * 1000));
-    expect(counter.tripped(new Date(t0.getTime() + 12 * 60 * 1000))).toBe(
-      false,
-    );
+    expect(counter.tripped(new Date(t0.getTime() + 12 * 60 * 1000))).toBe(false);
   });
 
   it("prunes old occurrences so an old burst does not combine with a new one to falsely trip", () => {

@@ -21,25 +21,16 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ArchiveAsker } from "../../archive/repository.js";
-import {
-  createR2AttachmentStore,
-  type R2Config,
-} from "../../attachments/r2.js";
+import { createR2AttachmentStore, type R2Config } from "../../attachments/r2.js";
 import { recordAttachment } from "../../attachments/repository.js";
 import type { AttachmentStore } from "../../attachments/types.js";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { attachments, contacts, messages } from "../../db/schema.js";
 import { createLogger } from "../../lib/logger.js";
-import {
-  createFakeTransport,
-  type FakeTransport,
-} from "../../transport/fake/index.js";
+import { createFakeTransport, type FakeTransport } from "../../transport/fake/index.js";
 import { toJid } from "../../transport/jid.js";
-import {
-  startArchiveToolServer,
-  type ArchiveToolServerDeps,
-} from "./server.js";
+import { startArchiveToolServer, type ArchiveToolServerDeps } from "./server.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -81,13 +72,9 @@ afterAll(async () => {
     .from(messages)
     .where(inArray(messages.senderJid, [priya, rahul]));
   for (const row of rows) {
-    await handle.db
-      .delete(attachments)
-      .where(eq(attachments.messageId, row.id));
+    await handle.db.delete(attachments).where(eq(attachments.messageId, row.id));
   }
-  await handle.db
-    .delete(messages)
-    .where(inArray(messages.senderJid, [priya, rahul]));
+  await handle.db.delete(messages).where(inArray(messages.senderJid, [priya, rahul]));
   await handle.db.delete(contacts).where(eq(contacts.jid, priya));
   await handle.db.delete(contacts).where(eq(contacts.jid, rahul));
   await handle.close();
@@ -96,9 +83,7 @@ afterAll(async () => {
 async function connectClient(url: string): Promise<Client> {
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(url));
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
   return client;
 }
 
@@ -199,14 +184,10 @@ describe("startArchiveToolServer — search_chat_history (live)", () => {
     );
     const client = await connectClient(server.url);
     const tools = await client.listTools();
-    const searchTool = tools.tools.find(
-      (t) => t.name === "search_chat_history",
-    );
+    const searchTool = tools.tools.find((t) => t.name === "search_chat_history");
     expect(searchTool).toBeDefined();
     expect(
-      Object.keys(
-        (searchTool?.inputSchema.properties ?? {}) as Record<string, unknown>,
-      ),
+      Object.keys((searchTool?.inputSchema.properties ?? {}) as Record<string, unknown>),
     ).toEqual(["query"]);
     await client.close();
     await server.close();
@@ -260,9 +241,7 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
     const sendTool = tools.tools.find((t) => t.name === "send_attachment");
     expect(sendTool).toBeDefined();
     expect(
-      Object.keys(
-        (sendTool?.inputSchema.properties ?? {}) as Record<string, unknown>,
-      ),
+      Object.keys((sendTool?.inputSchema.properties ?? {}) as Record<string, unknown>),
     ).toEqual(["messageId"]);
     await client.close();
     await server.close();
@@ -302,9 +281,7 @@ describe("startArchiveToolServer — send_attachment (live)", () => {
     expect(fakeTransport.sentAttachments).toHaveLength(1);
     expect(fakeTransport.sentAttachments[0]?.chatId).toBe(groupChatId);
     expect(fakeTransport.sentAttachments[0]?.kind).toBe("image");
-    expect(fakeTransport.sentAttachments[0]?.body.toString()).toBe(
-      bytes.toString(),
-    );
+    expect(fakeTransport.sentAttachments[0]?.body.toString()).toBe(bytes.toString());
 
     await client.close();
     await server.close();

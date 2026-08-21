@@ -17,9 +17,7 @@ describe("jid", () => {
   });
 
   it("normalises a valid JID and trims surrounding whitespace", () => {
-    expect(toJid("  919876543210@s.whatsapp.net  ")).toBe(
-      "919876543210@s.whatsapp.net",
-    );
+    expect(toJid("  919876543210@s.whatsapp.net  ")).toBe("919876543210@s.whatsapp.net");
   });
 
   it("throws on a malformed JID rather than silently passing it through", () => {

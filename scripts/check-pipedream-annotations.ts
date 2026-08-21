@@ -22,10 +22,7 @@
  * Usage: pnpm check:pipedream-annotations
  */
 import { loadConfig } from "../src/config/index.js";
-import {
-  listAppTools,
-  mintAccessToken,
-} from "../src/tools/pipedream/client.js";
+import { listAppTools, mintAccessToken } from "../src/tools/pipedream/client.js";
 import {
   classifyFromAnnotationOnly,
   listOverrideEntries,
@@ -35,17 +32,13 @@ import {
 async function main(): Promise<void> {
   const config = loadConfig();
   if (config.pipedream.clientId.length === 0) {
-    process.stdout.write(
-      "PIPEDREAM_CLIENT_ID is not set — nothing to check.\n",
-    );
+    process.stdout.write("PIPEDREAM_CLIENT_ID is not set — nothing to check.\n");
     return;
   }
 
   const overrides = listOverrideEntries();
   if (overrides.length === 0) {
-    process.stdout.write(
-      "PIPEDREAM_TOOL_OVERRIDES is empty — nothing to check yet.\n",
-    );
+    process.stdout.write("PIPEDREAM_TOOL_OVERRIDES is empty — nothing to check yet.\n");
     return;
   }
 
@@ -87,9 +80,7 @@ async function main(): Promise<void> {
             `destructiveHint=${live.destructiveHint}). Re-review this tool.\n`,
         );
       } else {
-        process.stdout.write(
-          `. ${appSlug}:${entry.toolName} — agrees with the live annotation.\n`,
-        );
+        process.stdout.write(`. ${appSlug}:${entry.toolName} — agrees with the live annotation.\n`);
       }
     }
   }

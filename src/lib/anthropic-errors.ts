@@ -12,11 +12,7 @@
  * duplicated per caller.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import {
-  VendorError,
-  type ErrorContext,
-  type VendorFailure,
-} from "./errors.js";
+import { VendorError, type ErrorContext, type VendorFailure } from "./errors.js";
 
 function classify(cause: unknown): {
   failure: VendorFailure;
@@ -60,10 +56,7 @@ function classify(cause: unknown): {
   return { failure: "unknown", retryable: false };
 }
 
-export function toVendorError(
-  cause: unknown,
-  context: ErrorContext,
-): VendorError {
+export function toVendorError(cause: unknown, context: ErrorContext): VendorError {
   const { failure, retryable } = classify(cause);
   const message = cause instanceof Error ? cause.message : String(cause);
   return new VendorError({

@@ -41,9 +41,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await handle.db
-    .delete(brokerCredentials)
-    .where(eq(brokerCredentials.scope, `private:${owner}`));
+  await handle.db.delete(brokerCredentials).where(eq(brokerCredentials.scope, `private:${owner}`));
   await handle.db.delete(contacts).where(eq(contacts.jid, owner));
   await handle.close();
 });
@@ -60,12 +58,7 @@ describe("credential broker (live)", () => {
       createdByJid: owner,
     });
 
-    const retrieved = await retrieveCredential(
-      handle.db,
-      ENCRYPTION_KEY,
-      scope,
-      "test-account-1",
-    );
+    const retrieved = await retrieveCredential(handle.db, ENCRYPTION_KEY, scope, "test-account-1");
     expect(retrieved).toBe(secret);
   });
 
@@ -98,12 +91,7 @@ describe("credential broker (live)", () => {
     });
 
     await expect(
-      retrieveCredential(
-        handle.db,
-        "a-completely-wrong-key",
-        scope,
-        "test-account-3",
-      ),
+      retrieveCredential(handle.db, "a-completely-wrong-key", scope, "test-account-3"),
     ).rejects.toThrow();
   });
 
@@ -122,12 +110,7 @@ describe("credential broker (live)", () => {
       createdByJid: owner,
     });
 
-    const retrieved = await retrieveCredential(
-      handle.db,
-      ENCRYPTION_KEY,
-      scope,
-      "test-account-4",
-    );
+    const retrieved = await retrieveCredential(handle.db, ENCRYPTION_KEY, scope, "test-account-4");
     expect(retrieved).toBe("new-value");
 
     // Both rows still exist — rotation is a tombstone, not a delete.
@@ -148,12 +131,7 @@ describe("credential broker (live)", () => {
       createdByJid: owner,
     });
 
-    const revoked = await revokeCredential(
-      handle.db,
-      clockAt(new Date()),
-      scope,
-      "test-account-5",
-    );
+    const revoked = await revokeCredential(handle.db, clockAt(new Date()), scope, "test-account-5");
     expect(revoked).toBe(true);
 
     const afterRevoke = await retrieveCredential(
@@ -175,12 +153,7 @@ describe("credential broker (live)", () => {
 
   it("retrieving a credential that never existed returns null, not an error", async () => {
     const scope = { kind: "private" as const, ownerJid: owner };
-    const result = await retrieveCredential(
-      handle.db,
-      ENCRYPTION_KEY,
-      scope,
-      "never-existed",
-    );
+    const result = await retrieveCredential(handle.db, ENCRYPTION_KEY, scope, "never-existed");
     expect(result).toBeNull();
   });
 
@@ -197,9 +170,7 @@ describe("credential broker (live)", () => {
     const entry = list.find((c) => c.accountName === "test-account-6");
     expect(entry).toBeDefined();
     expect(entry?.createdByJid).toBe(owner);
-    expect(JSON.stringify(list)).not.toContain(
-      "should-never-appear-in-a-listing",
-    );
+    expect(JSON.stringify(list)).not.toContain("should-never-appear-in-a-listing");
   });
 
   it("two different scopes' credentials under the same account name don't collide", async () => {
@@ -225,22 +196,12 @@ describe("credential broker (live)", () => {
         createdByJid: otherOwner,
       });
 
-      expect(
-        await retrieveCredential(
-          handle.db,
-          ENCRYPTION_KEY,
-          scopeA,
-          "shared-name",
-        ),
-      ).toBe("value-for-a");
-      expect(
-        await retrieveCredential(
-          handle.db,
-          ENCRYPTION_KEY,
-          scopeB,
-          "shared-name",
-        ),
-      ).toBe("value-for-b");
+      expect(await retrieveCredential(handle.db, ENCRYPTION_KEY, scopeA, "shared-name")).toBe(
+        "value-for-a",
+      );
+      expect(await retrieveCredential(handle.db, ENCRYPTION_KEY, scopeB, "shared-name")).toBe(
+        "value-for-b",
+      );
     } finally {
       await handle.db
         .delete(brokerCredentials)
@@ -259,9 +220,9 @@ describe("credential broker (live)", () => {
         createdByJid: owner,
       }),
     ).rejects.toThrow(/BROKER_ENCRYPTION_KEY/);
-    await expect(
-      retrieveCredential(handle.db, "", scope, "no-key-test"),
-    ).rejects.toThrow(/BROKER_ENCRYPTION_KEY/);
+    await expect(retrieveCredential(handle.db, "", scope, "no-key-test")).rejects.toThrow(
+      /BROKER_ENCRYPTION_KEY/,
+    );
   });
 
   /**
@@ -323,28 +284,18 @@ describe("credential broker (live)", () => {
       onnotice: () => {},
     });
     try {
-      const a = beginHeldTransaction(
-        clientA,
-        scopeKey,
-        accountName,
-        "irrelevant-a",
-      );
+      const a = beginHeldTransaction(clientA, scopeKey, accountName, "irrelevant-a");
       // storeCredential only starts once A's insert is genuinely issued
       // (uncommitted) — the same ordering guarantee as the test above,
       // ensuring storeCredential's own insert is the one forced to block
       // and then lose, not whichever side happens to race ahead.
       await a.insertIssued;
-      const bAttempt = storeCredential(
-        handle.db,
-        clockAt(new Date()),
-        ENCRYPTION_KEY,
-        {
-          scope,
-          accountName,
-          secretValue: "value-from-storeCredential",
-          createdByJid: owner,
-        },
-      );
+      const bAttempt = storeCredential(handle.db, clockAt(new Date()), ENCRYPTION_KEY, {
+        scope,
+        accountName,
+        secretValue: "value-from-storeCredential",
+        createdByJid: owner,
+      });
 
       // Same reasoning as the previous test's delay: `storeCredential`'s
       // own insert is expected to block on A's uncommitted row, so there's
@@ -355,9 +306,7 @@ describe("credential broker (live)", () => {
       a.release();
       await a.transaction;
 
-      await expect(bAttempt).rejects.toBeInstanceOf(
-        BrokerCredentialConflictError,
-      );
+      await expect(bAttempt).rejects.toBeInstanceOf(BrokerCredentialConflictError);
     } finally {
       await clientA.end({ timeout: 5 });
     }

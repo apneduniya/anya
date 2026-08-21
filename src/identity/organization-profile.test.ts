@@ -29,15 +29,11 @@ function profile(roleTiers: readonly RoleTierProfile[]): OrganizationProfile {
 
 describe("assertValidRoleTierRanks", () => {
   it("accepts a tier with no rank at all", () => {
-    expect(() =>
-      assertValidRoleTierRanks(profile([tier("member")])),
-    ).not.toThrow();
+    expect(() => assertValidRoleTierRanks(profile([tier("member")]))).not.toThrow();
   });
 
   it("accepts rank 0, the documented most-senior boundary", () => {
-    expect(() =>
-      assertValidRoleTierRanks(profile([tier("top_lead", 0)])),
-    ).not.toThrow();
+    expect(() => assertValidRoleTierRanks(profile([tier("top_lead", 0)]))).not.toThrow();
   });
 
   it("accepts rank at the int4 ceiling", () => {
@@ -51,9 +47,7 @@ describe("assertValidRoleTierRanks", () => {
   });
 
   it("rejects a decimal rank, naming the tier slug and value", () => {
-    expect(() =>
-      assertValidRoleTierRanks(profile([tier("core", 10.5)])),
-    ).toThrow(ConfigError);
+    expect(() => assertValidRoleTierRanks(profile([tier("core", 10.5)]))).toThrow(ConfigError);
     try {
       assertValidRoleTierRanks(profile([tier("core", 10.5)]));
     } catch (error) {
@@ -63,16 +57,14 @@ describe("assertValidRoleTierRanks", () => {
   });
 
   it("rejects NaN", () => {
-    expect(() =>
-      assertValidRoleTierRanks(profile([tier("core", Number.NaN)])),
-    ).toThrow(ConfigError);
+    expect(() => assertValidRoleTierRanks(profile([tier("core", Number.NaN)]))).toThrow(
+      ConfigError,
+    );
   });
 
   it("rejects Infinity", () => {
     expect(() =>
-      assertValidRoleTierRanks(
-        profile([tier("core", Number.POSITIVE_INFINITY)]),
-      ),
+      assertValidRoleTierRanks(profile([tier("core", Number.POSITIVE_INFINITY)])),
     ).toThrow(ConfigError);
   });
 
@@ -141,9 +133,7 @@ describe("assertValidRoleTierRanks", () => {
     // Deliberately constructing the boxed form JSON.stringify would
     // otherwise silently unwrap to its bare primitive value.
     const boxed = new Number(50) as unknown as number;
-    const badProfile = profile([
-      { slug: "core", name: "Core", capabilities: {}, rank: boxed },
-    ]);
+    const badProfile = profile([{ slug: "core", name: "Core", capabilities: {}, rank: boxed }]);
     try {
       assertValidRoleTierRanks(badProfile);
       throw new Error("expected assertValidRoleTierRanks to throw");
@@ -250,16 +240,12 @@ describe("assertValidRoleTierRanks", () => {
   });
 
   it("rejects a negative rank, per the documented '0 is the floor' invariant", () => {
-    expect(() =>
-      assertValidRoleTierRanks(profile([tier("top_lead", -1)])),
-    ).toThrow(ConfigError);
+    expect(() => assertValidRoleTierRanks(profile([tier("top_lead", -1)]))).toThrow(ConfigError);
   });
 
   it("rejects a rank one past the int4 ceiling — the overflow case Number.isInteger alone would miss", () => {
     expect(() =>
-      assertValidRoleTierRanks(
-        profile([tier("member", ROLE_TIER_RANK_MAX + 1)]),
-      ),
+      assertValidRoleTierRanks(profile([tier("member", ROLE_TIER_RANK_MAX + 1)])),
     ).toThrow(ConfigError);
   });
 
@@ -278,9 +264,7 @@ describe("assertValidRoleTierRanks", () => {
 
 describe("findDuplicateRoleTierRanks", () => {
   it("reports nothing for a single tier", () => {
-    expect(findDuplicateRoleTierRanks(profile([tier("top_lead", 10)]))).toEqual(
-      [],
-    );
+    expect(findDuplicateRoleTierRanks(profile([tier("top_lead", 10)]))).toEqual([]);
   });
 
   it("reports nothing for an empty roleTiers array", () => {
@@ -290,20 +274,14 @@ describe("findDuplicateRoleTierRanks", () => {
   it("reports nothing when every tier has a distinct rank", () => {
     expect(
       findDuplicateRoleTierRanks(
-        profile([
-          tier("top_lead", 10),
-          tier("domain_lead", 20),
-          tier("member", 40),
-        ]),
+        profile([tier("top_lead", 10), tier("domain_lead", 20), tier("member", 40)]),
       ),
     ).toEqual([]);
   });
 
   it("reports two tiers sharing an explicit rank", () => {
     expect(
-      findDuplicateRoleTierRanks(
-        profile([tier("domain_lead", 20), tier("core", 20)]),
-      ),
+      findDuplicateRoleTierRanks(profile([tier("domain_lead", 20), tier("core", 20)])),
     ).toEqual([{ rank: 20, tierSlugs: ["domain_lead", "core"] }]);
   });
 
@@ -328,14 +306,14 @@ describe("findDuplicateRoleTierRanks", () => {
   });
 
   it("treats two tiers that both omit rank as a tie, since both get the same DB default", () => {
-    expect(
-      findDuplicateRoleTierRanks(profile([tier("core"), tier("member")])),
-    ).toEqual([{ rank: 100, tierSlugs: ["core", "member"] }]);
+    expect(findDuplicateRoleTierRanks(profile([tier("core"), tier("member")]))).toEqual([
+      { rank: 100, tierSlugs: ["core", "member"] },
+    ]);
   });
 
   it("treats an explicit rank equal to the default as a tie with an omitted-rank tier", () => {
-    expect(
-      findDuplicateRoleTierRanks(profile([tier("core", 100), tier("member")])),
-    ).toEqual([{ rank: 100, tierSlugs: ["core", "member"] }]);
+    expect(findDuplicateRoleTierRanks(profile([tier("core", 100), tier("member")]))).toEqual([
+      { rank: 100, tierSlugs: ["core", "member"] },
+    ]);
   });
 });

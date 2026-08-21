@@ -22,12 +22,7 @@
  */
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/index.js";
-import {
-  chapterGroups,
-  directoryProfiles,
-  memories,
-  roleTiers,
-} from "../db/schema.js";
+import { chapterGroups, directoryProfiles, memories, roleTiers } from "../db/schema.js";
 import { anonymousLabel } from "../agent/untrusted.js";
 import type { Jid } from "../transport/types.js";
 import { loadGrantsFor } from "./grants.js";
@@ -87,17 +82,12 @@ export async function describeAudience(
     .from(memories)
     .where(eq(memories.id, memoryId));
 
-  if (
-    row === undefined ||
-    row.validTo !== null ||
-    row.forgottenReason !== null
-  ) {
+  if (row === undefined || row.validTo !== null || row.forgottenReason !== null) {
     return { ok: false, reason: "not_found_or_not_visible" };
   }
 
   const scope = resourceScopeOf(row);
-  const grants =
-    (await loadGrantsFor(db, "memory", [row.id])).get(row.id) ?? [];
+  const grants = (await loadGrantsFor(db, "memory", [row.id])).get(row.id) ?? [];
 
   // Same refusal for "does not exist", "not yours", and "not sayable here" —
   // three different truths deliberately collapsed into one answer, because the
@@ -107,9 +97,7 @@ export async function describeAudience(
   }
 
   const groupLabel =
-    scope.kind === "group"
-      ? await labelForGroup(db, scope.groupJid, organizationId)
-      : null;
+    scope.kind === "group" ? await labelForGroup(db, scope.groupJid, organizationId) : null;
 
   const sharedWith: string[] = [];
   for (const grant of grants) {
@@ -117,19 +105,15 @@ export async function describeAudience(
     switch (grant.subject.kind) {
       case "group":
         sharedWith.push(
-          (await labelForGroup(db, grant.subject.groupJid, organizationId)) ??
-            "a group you're in",
+          (await labelForGroup(db, grant.subject.groupJid, organizationId)) ?? "a group you're in",
         );
         break;
       case "person":
-        sharedWith.push(
-          await labelForPerson(db, grant.subject.jid, organizationId),
-        );
+        sharedWith.push(await labelForPerson(db, grant.subject.jid, organizationId));
         break;
       case "role":
         sharedWith.push(
-          (await labelForRole(db, grant.subject.roleTierId)) ??
-            "everyone holding a role",
+          (await labelForRole(db, grant.subject.roleTierId)) ?? "everyone holding a role",
         );
         break;
     }
@@ -151,22 +135,13 @@ async function labelForGroup(
   const [row] = await db
     .select({ label: chapterGroups.label })
     .from(chapterGroups)
-    .where(
-      and(
-        eq(chapterGroups.organizationId, organizationId),
-        eq(chapterGroups.jid, groupJid),
-      ),
-    );
+    .where(and(eq(chapterGroups.organizationId, organizationId), eq(chapterGroups.jid, groupJid)));
   return row?.label ?? null;
 }
 
 /** Never returns the JID. An unmatched person becomes a stable pseudonym, which
  * is enough to say "one other person" without handing over a phone number. */
-async function labelForPerson(
-  db: Db,
-  jid: Jid,
-  organizationId: string | null,
-): Promise<string> {
+async function labelForPerson(db: Db, jid: Jid, organizationId: string | null): Promise<string> {
   if (organizationId !== null) {
     const [row] = await db
       .select({ displayName: directoryProfiles.displayName })
@@ -182,10 +157,7 @@ async function labelForPerson(
   return anonymousLabel(jid);
 }
 
-async function labelForRole(
-  db: Db,
-  roleTierId: string,
-): Promise<string | null> {
+async function labelForRole(db: Db, roleTierId: string): Promise<string | null> {
   const [row] = await db
     .select({ name: roleTiers.name })
     .from(roleTiers)
