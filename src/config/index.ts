@@ -87,6 +87,43 @@ const schema = z.object({
   buildSha: z.string().optional(),
 
   /**
+   * Shell command run by `scripts/health-check.ts` when a check fails, or when
+   * the script itself cannot run. Absent means no alerting, the same
+   * absent-means-disabled posture every other optional credential here takes.
+   *
+   * A command rather than a vendor, deliberately. `health-check.ts`'s own doc
+   * comment refuses to pick an alerting vendor — "adding one without being
+   * asked would be exactly the dependency-without-a-recorded-reason AGENTS.md
+   * warns against" — and that reasoning survives: a `curl` to whatever the
+   * deployment already uses is the operator's choice, made in `.env`, with no
+   * new dependency in this repo.
+   *
+   * The failure text is passed to the command in `ANYA_ALERT_MESSAGE`, never
+   * interpolated into the command string. That is not a style preference: the
+   * message contains a lock holder's client address and other values read out
+   * of the database, and splicing those into a shell string is command
+   * injection with extra steps.
+   */
+  alertCommand: blankAsUnset(z.string().optional()),
+
+  /**
+   * Dead-man's-switch ping URL, called by `scripts/health-check.ts` on every
+   * run — the plain URL on success, `<url>/fail` on failure. Absent means no
+   * pinging.
+   *
+   * This is the one thing `alertCommand` structurally cannot do: an alert
+   * command runs *on the VM*, so it is silent precisely when the VM is gone.
+   * A dead-man's switch inverts that — the monitor alerts when the pings
+   * *stop*, so a dead box, a severed network, or a provider incident all
+   * surface. See `docs/research/platform-research.md` §31 for the vendor
+   * choice and its verified limits.
+   *
+   * Capability-bearing, so treat it as a credential: anyone holding this URL
+   * can signal the check healthy. It is never logged.
+   */
+  healthPingUrl: blankAsUnset(z.string().url().optional()),
+
+  /**
    * All human-facing date arithmetic happens in this zone, never UTC. "T-1 day"
    * means one day before the event *in the chapter's timezone*.
    * See agents/architecture/reconciliation.md case 14.
@@ -550,6 +587,8 @@ function read(env: NodeJS.ProcessEnv) {
     logLevel: env.LOG_LEVEL,
     logPretty: env.LOG_PRETTY,
     buildSha: env.ANYA_BUILD_SHA,
+    alertCommand: env.ANYA_ALERT_COMMAND,
+    healthPingUrl: env.ANYA_HEALTH_PING_URL,
     chapterTimezone: env.CHAPTER_TIMEZONE,
     databaseUrl: env.DATABASE_URL,
     mockDatabaseUrl: env.MOCK_DATABASE_URL,

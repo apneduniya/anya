@@ -66,7 +66,27 @@ Repo root:
   provisioning — plain bash against a plain Debian-family box, not AWS-specific IaC, so it applies
   to ADR 0004's AWS target, ADR 0003's Hetzner fallback, or a later chapter-owned box unchanged);
   `health-check.ts` (`pnpm health-check` — real memory/load/disk via `node:os`/`node:fs`, no new
-  dependency, CD6); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
+  dependency, CD6; **plus liveness and alerting, added 2026-08-21**, because host resources alone
+  demonstrably do not catch an outage — memory/load/disk logged `ok` every five minutes through the
+  entire two-hour one. `evaluateLeadership` is the check that does work, and the two obvious
+  alternatives were rejected on evidence from that outage rather than on taste: `systemctl
+  is-active` was true on most samples (the unit flapped on a 10s restart cycle), and "does the lock
+  have a holder" was true for the whole outage (a leaked pooler backend held it with no process
+  behind it — the state that looks healthiest and is worst). What discriminates is the *holder's
+  last activity*: a live leader re-asserts every 60s, a leaked lock had been idle for hours.
+  `ANYA_ALERT_COMMAND` is the notification hook — a shell command, absent-means-disabled, message
+  passed in `$ANYA_ALERT_MESSAGE` rather than interpolated, since it carries database-sourced
+  values. Deliberately not a vendor: this repo has never chosen one. Deliberately **not** wired to
+  `OnFailure=` on `anya.service` either — under `Restart=on-failure` that unit only reaches
+  `failed` once the start limit is exhausted, so it would have fired three times in eight minutes
+  during the outage while `anya-watchdog` kept clearing it, alerting on the wrong event. The half an on-VM
+  command structurally cannot cover — the VM itself being gone — is `ANYA_HEALTH_PING_URL`, a
+  dead-man's switch pinged on every run (plain URL on success, `/fail` on failure) so the monitor
+  alerts on the *absence* of pings. healthchecks.io, chosen against this codebase's own
+  vendor-mortality rule specifically because it is BSD-licensed and self-hostable, so the exit path
+  is running the same software rather than re-integrating a different vendor — verified limits and
+  sources in `docs/research/platform-research.md` §31. Both values are credentials: the ping URL is
+  capability-bearing (holding it lets anyone mark the check healthy) and is never logged); `rotate-broker-key.ts` (`pnpm rotate:broker-key` — re-encrypts every active
   `broker_credentials` row under a new key inside one transaction with a per-row round-trip check,
   CD5's hardest rotation, live-verified against real Postgres).
 - `deploy/` - **Added 2026-08-14, plan 0005 Phase 7.** systemd unit templates
@@ -115,7 +135,23 @@ Application layout — **built** vs *planned*:
 
 - **`src/config/`** - Environment schema (zod). The only reader of `process.env`.
 - **`src/lib/`** - Logger, errors, time. Depends on nothing internal.
-- **`src/db/`** - Drizzle schema, migrations, repositories.
+- **`src/db/`** - Drizzle schema, migrations, repositories, and leader election. **Leader election
+  requires a session-stable connection — never a pooler, and never a recycled one.** Two separate
+  defects here caused a two-hour outage on 2026-08-21, both worth knowing before touching
+  `connect()`. First, `DATABASE_URL` pointed at Neon's `-pooler` endpoint (which `.env.example`
+  recommended at the time): `pg_try_advisory_lock` is *session*-scoped, a transaction pooler does
+  not release it when the client disconnects, so it leaked with no process behind it and every
+  restart was refused with "another instance holds leadership" — with no second instance anywhere.
+  Second, and independent of the endpoint, postgres.js defaults `max_lifetime` to 30-60 minutes, so
+  it silently retires a healthy connection on a timer and the lock goes with it; measured directly,
+  the lock simply vanishes from `pg_locks` at the rollover with no error. `connect()` now sets
+  `max_lifetime: null` (what postgres.js's own internal LISTEN connection does, for the same
+  reason). `holdsLeadership()` asks `pg_locks` who holds the key rather than re-calling
+  `pg_try_advisory_lock`, which is re-entrant and so reported health in exactly the case it existed
+  to detect; `describeLockHolder()` names the holder so a refusal is diagnosable;
+  `looksLikeConnectionPooler()` fails the boot on a recognisable pooled URL and is explicitly a net
+  rather than a guarantee (a PgBouncer on 5432 or an RDS Proxy passes it). Ordinary scripts are
+  fine pooled and are not gated — only `src/index.ts` takes the lock.
 - **`src/transport/`** - WhatsApp connection, session persistence, inbound normalisation, outbound
   send. `WhatsAppTransport` port in `types.ts`; the `zaileys` adapter is the only place that
   library may be imported (`.oxlintrc.json`-enforced); a `fake` adapter backs the shared contract
@@ -803,10 +839,17 @@ Application layout — **built** vs *planned*:
   enforced access control), nothing else stands between a raw query and every scope-protected row this
   codebase has. Live-tested end to end via `pnpm mock:whatsapp` against real, synced chapter data
   (not a fixture) — confirmed working: group headcount questions, the teach→recall→forget→recall
-  round trip, and recovering a link from a saved workspace note by asking a natural question. Also
-  confirmed, live, that `recall`'s chat-history fan-out and ordinary members' ability to DM Anya at
-  all are both still blocked by the `@lid` bug until that already-merged fix is actually deployed —
-  see `transport/zaileys/index.ts`'s own note and `agent/handle-message.ts`'s `isFromKnownMemberDm`.
+  round trip, and recovering a link from a saved workspace note by asking a natural question. This
+  entry used to end by saying `recall`'s chat-history fan-out and ordinary members' ability to DM
+  Anya at all were "both still blocked by the `@lid` bug until that already-merged fix is actually
+  deployed" — **no longer true as of 2026-08-21**, and left here as a correction rather than
+  silently deleted, since a stale "this is broken" claim is what stops anyone re-testing. The fix
+  (#54, resolving `@lid` participants from Baileys' own `Contact.phoneNumber`) is deployed.
+  Verified in the live journal rather than assumed: 66 `unresolvedLidCount` warnings in the four
+  hours before that deploy, **zero** in the hours since, with the last one at 09:11:46 — 48 seconds
+  before the restart that carried the fix. All three chapter groups (51/8/4 participants) now
+  resolve fully. See `transport/zaileys/index.ts`'s own note and `agent/handle-message.ts`'s
+  `isFromKnownMemberDm`.
 - **`src/tools/roster/`** (added 2026-08-21, alongside `tools/recall/`) - `roster`, one tool for
   structured group/role membership questions ("who's in X", "how many hold role Y"), resolving
   `target` against this chapter's configured groups first (`resolveGroupTargetByLabel`, exact

@@ -134,6 +134,17 @@ describe.skipIf(!optedIn || !lockIsFree)("leader election", () => {
     expect(holder?.pid).toBe(leaderPid);
     // ISO 8601, so a log line is unambiguous about the timezone.
     expect(holder?.backendStartedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+
+    // The liveness field `scripts/health-check.ts` reads. It must be a real,
+    // recent timestamp — we queried on this connection moments ago — because a
+    // health check that silently receives `null` degrades to "holder exists",
+    // which is exactly the check that stayed green through the outage.
+    expect(holder?.lastActivityAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    // Postgres computes this, so it is free of the clock skew between this
+    // process and the database — the real VM's first run read `-3` seconds
+    // when the caller diffed it locally.
+    expect(holder?.idleSeconds).toBeLessThan(60);
+    expect(holder?.idleSeconds).toBeGreaterThanOrEqual(0);
   });
 
   it("is re-entrant on acquire, and that does not create a second holder", async () => {
