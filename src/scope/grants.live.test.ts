@@ -32,18 +32,10 @@ import {
   scopeGrants,
 } from "../db/schema.js";
 import { loadHeldRoleTierIds } from "../identity/index.js";
-import {
-  forgetMemory,
-  insertMemory,
-  recallRelevantMemories,
-} from "../memory/repository.js";
+import { forgetMemory, insertMemory, recallRelevantMemories } from "../memory/repository.js";
 import { toJid } from "../transport/jid.js";
 import type { Jid } from "../transport/types.js";
-import {
-  insertGrant,
-  loadGrantsFor,
-  revokeGrantsForResource,
-} from "./grants.js";
+import { insertGrant, loadGrantsFor, revokeGrantsForResource } from "./grants.js";
 import { describeAudience } from "./audience.js";
 import { resolveShareTarget, shareMemory } from "./share.js";
 import type { TurnScope } from "./types.js";
@@ -112,11 +104,7 @@ async function insertPrivateMemory(content: string, kind: MemoryKind = "fact") {
   return row.id;
 }
 
-async function recall(
-  who: ReturnType<typeof asker>,
-  turn: TurnScope,
-  query: string,
-) {
+async function recall(who: ReturnType<typeof asker>, turn: TurnScope, query: string) {
   return await recallRelevantMemories(handle.db, who, turn, query);
 }
 
@@ -237,12 +225,8 @@ afterAll(async () => {
   await handle.db.delete(messages).where(eq(messages.chatId, groupA));
   await handle.db.delete(messages).where(eq(messages.chatId, priya));
   // `role_grants` and `role_tiers` both cascade from the organization.
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
-  await handle.db
-    .delete(contacts)
-    .where(inArray(contacts.jid, [priya, rahul, nobody]));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
+  await handle.db.delete(contacts).where(inArray(contacts.jid, [priya, rahul, nobody]));
   await handle.close();
 });
 
@@ -253,9 +237,7 @@ describe("grantedToAsker — person subject (live)", () => {
 
     // Before: private is owner-only. This is the assertion that would pass
     // vacuously if the fragment never matched, so it has to be paired.
-    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).not.toContain(
-      memoryId,
-    );
+    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).not.toContain(memoryId);
 
     await insertGrant(handle.db, {
       resourceKind: "memory",
@@ -265,13 +247,9 @@ describe("grantedToAsker — person subject (live)", () => {
       reason: "live test",
     });
 
-    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).toContain(
-      memoryId,
-    );
+    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).toContain(memoryId);
     // A third party is unaffected — the grant names one person.
-    expect(idsIn(await recall(asker(nobody), dm(nobody), token))).not.toContain(
-      memoryId,
-    );
+    expect(idsIn(await recall(asker(nobody), dm(nobody), token))).not.toContain(memoryId);
   });
 
   it("stops admitting it once revoked", async () => {
@@ -284,20 +262,11 @@ describe("grantedToAsker — person subject (live)", () => {
       grantedByJid: priya,
       reason: "live test",
     });
-    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).toContain(
-      memoryId,
-    );
+    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).toContain(memoryId);
 
-    const revoked = await revokeGrantsForResource(
-      handle.db,
-      () => new Date(),
-      "memory",
-      memoryId,
-    );
+    const revoked = await revokeGrantsForResource(handle.db, () => new Date(), "memory", memoryId);
     expect(revoked).toBe(1);
-    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).not.toContain(
-      memoryId,
-    );
+    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).not.toContain(memoryId);
   });
 });
 
@@ -316,37 +285,17 @@ describe("grantedToAsker — role subject (live)", () => {
     // Loaded the way production loads it, not hand-built — this also proves
     // `loadHeldRoleTierIds` and the `::text` cast in the fragment agree on the
     // uuid's textual form.
-    const rahulTiers = await loadHeldRoleTierIds(
-      handle.db,
-      organizationId,
-      rahul,
-    );
+    const rahulTiers = await loadHeldRoleTierIds(handle.db, organizationId, rahul);
     expect(rahulTiers).toContain(coreTierId);
 
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { roleTierIds: rahulTiers }),
-          dm(rahul),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { roleTierIds: rahulTiers }), dm(rahul), token)),
     ).toContain(memoryId);
 
-    const nobodyTiers = await loadHeldRoleTierIds(
-      handle.db,
-      organizationId,
-      nobody,
-    );
+    const nobodyTiers = await loadHeldRoleTierIds(handle.db, organizationId, nobody);
     expect(nobodyTiers.size).toBe(0);
     expect(
-      idsIn(
-        await recall(
-          asker(nobody, { roleTierIds: nobodyTiers }),
-          dm(nobody),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(nobody, { roleTierIds: nobodyTiers }), dm(nobody), token)),
     ).not.toContain(memoryId);
   });
 });
@@ -358,13 +307,7 @@ describe("grantedIntoGroup — the room half (live)", () => {
 
     const inBothGroups = new Set([groupA, groupB]);
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { groupJids: inBothGroups }),
-          inGroup(groupA),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { groupJids: inBothGroups }), inGroup(groupA), token)),
     ).not.toContain(memoryId);
 
     await insertGrant(handle.db, {
@@ -376,26 +319,14 @@ describe("grantedIntoGroup — the room half (live)", () => {
     });
 
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { groupJids: inBothGroups }),
-          inGroup(groupA),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { groupJids: inBothGroups }), inGroup(groupA), token)),
     ).toContain(memoryId);
 
     // Group B was never granted. Entitlement passes (Rahul is in A, so the
     // grant reaches him) and the *room* is what refuses — exactly the
     // separation the two-axis rule exists to enforce.
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { groupJids: inBothGroups }),
-          inGroup(groupB),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { groupJids: inBothGroups }), inGroup(groupB), token)),
     ).not.toContain(memoryId);
   });
 
@@ -411,17 +342,9 @@ describe("grantedIntoGroup — the room half (live)", () => {
     });
 
     // Rahul may now know it. That is not permission to say it in a room.
-    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).toContain(
-      memoryId,
-    );
+    expect(idsIn(await recall(asker(rahul), dm(rahul), token))).toContain(memoryId);
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { groupJids: new Set([groupA]) }),
-          inGroup(groupA),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { groupJids: new Set([groupA]) }), inGroup(groupA), token)),
     ).not.toContain(memoryId);
   });
 
@@ -451,10 +374,7 @@ describe("grantedIntoGroup — the room half (live)", () => {
 describe("a grant beats the rapport class gate (live)", () => {
   it("admits a granted rapport row to someone without ask_rapport_memory", async () => {
     const token = `windlebrook ${randomUUID().slice(0, 8)}`;
-    const memoryId = await insertPrivateMemory(
-      `priya knows ${token}`,
-      "rapport",
-    );
+    const memoryId = await insertPrivateMemory(`priya knows ${token}`, "rapport");
 
     await insertGrant(handle.db, {
       resourceKind: "memory",
@@ -468,13 +388,7 @@ describe("a grant beats the rapport class gate (live)", () => {
     // silently never surface — the failure mode where someone believes they
     // shared something and did not.
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { hasRapportCapability: false }),
-          dm(rahul),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { hasRapportCapability: false }), dm(rahul), token)),
     ).toContain(memoryId);
   });
 });
@@ -488,12 +402,7 @@ describe("archive grants (live)", () => {
     const query = row?.body ?? "";
     expect(query.length).toBeGreaterThan(0);
 
-    const before = await searchArchive(
-      handle.db,
-      askerFor(rahul),
-      dm(rahul),
-      query,
-    );
+    const before = await searchArchive(handle.db, askerFor(rahul), dm(rahul), query);
     expect(before.map((r) => r.messageId)).not.toContain(priyaDmMessageId);
 
     await insertGrant(handle.db, {
@@ -504,35 +413,18 @@ describe("archive grants (live)", () => {
       reason: "live test",
     });
 
-    const after = await searchArchive(
-      handle.db,
-      askerFor(rahul),
-      dm(rahul),
-      query,
-    );
+    const after = await searchArchive(handle.db, askerFor(rahul), dm(rahul), query);
     expect(after.map((r) => r.messageId)).toContain(priyaDmMessageId);
 
-    await revokeGrantsForResource(
-      handle.db,
-      () => new Date(),
-      "message",
-      priyaDmMessageId,
-    );
-    const afterRevoke = await searchArchive(
-      handle.db,
-      askerFor(rahul),
-      dm(rahul),
-      query,
-    );
+    await revokeGrantsForResource(handle.db, () => new Date(), "message", priyaDmMessageId);
+    const afterRevoke = await searchArchive(handle.db, askerFor(rahul), dm(rahul), query);
     expect(afterRevoke.map((r) => r.messageId)).not.toContain(priyaDmMessageId);
   });
 });
 
 describe("insertGrant idempotency (live)", () => {
   it("returns created:false on the second identical share and writes one row", async () => {
-    const memoryId = await insertPrivateMemory(
-      `priya knows fenwater ${randomUUID().slice(0, 8)}`,
-    );
+    const memoryId = await insertPrivateMemory(`priya knows fenwater ${randomUUID().slice(0, 8)}`);
     const subject = { kind: "person", jid: rahul } as const;
 
     const first = await insertGrant(handle.db, {
@@ -649,13 +541,7 @@ describe("shareMemory end to end (live)", () => {
     // row that no query picks up is the failure mode this pairing exists to
     // catch.
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { groupJids: new Set([groupA]) }),
-          inGroup(groupA),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { groupJids: new Set([groupA]) }), inGroup(groupA), token)),
     ).toContain(memoryId);
   });
 
@@ -865,22 +751,10 @@ describe("forgetting a shared row revokes its shares (live, S32)", () => {
     });
 
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { groupJids: new Set([groupA]) }),
-          inGroup(groupA),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { groupJids: new Set([groupA]) }), inGroup(groupA), token)),
     ).toContain(memoryId);
 
-    const outcome = await forgetMemory(
-      handle.db,
-      priya,
-      memoryId,
-      "live test",
-      new Date(),
-    );
+    const outcome = await forgetMemory(handle.db, priya, memoryId, "live test", new Date());
     expect(outcome).toEqual({ result: "forgotten", grantsRevoked: 2 });
 
     // Both halves have to be gone. Recall filters on `forgottenReason`, so the
@@ -889,13 +763,7 @@ describe("forgetting a shared row revokes its shares (live, S32)", () => {
     const remaining = await loadGrantsFor(handle.db, "memory", [memoryId]);
     expect(remaining.get(memoryId)).toBeUndefined();
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { groupJids: new Set([groupA]) }),
-          inGroup(groupA),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { groupJids: new Set([groupA]) }), inGroup(groupA), token)),
     ).not.toContain(memoryId);
   });
 
@@ -924,9 +792,7 @@ describe("forgetting a shared row revokes its shares (live, S32)", () => {
       result: "not_found_or_not_yours",
       grantsRevoked: 0,
     });
-    expect(
-      (await loadGrantsFor(handle.db, "memory", [memoryId])).get(memoryId),
-    ).toHaveLength(1);
+    expect((await loadGrantsFor(handle.db, "memory", [memoryId])).get(memoryId)).toHaveLength(1);
   });
 });
 
@@ -959,9 +825,7 @@ describe("superseding a shared row revokes its shares too (live, S32)", () => {
       { id: memoryId, allowedSupersedeIds: new Set([memoryId]) },
     );
 
-    expect(
-      (await loadGrantsFor(handle.db, "memory", [memoryId])).get(memoryId),
-    ).toBeUndefined();
+    expect((await loadGrantsFor(handle.db, "memory", [memoryId])).get(memoryId)).toBeUndefined();
   });
 });
 
@@ -1011,9 +875,7 @@ describe("describeAudience — who can see this (live, S32)", () => {
   });
 
   it("says a row has not been shared, rather than staying silent about it", async () => {
-    const memoryId = await insertPrivateMemory(
-      `priya knows quiet ${randomUUID().slice(0, 8)}`,
-    );
+    const memoryId = await insertPrivateMemory(`priya knows quiet ${randomUUID().slice(0, 8)}`);
     const result = await describeAudience(
       handle.db,
       {
@@ -1103,13 +965,7 @@ describe("shareMemory to a role (live)", () => {
 
     // And it reaches a tier holder. Rahul holds core (fixture), Priya does not.
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { roleTierIds: new Set([coreTierId]) }),
-          dm(rahul),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { roleTierIds: new Set([coreTierId]) }), dm(rahul), token)),
     ).toContain(memoryId);
   });
 
@@ -1134,13 +990,7 @@ describe("shareMemory to a role (live)", () => {
     );
 
     expect(
-      idsIn(
-        await recall(
-          asker(rahul, { roleTierIds: new Set<string>() }),
-          dm(rahul),
-          token,
-        ),
-      ),
+      idsIn(await recall(asker(rahul, { roleTierIds: new Set<string>() }), dm(rahul), token)),
     ).not.toContain(memoryId);
   });
 
@@ -1174,9 +1024,7 @@ describe("shareMemory to a role (live)", () => {
     // Readable in his DM...
     expect(idsIn(await recall(holder, dm(rahul), token))).toContain(memoryId);
     // ...and not speakable in a group, tier or no tier.
-    expect(idsIn(await recall(holder, inGroup(groupA), token))).not.toContain(
-      memoryId,
-    );
+    expect(idsIn(await recall(holder, inGroup(groupA), token))).not.toContain(memoryId);
   });
 
   it("refuses someone else's row without the capability, and allows it with", async () => {
@@ -1225,9 +1073,7 @@ describe("shareMemory to a role (live)", () => {
   });
 
   it("refuses an unknown role name rather than matching something close", async () => {
-    const memoryId = await insertPrivateMemory(
-      `priya knows ${randomUUID().slice(0, 8)}`,
-    );
+    const memoryId = await insertPrivateMemory(`priya knows ${randomUUID().slice(0, 8)}`);
     expect(
       await shareMemory(
         handle.db,

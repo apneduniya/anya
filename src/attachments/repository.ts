@@ -49,10 +49,7 @@ function toAttachmentRow(row: typeof attachments.$inferSelect): AttachmentRow {
   };
 }
 
-export async function recordAttachment(
-  db: Db,
-  attachment: NewAttachment,
-): Promise<AttachmentRow> {
+export async function recordAttachment(db: Db, attachment: NewAttachment): Promise<AttachmentRow> {
   const [row] = await db
     .insert(attachments)
     .values({
@@ -96,33 +93,18 @@ export async function getAttachmentForMessage(
   return row ? toAttachmentRow(row) : null;
 }
 
-export async function markEvicted(
-  db: Db,
-  id: string,
-  evictedAt: Date,
-): Promise<void> {
-  await db
-    .update(attachments)
-    .set({ status: "evicted", evictedAt })
-    .where(eq(attachments.id, id));
+export async function markEvicted(db: Db, id: string, evictedAt: Date): Promise<void> {
+  await db.update(attachments).set({ status: "evicted", evictedAt }).where(eq(attachments.id, id));
 }
 
 /** What the scheduled eviction job (chat archive plan Phase 4) reads —
  * every currently-`stored` row captured before `olderThan`, oldest first,
  * so it can delete the R2 object and then call `markEvicted` for each. */
-export async function loadStoredBefore(
-  db: Db,
-  olderThan: Date,
-): Promise<readonly AttachmentRow[]> {
+export async function loadStoredBefore(db: Db, olderThan: Date): Promise<readonly AttachmentRow[]> {
   const rows = await db
     .select()
     .from(attachments)
-    .where(
-      and(
-        eq(attachments.status, "stored"),
-        lt(attachments.capturedAt, olderThan),
-      ),
-    )
+    .where(and(eq(attachments.status, "stored"), lt(attachments.capturedAt, olderThan)))
     .orderBy(asc(attachments.capturedAt));
   return rows.map(toAttachmentRow);
 }
@@ -172,10 +154,4 @@ export async function loadAttachmentOrphanCandidates(
 /** The `messages.kind` values that can carry a downloadable attachment —
  * `text` and `poll` never do, so excluding them keeps the sweep from issuing a
  * delete per ordinary chat message. */
-const ATTACHMENT_BEARING_KINDS = [
-  "image",
-  "video",
-  "audio",
-  "document",
-  "sticker",
-] as const;
+const ATTACHMENT_BEARING_KINDS = ["image", "video", "audio", "document", "sticker"] as const;

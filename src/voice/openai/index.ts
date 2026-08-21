@@ -87,10 +87,7 @@ export function createOpenAiTranscriber(
   deps: { readonly log: Logger },
 ): Transcriber {
   return {
-    async transcribe(
-      audio: Buffer,
-      mimeType: string,
-    ): Promise<TranscriptionResult | null> {
+    async transcribe(audio: Buffer, mimeType: string): Promise<TranscriptionResult | null> {
       if (config.apiKey.length === 0 || audio.byteLength === 0) return null;
 
       try {

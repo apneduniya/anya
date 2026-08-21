@@ -164,11 +164,7 @@ function closeSeam(_match: string, before: string, after: string): string {
  * a character whose lowercase is longer simply never matches, which is the
  * right answer.
  */
-function indexOfCaseInsensitive(
-  text: string,
-  needle: string,
-  from: number,
-): number {
+function indexOfCaseInsensitive(text: string, needle: string, from: number): number {
   const lowerNeedle = needle.toLowerCase();
   for (let i = from; i + needle.length <= text.length; i += 1) {
     if (text.slice(i, i + needle.length).toLowerCase() === lowerNeedle) {
@@ -333,8 +329,7 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
     if (next === sanitized) break;
     sanitized = next;
   }
-  const { working: withPlaceholders, pieces: protectedPieces } =
-    protectTogetherSpans(sanitized);
+  const { working: withPlaceholders, pieces: protectedPieces } = protectTogetherSpans(sanitized);
   const normalized = withPlaceholders.replace(LEGACY_BREAK_PATTERN, "\n");
 
   function restore(piece: string): string {
@@ -374,9 +369,7 @@ export function extractBubbleMarkers(rawText: string): readonly string[] {
     .filter((piece) => piece.length > 0);
 
   if (pieces.length === 0) {
-    const fallback = restore(
-      withPlaceholders.replace(LEGACY_BREAK_PATTERN, ""),
-    ).trim();
+    const fallback = restore(withPlaceholders.replace(LEGACY_BREAK_PATTERN, "")).trim();
     return [fallback];
   }
   if (pieces.length <= MAX_BUBBLES_PER_TURN) return pieces;

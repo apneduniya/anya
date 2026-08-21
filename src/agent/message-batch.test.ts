@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  createMessageBatcher,
-  mergeBatchMessages,
-  type BatchedMessage,
-} from "./message-batch.js";
+import { createMessageBatcher, mergeBatchMessages, type BatchedMessage } from "./message-batch.js";
 import type { Clock } from "../lib/time.js";
 import type { InboundImage, RepliedToAccessor } from "../transport/types.js";
 import { toJid } from "../transport/jid.js";
@@ -178,14 +174,10 @@ describe("createMessageBatcher", () => {
 });
 
 describe("mergeBatchMessages", () => {
-  function repliesToAnya(
-    text: string | null = "an Anya reply",
-  ): RepliedToAccessor {
+  function repliesToAnya(text: string | null = "an Anya reply"): RepliedToAccessor {
     return async () => ({ isFromMe: true, text });
   }
-  function repliesToSomeoneElse(
-    text: string | null = "someone else's message",
-  ): RepliedToAccessor {
+  function repliesToSomeoneElse(text: string | null = "someone else's message"): RepliedToAccessor {
     return async () => ({ isFromMe: false, text });
   }
 
@@ -203,10 +195,7 @@ describe("mergeBatchMessages", () => {
   });
 
   it("stays null when nothing in the batch was a reply-quote at all", () => {
-    const merged = mergeBatchMessages([
-      entry({ text: "one" }),
-      entry({ text: "two" }),
-    ]);
+    const merged = mergeBatchMessages([entry({ text: "one" }), entry({ text: "two" })]);
     expect(merged.repliedTo).toBeNull();
   });
 
@@ -244,10 +233,7 @@ describe("mergeBatchMessages", () => {
       text: "wait what about the actual venue",
       repliedTo: repliesToAnya("venue's still open"),
     });
-    const merged = mergeBatchMessages([
-      repliedToStickerFirst,
-      repliedToRealAnswer,
-    ]);
+    const merged = mergeBatchMessages([repliedToStickerFirst, repliedToRealAnswer]);
     const resolved = await merged.repliedTo?.();
     expect(resolved?.isFromMe).toBe(true);
     expect(resolved?.text).toBe("venue's still open");
@@ -300,10 +286,7 @@ describe("mergeBatchMessages", () => {
       repliedTo: repliesToAnya(),
       mentionedJids: ["919000000009@s.whatsapp.net"],
     });
-    const merged = mergeBatchMessages([
-      entry({ text: "hey" }),
-      repliedAndMentionedTogether,
-    ]);
+    const merged = mergeBatchMessages([entry({ text: "hey" }), repliedAndMentionedTogether]);
     expect(merged.mentionedJids).toEqual(["919000000009@s.whatsapp.net"]);
   });
 });

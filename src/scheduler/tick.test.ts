@@ -8,12 +8,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { createLogger } from "../lib/logger.js";
-import {
-  runSchedulerTick,
-  type DueItem,
-  type SchedulerTickDeps,
-  type TickSource,
-} from "./tick.js";
+import { runSchedulerTick, type DueItem, type SchedulerTickDeps, type TickSource } from "./tick.js";
 
 const log = createLogger({ level: "silent", pretty: false });
 
@@ -87,8 +82,6 @@ describe("runSchedulerTick — generalized core loop", () => {
   });
 
   it("an empty source list is a genuine no-op, not an error", async () => {
-    await expect(
-      runSchedulerTick(baseDeps(new Date()), []),
-    ).resolves.toBeUndefined();
+    await expect(runSchedulerTick(baseDeps(new Date()), [])).resolves.toBeUndefined();
   });
 });

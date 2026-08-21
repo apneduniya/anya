@@ -70,15 +70,7 @@ function matchIos(line: string): TimestampGroups | null {
   const m = IOS_PREFIX.exec(line);
   if (!m) return null;
   const [, day, month, year, hour, minute, second, meridiem, rest] = m;
-  if (
-    !day ||
-    !month ||
-    !year ||
-    !hour ||
-    !minute ||
-    !second ||
-    rest === undefined
-  ) {
+  if (!day || !month || !year || !hour || !minute || !second || rest === undefined) {
     return null;
   }
   return { day, month, year, hour, minute, second, meridiem, rest };
@@ -92,8 +84,7 @@ function toFullYear(y: string): number {
 function buildDate(g: TimestampGroups, dateOrder: DateOrder): Date | null {
   const dayNum = Number(g.day);
   const monthNum = Number(g.month);
-  const [day, month] =
-    dateOrder === "DMY" ? [dayNum, monthNum] : [monthNum, dayNum];
+  const [day, month] = dateOrder === "DMY" ? [dayNum, monthNum] : [monthNum, dayNum];
 
   let hour = Number(g.hour);
   if (g.meridiem) {
@@ -121,9 +112,7 @@ function buildDate(g: TimestampGroups, dateOrder: DateOrder): Date | null {
  * practice. A system/notification line ("Priya added Rahul") has no such
  * split at all and returns `null`.
  */
-function splitSenderAndText(
-  rest: string,
-): { senderName: string; text: string } | null {
+function splitSenderAndText(rest: string): { senderName: string; text: string } | null {
   const match = /^([^:\n]{1,100}?): (.*)$/s.exec(rest);
   if (!match) return null;
   const [, senderName, text] = match;
@@ -131,10 +120,7 @@ function splitSenderAndText(
   return { senderName: senderName.trim(), text };
 }
 
-export function parseWhatsAppExport(
-  raw: string,
-  dateOrder: DateOrder,
-): ParseResult {
+export function parseWhatsAppExport(raw: string, dateOrder: DateOrder): ParseResult {
   const cleaned = raw.replace(INVISIBLE_MARKS, "");
   const lines = cleaned.split(/\r\n|\r|\n/);
 

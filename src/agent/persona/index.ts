@@ -13,25 +13,17 @@ import { fileURLToPath } from "node:url";
 import { AnyaError } from "../../lib/errors.js";
 import { personaSchema, type Persona, type PersonaSurface } from "./schema.js";
 
-const DEFAULT_CHARACTER_FILE = fileURLToPath(
-  new URL("./anya.character.json", import.meta.url),
-);
+const DEFAULT_CHARACTER_FILE = fileURLToPath(new URL("./anya.character.json", import.meta.url));
 
 /** Thrown when the character file is missing, unreadable, or fails validation. */
 export class PersonaLoadError extends AnyaError {}
 
-export async function loadPersona(
-  path: string = DEFAULT_CHARACTER_FILE,
-): Promise<Persona> {
+export async function loadPersona(path: string = DEFAULT_CHARACTER_FILE): Promise<Persona> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (cause) {
-    throw new PersonaLoadError(
-      `could not read character file at '${path}'`,
-      { path },
-      { cause },
-    );
+    throw new PersonaLoadError(`could not read character file at '${path}'`, { path }, { cause });
   }
 
   let json: unknown;
@@ -198,10 +190,7 @@ export const FEW_SHOT_COUNT = 10;
  * confine persona to one opening and one closing line. `style.report`'s own
  * guidance is directive enough on its own without an example.
  */
-export function buildSystemPrompt(
-  persona: Persona,
-  surface: PersonaSurface,
-): string {
+export function buildSystemPrompt(persona: Persona, surface: PersonaSurface): string {
   const voice = [
     `Bio: ${persona.bio.join(" ")}`,
     `Personality: ${persona.adjectives.join(", ")}.`,
@@ -222,9 +211,7 @@ export function buildSystemPrompt(
 
   const fewShot =
     surface === "post"
-      ? persona.postExamples
-          .slice(0, FEW_SHOT_COUNT)
-          .map((example) => `Example: ${example}`)
+      ? persona.postExamples.slice(0, FEW_SHOT_COUNT).map((example) => `Example: ${example}`)
       : surface === "report"
         ? []
         : persona.messageExamples

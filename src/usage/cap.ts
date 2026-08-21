@@ -40,12 +40,7 @@ export async function checkUsageCap(
   if (capUsd === undefined) {
     return { blocked: false, warn: false, spentUsd: 0, capUsd: null };
   }
-  const spentUsd = await getMonthToDateCostUsd(
-    db,
-    organizationId,
-    now,
-    chapterTimezone,
-  );
+  const spentUsd = await getMonthToDateCostUsd(db, organizationId, now, chapterTimezone);
   return {
     blocked: spentUsd >= capUsd,
     warn: spentUsd >= capUsd * warnThresholdFraction,

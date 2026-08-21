@@ -84,9 +84,7 @@ export function createR2AttachmentStore(config: R2Config): AttachmentStore {
       // R2/S3 delete is already idempotent server-side — a missing key is
       // not an error response, so there is no NoSuchKey case to swallow
       // here the way `get()` has to.
-      await client.send(
-        new DeleteObjectCommand({ Bucket: config.bucketName, Key: key }),
-      );
+      await client.send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: key }));
     },
   };
 }

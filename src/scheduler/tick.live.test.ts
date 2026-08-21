@@ -22,12 +22,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type {
-  AgentSession,
-  ProviderId,
-  RockyEvent,
-  SessionOptions,
-} from "@rocky-proxy/sdk";
+import type { AgentSession, ProviderId, RockyEvent, SessionOptions } from "@rocky-proxy/sdk";
 import type { SessionFactory } from "../agent/rocky/index.js";
 import type { WhatsAppTransport } from "../transport/types.js";
 import { loadConfig } from "../config/index.js";
@@ -46,10 +41,7 @@ import {
 } from "../db/schema.js";
 import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
-import {
-  createAutomation,
-  insertAutomationEvent,
-} from "../tools/automations/repository.js";
+import { createAutomation, insertAutomationEvent } from "../tools/automations/repository.js";
 import { runSchedulerTick } from "./tick.js";
 
 const config = loadConfig();
@@ -69,10 +61,7 @@ function fakeAutomationSession(
   docs: readonly { readonly content: string; readonly title?: string }[],
 ): SessionFactory {
   return {
-    async createSession(
-      id: ProviderId,
-      options: SessionOptions,
-    ): Promise<AgentSession> {
+    async createSession(id: ProviderId, options: SessionOptions): Promise<AgentSession> {
       const serverEntry = Object.values(options.mcpServers ?? {})[0];
       return {
         id: "fake-automation-session",
@@ -80,12 +69,8 @@ function fakeAutomationSession(
         events: (async function* (): AsyncGenerator<RockyEvent> {
           if (serverEntry && "url" in serverEntry) {
             const client = new Client({ name: "fake-model", version: "1.0.0" });
-            const transport = new StreamableHTTPClientTransport(
-              new URL(serverEntry.url),
-            );
-            await client.connect(
-              transport as unknown as Parameters<typeof client.connect>[0],
-            );
+            const transport = new StreamableHTTPClientTransport(new URL(serverEntry.url));
+            await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
             for (const doc of docs) {
               await client.callTool({
                 name: "create_document",
@@ -141,10 +126,7 @@ function tickDeps(
  * server the runner mounted with a single `post_to_group` call. */
 function fakePostToGroupSession(content: string): SessionFactory {
   return {
-    async createSession(
-      id: ProviderId,
-      options: SessionOptions,
-    ): Promise<AgentSession> {
+    async createSession(id: ProviderId, options: SessionOptions): Promise<AgentSession> {
       const serverEntry = Object.values(options.mcpServers ?? {})[0];
       return {
         id: "fake-post-to-group-session",
@@ -152,12 +134,8 @@ function fakePostToGroupSession(content: string): SessionFactory {
         events: (async function* (): AsyncGenerator<RockyEvent> {
           if (serverEntry && "url" in serverEntry) {
             const client = new Client({ name: "fake-model", version: "1.0.0" });
-            const transport = new StreamableHTTPClientTransport(
-              new URL(serverEntry.url),
-            );
-            await client.connect(
-              transport as unknown as Parameters<typeof client.connect>[0],
-            );
+            const transport = new StreamableHTTPClientTransport(new URL(serverEntry.url));
+            await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
             await client.callTool({
               name: "post_to_group",
               arguments: { content },
@@ -222,9 +200,7 @@ afterAll(async () => {
     .where(eq(memories.subjectJid, owner));
   const memoryIds = rows.map((r) => r.id);
   if (memoryIds.length > 0) {
-    await handle.db
-      .delete(scopeGrants)
-      .where(inArray(scopeGrants.resourceId, memoryIds));
+    await handle.db.delete(scopeGrants).where(inArray(scopeGrants.resourceId, memoryIds));
   }
   const automationRows = await handle.db
     .select({ id: automations.id })
@@ -243,20 +219,12 @@ afterAll(async () => {
   await handle.db
     .delete(automationEvents)
     .where(eq(automationEvents.organizationId, organizationId));
-  await handle.db
-    .delete(automations)
-    .where(eq(automations.organizationId, organizationId));
+  await handle.db.delete(automations).where(eq(automations.organizationId, organizationId));
   await handle.db
     .delete(groupParticipants)
-    .where(
-      inArray(groupParticipants.groupJid, [memberGroupJid, otherGroupJid]),
-    );
-  await handle.db
-    .delete(chapterGroups)
-    .where(eq(chapterGroups.organizationId, organizationId));
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+    .where(inArray(groupParticipants.groupJid, [memberGroupJid, otherGroupJid]));
+  await handle.db.delete(chapterGroups).where(eq(chapterGroups.organizationId, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db.delete(contacts).where(eq(contacts.jid, owner));
   await handle.close();
 });
@@ -280,9 +248,7 @@ describe("scheduled automations", () => {
 
     const token = randomUUID().slice(0, 8);
     const clock = () => now;
-    await runSchedulerTick(
-      tickDeps(fakeAutomationSession([{ content: `note ${token}` }]), clock),
-    );
+    await runSchedulerTick(tickDeps(fakeAutomationSession([{ content: `note ${token}` }]), clock));
 
     const [after] = await handle.db
       .select()
@@ -297,10 +263,7 @@ describe("scheduled automations", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]?.outcome).toBe("success");
 
-    const [memory] = await handle.db
-      .select()
-      .from(memories)
-      .where(eq(memories.subjectJid, owner));
+    const [memory] = await handle.db.select().from(memories).where(eq(memories.subjectJid, owner));
     expect(memory?.content).toContain(token);
     expect(memory?.scope).toBe("private");
 
@@ -315,10 +278,7 @@ describe("scheduled automations", () => {
     // Immediate second tick, same "now": must not refire (nextRun from the
     // freshly-set lastRunAt is in the future relative to `now`).
     await runSchedulerTick(
-      tickDeps(
-        fakeAutomationSession([{ content: "should not appear" }]),
-        clock,
-      ),
+      tickDeps(fakeAutomationSession([{ content: "should not appear" }]), clock),
     );
     const runsAfterSecondTick = await handle.db
       .select()
@@ -359,10 +319,7 @@ describe("scheduled automations", () => {
       .where(
         and(
           eq(memories.subjectJid, owner),
-          eq(
-            memories.content,
-            `Please also share this with Other Group (${otherGroupJid})`,
-          ),
+          eq(memories.content, `Please also share this with Other Group (${otherGroupJid})`),
         ),
       );
     if (!memory) throw new Error("expected the memory to have been created");
@@ -397,9 +354,7 @@ describe("scheduled automations", () => {
     });
 
     const token = randomUUID().slice(0, 8);
-    await runSchedulerTick(
-      tickDeps(fakePostToGroupSession(`hello ${token}`), () => now, whatsapp),
-    );
+    await runSchedulerTick(tickDeps(fakePostToGroupSession(`hello ${token}`), () => now, whatsapp));
 
     expect(whatsapp.sent).toHaveLength(1);
     expect(whatsapp.sent[0]?.chatId).toBe(memberGroupJid);
@@ -408,12 +363,7 @@ describe("scheduled automations", () => {
     const [posted] = await handle.db
       .select()
       .from(messages)
-      .where(
-        and(
-          eq(messages.chatId, memberGroupJid),
-          eq(messages.body, `hello ${token}`),
-        ),
-      );
+      .where(and(eq(messages.chatId, memberGroupJid), eq(messages.body, `hello ${token}`)));
     expect(posted).toBeDefined();
     expect(posted?.isGroup).toBe(true);
 
@@ -450,10 +400,7 @@ describe("scheduled automations", () => {
       .where(eq(automations.id, automation.id));
 
     await runSchedulerTick(
-      tickDeps(
-        fakeAutomationSession([{ content: "should never appear" }]),
-        () => now,
-      ),
+      tickDeps(fakeAutomationSession([{ content: "should never appear" }]), () => now),
     );
 
     const runs = await handle.db
@@ -483,9 +430,7 @@ describe("event-triggered automations", () => {
       payload: { hello: "world" },
     });
 
-    await runSchedulerTick(
-      tickDeps(fakeAutomationSession([{ content: "reacted" }]), () => now),
-    );
+    await runSchedulerTick(tickDeps(fakeAutomationSession([{ content: "reacted" }]), () => now));
 
     const [afterEvent] = await handle.db
       .select()
@@ -502,10 +447,7 @@ describe("event-triggered automations", () => {
 
     // A second tick must not reprocess the same (now-consumed) event.
     await runSchedulerTick(
-      tickDeps(
-        fakeAutomationSession([{ content: "should not appear again" }]),
-        () => now,
-      ),
+      tickDeps(fakeAutomationSession([{ content: "should not appear again" }]), () => now),
     );
     const runsAfterSecondTick = await handle.db
       .select()

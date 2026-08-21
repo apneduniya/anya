@@ -127,11 +127,7 @@ export interface Asker {
 /** The database representation. `private` and `group` carry their own
  * discriminator so a column value is self-describing — a bare `"group"` (the
  * shape today) is precisely what finding D1 is about. */
-export type SerializedScope =
-  | `private:${string}`
-  | `group:${string}`
-  | "organisers"
-  | "internal";
+export type SerializedScope = `private:${string}` | `group:${string}` | "organisers" | "internal";
 
 export function serializeScope(scope: ResourceScope): SerializedScope {
   switch (scope.kind) {

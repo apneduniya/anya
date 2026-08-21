@@ -73,9 +73,7 @@ describe("create_document", () => {
       version: "1.0.0",
     });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
-    await client.connect(
-      transport as unknown as Parameters<typeof client.connect>[0],
-    );
+    await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
 
     const token = randomUUID().slice(0, 8);
     const result = await client.callTool({
@@ -84,9 +82,7 @@ describe("create_document", () => {
     });
     const text = Array.isArray(result.content)
       ? result.content
-          .map((p) =>
-            typeof p === "object" && p && "text" in p ? String(p.text) : "",
-          )
+          .map((p) => (typeof p === "object" && p && "text" in p ? String(p.text) : ""))
           .join("")
       : "";
     expect(text.toLowerCase()).toContain("recorded");
@@ -125,9 +121,7 @@ describe("create_document", () => {
       version: "1.0.0",
     });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
-    await client.connect(
-      transport as unknown as Parameters<typeof client.connect>[0],
-    );
+    await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
 
     await client.callTool({
       name: "create_document",
@@ -166,9 +160,7 @@ describe("post_to_group", () => {
     });
     const client = new Client({ name: "post-to-group-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
-    await client.connect(
-      transport as unknown as Parameters<typeof client.connect>[0],
-    );
+    await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
 
     const token = randomUUID().slice(0, 8);
     await client.callTool({
@@ -180,10 +172,7 @@ describe("post_to_group", () => {
     expect(sent[0]?.chatId).toBe(groupJid);
     expect(sent[0]?.text).toContain(token);
 
-    const [posted] = await handle.db
-      .select()
-      .from(messages)
-      .where(eq(messages.chatId, groupJid));
+    const [posted] = await handle.db.select().from(messages).where(eq(messages.chatId, groupJid));
     expect(posted?.body).toContain(token);
     expect(posted?.isGroup).toBe(true);
     expect(posted?.senderJid).toBe(ANYA_CONTACT_JID);
@@ -210,9 +199,7 @@ describe("post_to_group", () => {
       version: "1.0.0",
     });
     const transport = new StreamableHTTPClientTransport(new URL(server.url));
-    await client.connect(
-      transport as unknown as Parameters<typeof client.connect>[0],
-    );
+    await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
 
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).not.toContain("post_to_group");

@@ -186,12 +186,7 @@ export async function runAutomationTurn(
     };
   }
 
-  const sourceMessageId = await recordTrigger(
-    deps.db,
-    deps.clock,
-    automation,
-    firing,
-  );
+  const sourceMessageId = await recordTrigger(deps.db, deps.clock, automation, firing);
 
   const createdMemoryIds: string[] = [];
   const outputServer = await startAutomationOutputServer({
@@ -262,9 +257,7 @@ export async function runAutomationTurn(
     // of whatever `env` a caller set. This override is the half only a
     // caller can do.
     const sessionEnv = {
-      ...(deps.claudeConfigDir
-        ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir }
-        : {}),
+      ...(deps.claudeConfigDir ? { CLAUDE_CONFIG_DIR: deps.claudeConfigDir } : {}),
       ...(deps.provider === "claude-cli" ? { ANTHROPIC_API_KEY: "" } : {}),
     };
 
@@ -288,9 +281,7 @@ export async function runAutomationTurn(
     );
 
     try {
-      session.send(
-        "Run your fixed task now, using create_document for anything worth keeping.",
-      );
+      session.send("Run your fixed task now, using create_document for anything worth keeping.");
       for await (const event of session.events) {
         if (consumeEvent(event, state) === "done") break;
       }
@@ -306,8 +297,7 @@ export async function runAutomationTurn(
         "automation: firing failed with an uncaught error",
       );
       state.isError = true;
-      state.errorDetail =
-        cause instanceof Error ? cause.message : String(cause);
+      state.errorDetail = cause instanceof Error ? cause.message : String(cause);
     } finally {
       await session.close();
     }
@@ -369,17 +359,13 @@ export async function runAutomationTurn(
     const summary = state.isError
       ? `Your automation "${automation.label}" ran into a problem this time and didn't finish cleanly.`
       : `Your automation "${automation.label}" just ran — ${createdMemoryIds.length} document(s) created` +
-        (automation.shareTargets.length > 0
-          ? `, shared as configured.`
-          : `, kept private to you.`);
-    await deps.whatsapp
-      .send(automation.ownerJid, summary)
-      .catch((err: unknown) => {
-        deps.log.error(
-          { err, automationId: automation.id },
-          "automation: failed to send the post-firing notice",
-        );
-      });
+        (automation.shareTargets.length > 0 ? `, shared as configured.` : `, kept private to you.`);
+    await deps.whatsapp.send(automation.ownerJid, summary).catch((err: unknown) => {
+      deps.log.error(
+        { err, automationId: automation.id },
+        "automation: failed to send the post-firing notice",
+      );
+    });
   }
 
   return {

@@ -43,9 +43,7 @@ function baseDeps(
     organizationId,
     pipedream: null, // no third-party app tools exercised in these scenarios
     mintPipedreamToken: () => {
-      throw new Error(
-        "mintPipedreamToken should never be called: pipedream is null",
-      );
+      throw new Error("mintPipedreamToken should never be called: pipedream is null");
     },
     // Not under test here — mcpAccountSource's own construction and
     // behavior are covered by `tools/pipedream/account-source.test.ts`.
@@ -104,9 +102,7 @@ function baseDeps(
   };
 }
 
-function turnInput(
-  senderJid: (typeof jids)[keyof typeof jids],
-): AgentTurnInput {
+function turnInput(senderJid: (typeof jids)[keyof typeof jids]): AgentTurnInput {
   return {
     senderJid,
     senderName: "Test Sender",
@@ -152,9 +148,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.close();
 });
 
@@ -314,9 +308,7 @@ describe("runTurn", () => {
   });
 
   it("replySegments is null exactly when replyText is null", async () => {
-    const events: RockyEvent[] = [
-      { type: "result", subtype: "success", isError: false },
-    ];
+    const events: RockyEvent[] = [{ type: "result", subtype: "success", isError: false }];
     const { factory } = createFakeRockySession({ events });
 
     const result = await runTurn(baseDeps(factory), turnInput(jids.noText));
@@ -326,9 +318,7 @@ describe("runTurn", () => {
   });
 
   it("returns replyText: null when the session produced no text at all", async () => {
-    const events: RockyEvent[] = [
-      { type: "result", subtype: "success", isError: false },
-    ];
+    const events: RockyEvent[] = [{ type: "result", subtype: "success", isError: false }];
     const { factory } = createFakeRockySession({ events });
 
     const result = await runTurn(baseDeps(factory), turnInput(jids.noText));
@@ -365,9 +355,7 @@ describe("runTurn", () => {
   });
 
   it("passes the session's onPermission handler through to the fake factory", async () => {
-    const events: RockyEvent[] = [
-      { type: "result", subtype: "success", isError: false },
-    ];
+    const events: RockyEvent[] = [{ type: "result", subtype: "success", isError: false }];
     const { factory, recorder } = createFakeRockySession({ events }, [
       {
         id: "req-1",

@@ -84,9 +84,7 @@ export const repliedMessageContextSchema = z.object({
   text: z.string(),
 });
 
-export type ParsedRepliedMessageContext = z.infer<
-  typeof repliedMessageContextSchema
->;
+export type ParsedRepliedMessageContext = z.infer<typeof repliedMessageContextSchema>;
 
 /** Mirrors `ConnectionEventMap["disconnect"]` (`client/types.ts`). */
 export const disconnectPayloadSchema = z.object({

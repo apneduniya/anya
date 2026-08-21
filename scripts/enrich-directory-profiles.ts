@@ -65,16 +65,7 @@ const SOCIAL_PATTERNS: readonly SocialPattern[] = [
   {
     platform: "instagram",
     regex: /(?:https?:\/\/)?(?:www\.)?instagram\.com\/([a-zA-Z0-9_.]+)/gi,
-    reserved: new Set([
-      "p",
-      "reel",
-      "reels",
-      "stories",
-      "explore",
-      "accounts",
-      "direct",
-      "tv",
-    ]),
+    reserved: new Set(["p", "reel", "reels", "stories", "explore", "accounts", "direct", "tv"]),
   },
   {
     platform: "twitter",
@@ -110,9 +101,7 @@ const SOCIAL_PATTERNS: readonly SocialPattern[] = [
   },
 ];
 
-function extractSocials(
-  messageBodies: readonly string[],
-): Record<string, string> {
+function extractSocials(messageBodies: readonly string[]): Record<string, string> {
   const found: Record<string, string> = {};
   for (const body of messageBodies) {
     for (const { platform, regex, reserved } of SOCIAL_PATTERNS) {
@@ -136,9 +125,7 @@ add, infer, or guess anything not explicitly present in the list. Do not invent 
 isn't stated. If the facts are too thin, contradictory, or simply don't add up to a coherent one-sentence bio, \
 return null rather than fabricating one.`;
 
-async function synthesiseBio(
-  selfFacts: readonly string[],
-): Promise<string | null> {
+async function synthesiseBio(selfFacts: readonly string[]): Promise<string | null> {
   if (selfFacts.length < MIN_SELF_FACTS_FOR_BIO) return null;
   if (config.model.openaiApiKey.length === 0) return null;
 
@@ -162,10 +149,7 @@ async function main(): Promise<void> {
 
   const handle = connect(config.databaseUrl);
   try {
-    const organization = await getOrganization(
-      handle.db,
-      config.organizationSlug,
-    );
+    const organization = await getOrganization(handle.db, config.organizationSlug);
     if (!organization) {
       log.error("no organization seeded — nothing to enrich");
       process.exitCode = 1;
@@ -182,10 +166,7 @@ async function main(): Promise<void> {
       .where(eq(directoryProfiles.organizationId, organization.id));
 
     const bounded = limit !== undefined ? profiles.slice(0, limit) : profiles;
-    log.info(
-      { candidateCount: bounded.length },
-      "enrich: profiles to consider",
-    );
+    log.info({ candidateCount: bounded.length }, "enrich: profiles to consider");
 
     let socialsUpdated = 0;
     let biosUpdated = 0;
@@ -203,8 +184,7 @@ async function main(): Promise<void> {
         .where(eq(messages.senderJid, jid));
       const newSocials = extractSocials(ownMessages.map((m) => m.body));
       const mergedSocials = { ...newSocials, ...existingSocials }; // existing always wins
-      const socialsChanged =
-        JSON.stringify(mergedSocials) !== JSON.stringify(existingSocials);
+      const socialsChanged = JSON.stringify(mergedSocials) !== JSON.stringify(existingSocials);
 
       // ── bio: classifier, from this person's own self-report memories only ──
       let newBio: string | null = null;

@@ -25,12 +25,7 @@
         "varsIgnorePattern": "^_"
       }
     ],
-    "prefer-const": [
-      "error",
-      {
-        "ignoreReadBeforeAssign": true
-      }
-    ],
+    "prefer-const": "error",
     "no-console": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
@@ -132,6 +127,21 @@
       ],
       "rules": {
         "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "src/index.ts",
+        "scripts/mock-whatsapp.ts",
+        "src/agent/handle-message.live.test.ts"
+      ],
+      "rules": {
+        "prefer-const": [
+          "error",
+          {
+            "ignoreReadBeforeAssign": true
+          }
+        ]
       }
     }
   ]

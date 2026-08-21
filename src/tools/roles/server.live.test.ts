@@ -66,9 +66,7 @@ async function startServerAs(callerJid: Jid, callerIsCreator = false) {
   });
   const client = new Client({ name: "roles-gate-test", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(server.url));
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
   return { server, client };
 }
 
@@ -89,12 +87,7 @@ beforeAll(async () => {
   handle = connect(config.databaseUrl);
   await handle.db
     .insert(contacts)
-    .values([
-      { jid: web3Lead },
-      { jid: orgLead },
-      { jid: member1 },
-      { jid: member2 },
-    ])
+    .values([{ jid: web3Lead }, { jid: orgLead }, { jid: member1 }, { jid: member2 }])
     .onConflictDoNothing({ target: contacts.jid });
 
   const [org] = await handle.db
@@ -112,9 +105,7 @@ beforeAll(async () => {
   // tests below goes through its slug ("design"), the same way a real chat
   // command would. The row still has to exist for that resolution to
   // succeed.
-  await handle.db
-    .insert(domains)
-    .values({ organizationId, slug: "design", name: "Design" });
+  await handle.db.insert(domains).values({ organizationId, slug: "design", name: "Design" });
   if (!web3Domain) {
     throw new Error("fixture domain insert returned no row");
   }
@@ -189,27 +180,15 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await handle.db
-    .delete(roleGrants)
-    .where(eq(roleGrants.organizationId, organizationId));
-  await handle.db
-    .delete(groupParticipants)
-    .where(eq(groupParticipants.groupJid, web3GroupJid));
-  await handle.db
-    .delete(chapterGroups)
-    .where(eq(chapterGroups.organizationId, organizationId));
+  await handle.db.delete(roleGrants).where(eq(roleGrants.organizationId, organizationId));
+  await handle.db.delete(groupParticipants).where(eq(groupParticipants.groupJid, web3GroupJid));
+  await handle.db.delete(chapterGroups).where(eq(chapterGroups.organizationId, organizationId));
   await handle.db
     .delete(directoryProfiles)
     .where(eq(directoryProfiles.organizationId, organizationId));
-  await handle.db
-    .delete(roleTiers)
-    .where(eq(roleTiers.organizationId, organizationId));
-  await handle.db
-    .delete(domains)
-    .where(eq(domains.organizationId, organizationId));
-  await handle.db
-    .delete(organizations)
-    .where(eq(organizations.id, organizationId));
+  await handle.db.delete(roleTiers).where(eq(roleTiers.organizationId, organizationId));
+  await handle.db.delete(domains).where(eq(domains.organizationId, organizationId));
+  await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.db
     .delete(contacts)
     .where(inArray(contacts.jid, [web3Lead, orgLead, member1, member2]));
@@ -326,10 +305,7 @@ describe("the rank ladder — strictly below, never equal (R8/R9)", () => {
         sourceSystem: "test",
       })
       .onConflictDoUpdate({
-        target: [
-          directoryProfiles.organizationId,
-          directoryProfiles.contactJid,
-        ],
+        target: [directoryProfiles.organizationId, directoryProfiles.contactJid],
         set: { displayName: "Web3 Member Two" },
       });
 
@@ -362,10 +338,7 @@ describe("the rank ladder — strictly below, never equal (R8/R9)", () => {
         sourceSystem: "test",
       })
       .onConflictDoUpdate({
-        target: [
-          directoryProfiles.organizationId,
-          directoryProfiles.contactJid,
-        ],
+        target: [directoryProfiles.organizationId, directoryProfiles.contactJid],
         set: { displayName: "Web3 Member Two" },
       });
 
@@ -401,10 +374,7 @@ describe("authority is re-resolved against the named target, not the chat (R10)"
         sourceSystem: "test",
       })
       .onConflictDoUpdate({
-        target: [
-          directoryProfiles.organizationId,
-          directoryProfiles.contactJid,
-        ],
+        target: [directoryProfiles.organizationId, directoryProfiles.contactJid],
         set: { displayName: "Someone In Design" },
       });
 
@@ -527,9 +497,7 @@ describe("add_or_update_member — chat-driven onboarding (plan 0003)", () => {
         name: "add_or_update_member",
         arguments: { phone: "not a phone number", name: "Bad Number" },
       });
-      expect(textOf(result)).toContain(
-        "doesn't look like a valid phone number",
-      );
+      expect(textOf(result)).toContain("doesn't look like a valid phone number");
       const rows = await handle.db
         .select({ id: directoryProfiles.id })
         .from(directoryProfiles)

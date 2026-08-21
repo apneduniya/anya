@@ -115,14 +115,8 @@ describe("loadRecentHistory (live)", () => {
       "zaileys",
     );
 
-    const history = await loadRecentHistory(
-      handle.db,
-      chatId,
-      "hist-exclude-me",
-    );
-    expect(
-      history.some((m) => m.body === "this is the triggering message"),
-    ).toBe(false);
+    const history = await loadRecentHistory(handle.db, chatId, "hist-exclude-me");
+    expect(history.some((m) => m.body === "this is the triggering message")).toBe(false);
   });
 
   it("caps at HISTORY_MESSAGE_LIMIT even when more messages exist", async () => {
@@ -185,11 +179,7 @@ describe("loadRecentHistory (live)", () => {
     await seed(null, "no id two", 2);
     await seed("mixed-current", "the triggering message", 3);
 
-    const history = await loadRecentHistory(
-      handle.db,
-      mixedChatId,
-      "mixed-current",
-    );
+    const history = await loadRecentHistory(handle.db, mixedChatId, "mixed-current");
     const bodies = history.map((m) => m.body);
 
     expect(bodies).toContain("no id one");

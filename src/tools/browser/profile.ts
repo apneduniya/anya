@@ -32,10 +32,7 @@ import { workspaceRoot } from "../../workspace/paths.js";
 
 export const RESERVED_DIR_NAME = ".browser-profile";
 
-export function browserProfileDir(
-  workspaceBaseDir: string,
-  scope: ResourceScope,
-): string {
+export function browserProfileDir(workspaceBaseDir: string, scope: ResourceScope): string {
   return path.join(workspaceRoot(workspaceBaseDir, scope), RESERVED_DIR_NAME);
 }
 
@@ -57,8 +54,6 @@ export function browserProfileDir(
  */
 export function touchesReservedProfilePath(relativePath: string): boolean {
   const normalized = path.normalize(relativePath).replace(/\\/g, "/");
-  const first = normalized
-    .split("/")
-    .filter((segment) => segment.length > 0)[0];
+  const first = normalized.split("/").filter((segment) => segment.length > 0)[0];
   return first === RESERVED_DIR_NAME;
 }

@@ -3,9 +3,7 @@ import { MAX_BUBBLES_PER_TURN, extractBubbleMarkers } from "./bubble-marker.js";
 
 describe("extractBubbleMarkers", () => {
   it("leaves an ordinary single-line reply untouched, as a single bubble", () => {
-    expect(extractBubbleMarkers("Anya found three tasks.")).toEqual([
-      "Anya found three tasks.",
-    ]);
+    expect(extractBubbleMarkers("Anya found three tasks.")).toEqual(["Anya found three tasks."]);
   });
 
   it("splits on a bare newline into two bubbles — the new default", () => {
@@ -16,11 +14,7 @@ describe("extractBubbleMarkers", () => {
   });
 
   it("splits on several newlines into several bubbles, in order", () => {
-    expect(extractBubbleMarkers("One.\nTwo.\nThree.")).toEqual([
-      "One.",
-      "Two.",
-      "Three.",
-    ]);
+    expect(extractBubbleMarkers("One.\nTwo.\nThree.")).toEqual(["One.", "Two.", "Three."]);
   });
 
   it("collapses a blank-line paragraph break into a single boundary, not an empty bubble", () => {
@@ -39,9 +33,7 @@ describe("extractBubbleMarkers", () => {
     // NULs). Checked by numeric code point, never a regex character
     // class or range, since typing a control-character range directly
     // is exactly the mistake that caused the original bug.
-    const bubbles = extractBubbleMarkers(
-      "before\n[[together]]kept whole[[/together]]\nafter",
-    );
+    const bubbles = extractBubbleMarkers("before\n[[together]]kept whole[[/together]]\nafter");
     const SPACE_CODE_POINT = 32;
     for (const bubble of bubbles) {
       for (let i = 0; i < bubble.length; i++) {
@@ -52,9 +44,10 @@ describe("extractBubbleMarkers", () => {
 
   describe("legacy [[break]] marker (kept for backward compatibility)", () => {
     it("still splits on a single marker, normalized to a newline boundary", () => {
-      expect(
-        extractBubbleMarkers("First thought. [[break]] Second thought."),
-      ).toEqual(["First thought.", "Second thought."]);
+      expect(extractBubbleMarkers("First thought. [[break]] Second thought.")).toEqual([
+        "First thought.",
+        "Second thought.",
+      ]);
     });
 
     it("is case-insensitive, because the model's casing is not a contract", () => {
@@ -80,10 +73,7 @@ describe("extractBubbleMarkers", () => {
         extractBubbleMarkers(
           "Here's the list:\n[[together]]venue: booked\nspeakers: 3\nswag: pending[[/together]]",
         ),
-      ).toEqual([
-        "Here's the list:",
-        "venue: booked\nspeakers: 3\nswag: pending",
-      ]);
+      ).toEqual(["Here's the list:", "venue: booked\nspeakers: 3\nswag: pending"]);
     });
 
     it("restores a together span that shares a line with other prose, not just when it's alone", () => {
@@ -101,16 +91,12 @@ describe("extractBubbleMarkers", () => {
 
     it("restores two together spans on the same line", () => {
       expect(
-        extractBubbleMarkers(
-          "[[together]]a\nb[[/together]] and [[together]]c\nd[[/together]]",
-        ),
+        extractBubbleMarkers("[[together]]a\nb[[/together]] and [[together]]c\nd[[/together]]"),
       ).toEqual(["a\nb and c\nd"]);
     });
 
     it("never leaves the together tags, or the internal placeholder, visible in any bubble", () => {
-      const bubbles = extractBubbleMarkers(
-        "before\n[[together]]kept whole[[/together]]\nafter",
-      );
+      const bubbles = extractBubbleMarkers("before\n[[together]]kept whole[[/together]]\nafter");
       for (const bubble of bubbles) {
         expect(bubble).not.toContain("[[together]]");
         expect(bubble).not.toContain("[[/together]]");
@@ -119,9 +105,9 @@ describe("extractBubbleMarkers", () => {
     });
 
     it("strips the tags but keeps the content when nothing else survives splitting", () => {
-      expect(
-        extractBubbleMarkers("[[together]]only thing said[[/together]]"),
-      ).toEqual(["only thing said"]);
+      expect(extractBubbleMarkers("[[together]]only thing said[[/together]]")).toEqual([
+        "only thing said",
+      ]);
     });
 
     it("strips a legacy [[break]] marker nested inside a together span instead of leaking it", () => {
@@ -141,9 +127,7 @@ describe("extractBubbleMarkers", () => {
     });
 
     it("keeps every word after an unclosed [[together]] — without leaking the marker itself", () => {
-      const bubbles = extractBubbleMarkers(
-        "before\n[[together]]never closed\nstill here",
-      );
+      const bubbles = extractBubbleMarkers("before\n[[together]]never closed\nstill here");
       // The original intent of this test — don't swallow trailing content —
       // was right and is unchanged.
       expect(bubbles.join("\n")).toContain("before");
@@ -159,9 +143,7 @@ describe("extractBubbleMarkers", () => {
     });
 
     it("is case-insensitive, matching [[break]]'s own behaviour", () => {
-      expect(extractBubbleMarkers("[[TOGETHER]]a\nb[[/TOGETHER]]")).toEqual([
-        "a\nb",
-      ]);
+      expect(extractBubbleMarkers("[[TOGETHER]]a\nb[[/TOGETHER]]")).toEqual(["a\nb"]);
     });
   });
 
@@ -177,17 +159,13 @@ describe("extractBubbleMarkers", () => {
     // and applied to the original, desynchronising every later slice.
     it("does not desync offsets when a character lowercases to a different length", () => {
       expect(
-        extractBubbleMarkers(
-          "İstanbul [[together]]221B Baker St\nLondon[[/together]] done",
-        ),
+        extractBubbleMarkers("İstanbul [[together]]221B Baker St\nLondon[[/together]] done"),
       ).toEqual(["İstanbul 221B Baker St\nLondon done"]);
     });
 
     it("stays correct with several such characters, where content was previously destroyed", () => {
       // Previously returned ["İİ [[B[[one"] — content gone, "[[" leaked.
-      const bubbles = extractBubbleMarkers(
-        "İİ [[together]]A\nB[[/together]] done",
-      );
+      const bubbles = extractBubbleMarkers("İİ [[together]]A\nB[[/together]] done");
       expect(bubbles).toEqual(["İİ A\nB done"]);
       expect(bubbles.join("\n")).not.toContain("[[");
     });
@@ -197,11 +175,9 @@ describe("extractBubbleMarkers", () => {
       // assert only that `a` and `c` survived, never `b` — so it would still
       // have passed if the inner fragment were dropped entirely. `toEqual`
       // now pins the whole result, which is what actually rules that out.
-      expect(
-        extractBubbleMarkers(
-          "[[together]]a[[together]]b[[/together]]c[[/together]]",
-        ),
-      ).toEqual(["abc"]);
+      expect(extractBubbleMarkers("[[together]]a[[together]]b[[/together]]c[[/together]]")).toEqual(
+        ["abc"],
+      );
     });
 
     // The placeholder is an internal token injected mid-text and restored
@@ -264,9 +240,7 @@ describe("extractBubbleMarkers", () => {
 
     it("preserves indentation inside [[together]]", () => {
       expect(
-        extractBubbleMarkers(
-          "[[together]]function f() {\n    return 1;\n}[[/together]]",
-        ),
+        extractBubbleMarkers("[[together]]function f() {\n    return 1;\n}[[/together]]"),
       ).toEqual(["function f() {\n    return 1;\n}"]);
     });
 
@@ -277,9 +251,9 @@ describe("extractBubbleMarkers", () => {
     });
 
     it("tidies the gap a stripped marker leaves, rather than shipping a double space", () => {
-      expect(
-        extractBubbleMarkers("someone typed [[together]] in chat"),
-      ).toEqual(["someone typed in chat"]);
+      expect(extractBubbleMarkers("someone typed [[together]] in chat")).toEqual([
+        "someone typed in chat",
+      ]);
     });
 
     it("keeps surrounding words when a stray placeholder-shaped token is dropped", () => {
@@ -294,20 +268,13 @@ describe("extractBubbleMarkers", () => {
     // structured, verbatim content (a task list, a metrics table) into one
     // run-together line. Core rule 2 requires that data survive verbatim.
     it("merges overflow with newlines, preserving line structure in the last bubble", () => {
-      expect(extractBubbleMarkers("1\n2\n3\n4\n5\n6\n7")).toEqual([
-        "1",
-        "2",
-        "3",
-        "4\n5\n6\n7",
-      ]);
+      expect(extractBubbleMarkers("1\n2\n3\n4\n5\n6\n7")).toEqual(["1", "2", "3", "4\n5\n6\n7"]);
     });
   });
 
   it("falls back to the stripped, trimmed whole text when nothing survives splitting", () => {
     expect(extractBubbleMarkers("[[break]]")).toEqual([""]);
-    expect(extractBubbleMarkers("   [[break]]   \n   [[break]]   ")).toEqual([
-      "",
-    ]);
+    expect(extractBubbleMarkers("   [[break]]   \n   [[break]]   ")).toEqual([""]);
   });
 
   it(`caps at MAX_BUBBLES_PER_TURN (${MAX_BUBBLES_PER_TURN}), merging excess trailing content rather than dropping it`, () => {
@@ -325,10 +292,7 @@ describe("extractBubbleMarkers", () => {
   });
 
   it("does not merge anything when the count is exactly at the cap", () => {
-    const parts = Array.from(
-      { length: MAX_BUBBLES_PER_TURN },
-      (_, i) => `part${i}`,
-    );
+    const parts = Array.from({ length: MAX_BUBBLES_PER_TURN }, (_, i) => `part${i}`);
     expect(extractBubbleMarkers(parts.join("\n"))).toEqual(parts);
   });
 

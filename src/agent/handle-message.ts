@@ -16,11 +16,7 @@ import { recordAttachment } from "../attachments/repository.js";
 import type { AttachmentStore } from "../attachments/types.js";
 import type { ChapterGroup } from "../identity/groups.js";
 import type { Organization } from "../identity/organization.js";
-import {
-  isTriggered,
-  loadGroupMemberships,
-  resolveAccess,
-} from "../identity/index.js";
+import { isTriggered, loadGroupMemberships, resolveAccess } from "../identity/index.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
@@ -36,11 +32,7 @@ import {
 } from "../transport/index.js";
 import type { MessageVolumeTracker } from "./message-volume.js";
 import type { ChatMessageQueue } from "./message-queue.js";
-import {
-  mergeBatchMessages,
-  type BatchGroup,
-  type MessageBatcher,
-} from "./message-batch.js";
+import { mergeBatchMessages, type BatchGroup, type MessageBatcher } from "./message-batch.js";
 import { STICKER_MANIFEST } from "./persona/stickers/manifest.js";
 import { loadOpenConfirmation } from "./confirmation.js";
 import { evaluateTriggers, type TriggerRule } from "./triggers.js";
@@ -63,10 +55,7 @@ function computeBubbleDelayMs(charCount: number, multiplier: number): number {
   const BASE_DELAY_MS = 600;
   const PER_CHAR_DELAY_MS = 10;
   const MAX_DELAY_MS = 2500;
-  const raw = Math.min(
-    BASE_DELAY_MS + charCount * PER_CHAR_DELAY_MS,
-    MAX_DELAY_MS,
-  );
+  const raw = Math.min(BASE_DELAY_MS + charCount * PER_CHAR_DELAY_MS, MAX_DELAY_MS);
   return Math.round(raw * multiplier);
 }
 
@@ -249,10 +238,7 @@ export async function captureAttachment(
  * — caught and logged inline — so it can never block the trigger gate or a
  * reply the way an unguarded `await` would.
  */
-export function handleIncomingMessage(
-  deps: MessageHandlerDeps,
-  message: InboundMessage,
-): void {
+export function handleIncomingMessage(deps: MessageHandlerDeps, message: InboundMessage): void {
   // Plan 0005 Phase 8 — serialized per chat (`message-queue.ts`), not fired
   // concurrently: three messages arriving in the same chat within a few
   // seconds used to start three simultaneous turns, each with its own
@@ -267,10 +253,7 @@ export function handleIncomingMessage(
         message,
         deps.sourceVendor,
       ).catch((err: unknown) => {
-        deps.log.error(
-          { err, chatId: message.chatId },
-          "failed to record inbound message",
-        );
+        deps.log.error({ err, chatId: message.chatId }, "failed to record inbound message");
         return null;
       });
 
@@ -373,9 +356,7 @@ export async function processTurnForBatch(
     // pre-configured organiser DM — anything else gets silence, matching an
     // unrecognised sender's empty capability set (identity/access.ts),
     // enforced formally by agent/'s capability→tool mapping (ADR 0011 §3).
-    const group = message.isGroup
-      ? (deps.configuredGroups.get(message.chatId) ?? null)
-      : null;
+    const group = message.isGroup ? (deps.configuredGroups.get(message.chatId) ?? null) : null;
     const isFromConfiguredGroup = group !== null;
     const isFromOrganiserDm =
       !message.isGroup &&
@@ -483,16 +464,8 @@ export async function processTurnForBatch(
     // messaging her repeatedly, and going over it is said out loud rather than
     // met with silence — being ignored by a bot you were just talking to reads
     // as broken.
-    if (
-      isFromOrganiserDm ||
-      isFromCreatorJid ||
-      isFromCreatorContact ||
-      isFromKnownMemberDm
-    ) {
-      const recentDms = deps.dmVolumeTracker.recordAndCount(
-        deps.clock,
-        message.chatId,
-      );
+    if (isFromOrganiserDm || isFromCreatorJid || isFromCreatorContact || isFromKnownMemberDm) {
+      const recentDms = deps.dmVolumeTracker.recordAndCount(deps.clock, message.chatId);
       if (recentDms > deps.maxDmTurnsPerWindow) {
         deps.log.warn(
           { senderJid: message.senderJid, recentDms },
@@ -565,20 +538,11 @@ export async function processTurnForBatch(
     const open =
       message.text === null
         ? null
-        : await loadOpenConfirmation(
-            deps.db,
-            deps.clock,
-            message.senderJid,
-            message.chatId,
-          );
+        : await loadOpenConfirmation(deps.db, deps.clock, message.senderJid, message.chatId);
     const awaitingReply =
       open !== null &&
-      (await countMessagesSince(
-        deps.db,
-        message.chatId,
-        message.senderJid,
-        open.createdAt,
-      )) <= Math.max(1, recordedMessageIds.length);
+      (await countMessagesSince(deps.db, message.chatId, message.senderJid, open.createdAt)) <=
+        Math.max(1, recordedMessageIds.length);
     if (awaitingReply) {
       deps.log.debug(
         { chatId: message.chatId, senderJid: message.senderJid },
@@ -595,10 +559,7 @@ export async function processTurnForBatch(
     // expensive rule gets a turn.
     let triggered: boolean;
     if (isFromConfiguredGroup) {
-      const recentMessageCount = deps.volumeTracker.recordAndCount(
-        deps.clock,
-        message.chatId,
-      );
+      const recentMessageCount = deps.volumeTracker.recordAndCount(deps.clock, message.chatId);
       const verdict = await evaluateTriggers(deps.groupTriggerRules, {
         message,
         recentMessageCount,
@@ -638,12 +599,7 @@ export async function processTurnForBatch(
     // `resolveAccess` deliberately: this is a free field check, that is a DB
     // round trip, and there is no point resolving capabilities for a message
     // there is nothing to reply to.
-    if (
-      message.text === null &&
-      message.image === null &&
-      message.voiceNote === null
-    )
-      return;
+    if (message.text === null && message.image === null && message.voiceNote === null) return;
 
     // Marked read only here, past both gates above — a message Anya is
     // silently ignoring (untriggered, or triggered but with nothing to
@@ -782,10 +738,7 @@ export async function processTurnForBatch(
       retractionNote.length === 0
         ? baseSegments
         : baseSegments.length > 0
-          ? [
-              ...baseSegments.slice(0, -1),
-              baseSegments[baseSegments.length - 1] + retractionNote,
-            ]
+          ? [...baseSegments.slice(0, -1), baseSegments[baseSegments.length - 1] + retractionNote]
           : [retractionNote.trim()];
 
     // Blank segments dropped before the length check, not after (added
@@ -819,10 +772,7 @@ export async function processTurnForBatch(
             // Paced regardless of whether this boundary came from
             // `[[break]]` or from `chunkMessage`'s own overflow split — an
             // instant burst of back-to-back bubbles is jarring either way.
-            const delayMs = computeBubbleDelayMs(
-              chunk.length,
-              deps.bubbleDelayMultiplier,
-            );
+            const delayMs = computeBubbleDelayMs(chunk.length, deps.bubbleDelayMultiplier);
             if (deps.transport.capabilities.typingIndicator) {
               await deps.transport.setTyping(message.chatId, "composing");
             }
@@ -882,10 +832,7 @@ export async function processTurnForBatch(
         } else {
           try {
             const bytes = await readFile(entry.path);
-            const sentSticker = await deps.transport.sendSticker(
-              message.chatId,
-              bytes,
-            );
+            const sentSticker = await deps.transport.sendSticker(message.chatId, bytes);
             // Recorded like any other outbound message, which it had not been.
             // Without a row there is no `providerMessageId`, so
             // `loadLastOutboundRun` cannot see it and a `[[retract]]` deletes
@@ -956,10 +903,7 @@ async function retractPreviousTurn(
   const deleted: string[] = [];
   for (const row of run) {
     try {
-      const ok = await deps.transport.deleteMessage(
-        message.chatId,
-        row.providerMessageId,
-      );
+      const ok = await deps.transport.deleteMessage(message.chatId, row.providerMessageId);
       if (ok) deleted.push(row.id);
     } catch (err: unknown) {
       deps.log.error(

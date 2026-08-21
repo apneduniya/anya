@@ -43,14 +43,9 @@ export async function resolveGroupTargetByLabel(
   const rows = await db.query.chapterGroups.findMany({
     where: eq(chapterGroups.organizationId, organizationId),
   });
-  const matches = rows.filter(
-    (r) => r.label.trim().toLowerCase() === label.trim().toLowerCase(),
-  );
+  const matches = rows.filter((r) => r.label.trim().toLowerCase() === label.trim().toLowerCase());
   if (matches.length === 0) {
-    log?.debug(
-      { organizationId, label },
-      "roles: group target lookup by label found no match",
-    );
+    log?.debug({ organizationId, label }, "roles: group target lookup by label found no match");
     return { ok: false, reason: "not_found" };
   }
   if (matches.length > 1) {
@@ -88,16 +83,12 @@ export async function resolvePersonTargetByName(
     .from(directoryProfiles)
     .where(eq(directoryProfiles.organizationId, organizationId));
   const matches = displayNames.filter(
-    (r) =>
-      (r.displayName ?? "").trim().toLowerCase() === name.trim().toLowerCase(),
+    (r) => (r.displayName ?? "").trim().toLowerCase() === name.trim().toLowerCase(),
   );
   // Never logs `name`/`displayName` themselves — a person's real name, not
   // safe to put in a structured log field (AGENTS.md's PII posture).
   if (matches.length === 0) {
-    log?.debug(
-      { organizationId },
-      "roles: person target lookup by name found no match",
-    );
+    log?.debug({ organizationId }, "roles: person target lookup by name found no match");
     return { ok: false, reason: "not_found" };
   }
   if (matches.length > 1) {
@@ -121,14 +112,9 @@ export async function resolveDomainBySlug(
   const [row] = await db
     .select({ id: domains.id })
     .from(domains)
-    .where(
-      and(eq(domains.organizationId, organizationId), eq(domains.slug, slug)),
-    );
+    .where(and(eq(domains.organizationId, organizationId), eq(domains.slug, slug)));
   if (!row) {
-    log?.debug(
-      { organizationId, slug },
-      "roles: domain slug lookup found no match",
-    );
+    log?.debug({ organizationId, slug }, "roles: domain slug lookup found no match");
   }
   return row?.id ?? null;
 }
@@ -154,10 +140,7 @@ export async function resolveRoleTierBySlug(
       ),
     );
   if (!row) {
-    log?.debug(
-      { organizationId, slug },
-      "roles: role-tier slug lookup found no match",
-    );
+    log?.debug({ organizationId, slug }, "roles: role-tier slug lookup found no match");
   }
   return row ?? null;
 }
@@ -176,15 +159,8 @@ export async function listCurrentGroupMembers(
   const rows = await db
     .select({ contactJid: groupParticipants.contactJid })
     .from(groupParticipants)
-    .where(
-      and(
-        eq(groupParticipants.groupJid, groupJid),
-        isNull(groupParticipants.leftAt),
-      ),
-    );
-  const jids = rows
-    .map((r) => r.contactJid as Jid)
-    .filter((jid) => jid !== ANYA_CONTACT_JID);
+    .where(and(eq(groupParticipants.groupJid, groupJid), isNull(groupParticipants.leftAt)));
+  const jids = rows.map((r) => r.contactJid as Jid).filter((jid) => jid !== ANYA_CONTACT_JID);
   if (jids.length > 0) {
     await db
       .insert(contacts)

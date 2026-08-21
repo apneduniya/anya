@@ -20,10 +20,7 @@ export default defineConfig({
   // dist/anya.character.json and every dist/*.webp missing entirely).
   async onSuccess() {
     await mkdir("dist", { recursive: true });
-    await copyFile(
-      "src/agent/persona/anya.character.json",
-      "dist/anya.character.json",
-    );
+    await copyFile("src/agent/persona/anya.character.json", "dist/anya.character.json");
     const stickerDir = "src/agent/persona/stickers";
     for (const fileName of await readdir(stickerDir)) {
       if (fileName.endsWith(".webp")) {

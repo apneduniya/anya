@@ -71,15 +71,10 @@ function startCookiePage(): Promise<{
     // correctly discards on restart — that's what a first attempt at this
     // test got wrong, and it's worth remembering exactly here, since a
     // future reader could otherwise "fix" this back into a false failure.
-    res.setHeader(
-      "Set-Cookie",
-      "visited=1; Path=/; SameSite=Lax; Max-Age=3600",
-    );
+    res.setHeader("Set-Cookie", "visited=1; Path=/; SameSite=Lax; Max-Age=3600");
     res.setHeader("Content-Type", "text/html");
     res.end(
-      `<!doctype html><html><body>${
-        seen ? "returning visitor" : "first visit"
-      }</body></html>`,
+      `<!doctype html><html><body>${seen ? "returning visitor" : "first visit"}</body></html>`,
     );
   });
   return new Promise((resolve, reject) => {
@@ -183,24 +178,18 @@ function startFormPage(): Promise<{
 async function connectClient(url: string): Promise<Client> {
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(url));
-  await client.connect(
-    transport as unknown as Parameters<typeof client.connect>[0],
-  );
+  await client.connect(transport as unknown as Parameters<typeof client.connect>[0]);
   return client;
 }
 
 function textOf(result: unknown): string {
   const content = (result as { content?: unknown }).content;
-  return (content as Array<{ type: string; text?: string }>)
-    .map((c) => c.text ?? "")
-    .join("\n");
+  return (content as Array<{ type: string; text?: string }>).map((c) => c.text ?? "").join("\n");
 }
 
 beforeAll(async () => {
   handle = connect(config.databaseUrl);
-  baseDir = await fs.mkdtemp(
-    path.join(os.tmpdir(), "anya-browser-server-live-"),
-  );
+  baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "anya-browser-server-live-"));
   cookiePage = await startCookiePage();
   formPage = await startFormPage();
 });
@@ -475,9 +464,7 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: ".browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(uploaded)).toContain(
-        "isn't part of this workspace's files",
-      );
+      expect(textOf(uploaded)).toContain("isn't part of this workspace's files");
 
       // The page's own file input must never have received anything —
       // confirms the refusal happened *before* `page.setInputFiles`, not
@@ -498,9 +485,7 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: "./.browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(bypassAttempt1)).toContain(
-        "isn't part of this workspace's files",
-      );
+      expect(textOf(bypassAttempt1)).toContain("isn't part of this workspace's files");
 
       const bypassAttempt2 = await client.callTool({
         name: "upload_file",
@@ -509,9 +494,7 @@ describe("startBrowserToolServer (live)", () => {
           workspacePath: "x/../.browser-profile/Default/Cookies",
         },
       });
-      expect(textOf(bypassAttempt2)).toContain(
-        "isn't part of this workspace's files",
-      );
+      expect(textOf(bypassAttempt2)).toContain("isn't part of this workspace's files");
     } finally {
       await client.close();
       await server.close();
@@ -519,9 +502,7 @@ describe("startBrowserToolServer (live)", () => {
   }, 30_000);
 
   it("persists a real cookie in the on-disk profile across two separate server instances", async () => {
-    const scopeOwner = toJid(
-      `919876500${190 + Math.floor(Math.random() * 9)}@s.whatsapp.net`,
-    );
+    const scopeOwner = toJid(`919876500${190 + Math.floor(Math.random() * 9)}@s.whatsapp.net`);
 
     const first = await startBrowserToolServer({
       db: handle.db,
@@ -788,8 +769,7 @@ describe("startBrowserToolServer (live)", () => {
         // those are the same number today, and a caller-side variant
         // emitting `next + 1` would be invisible to a range-end check.
         const m = /call read_page again with fromChar: (\d+)/.exec(next);
-        if (!m?.[1])
-          throw new Error(`no continuation offset in: ${next.slice(-160)}`);
+        if (!m?.[1]) throw new Error(`no continuation offset in: ${next.slice(-160)}`);
         const parsed = Number(m[1]);
         expect(parsed).toBeGreaterThan(offset); // must always advance
         offset = parsed;
@@ -814,8 +794,7 @@ describe("startBrowserToolServer (live)", () => {
         kind: "private",
         ownerJid: owner,
       });
-      const whole =
-        (await store.get("captured/paged.txt"))?.toString("utf8") ?? "";
+      const whole = (await store.get("captured/paged.txt"))?.toString("utf8") ?? "";
       expect(whole.startsWith(titleHeader)).toBe(true);
       expect(collected).toBe(whole.slice(titleHeader.length));
     } finally {
@@ -854,8 +833,7 @@ describe("startBrowserToolServer (live)", () => {
         kind: "private",
         ownerJid: owner,
       });
-      const body =
-        (await store.get("captured/long.txt"))?.toString("utf8") ?? "";
+      const body = (await store.get("captured/long.txt"))?.toString("utf8") ?? "";
       expect(body.length).toBeGreaterThan(6_000);
       expect(body).toContain("line 1 of four hundred");
       expect(body).toContain("line 400 of four hundred");
@@ -900,9 +878,7 @@ describe("startBrowserToolServer (live)", () => {
             arguments: { workspacePath },
           }),
         );
-        expect(refused, workspacePath).toContain(
-          "isn't part of this workspace's files",
-        );
+        expect(refused, workspacePath).toContain("isn't part of this workspace's files");
       }
     } finally {
       await client.close();
@@ -971,9 +947,7 @@ describe("startBrowserToolServer (live)", () => {
         name: "navigate",
         arguments: { url: "about:blank" },
       });
-      const atStart = textOf(
-        await client.callTool({ name: "read_page", arguments: {} }),
-      );
+      const atStart = textOf(await client.callTool({ name: "read_page", arguments: {} }));
       expect(atStart.trim().length).toBeGreaterThan(0);
       expect(atStart).toContain("no readable text");
 

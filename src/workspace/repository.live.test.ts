@@ -18,9 +18,7 @@ let handle: DbHandle;
 const owner = toJid("919876500601@s.whatsapp.net");
 
 afterAll(async () => {
-  await handle.db
-    .delete(workspaces)
-    .where(eq(workspaces.scope, `private:${owner}`));
+  await handle.db.delete(workspaces).where(eq(workspaces.scope, `private:${owner}`));
   await handle.db.delete(workspaces).where(eq(workspaces.scope, "internal"));
   await handle.close();
 });
@@ -80,9 +78,7 @@ describe("getOrCreateWorkspaceId", () => {
         .where(eq(workspaces.scope, `private:${freshOwner}`));
       expect(rows).toHaveLength(1);
     } finally {
-      await handle.db
-        .delete(workspaces)
-        .where(eq(workspaces.scope, `private:${freshOwner}`));
+      await handle.db.delete(workspaces).where(eq(workspaces.scope, `private:${freshOwner}`));
     }
   });
 });
