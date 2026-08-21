@@ -128,9 +128,11 @@ export function checkDisk(path: string): CheckResult {
  * dead. `src/index.ts` re-asserts leadership every `LEADERSHIP_REASSERT_MS`
  * (60s), so a healthy holder is never more than ~60s idle — measured on the
  * real deployment at 09:38:44 then 09:39:44, exactly 60s apart. Three
- * intervals of slack, so one slow tick or a clock wobble is not an alert.
+ * intervals of slack, so one slow tick is not an alert. Seconds, not
+ * milliseconds, because the value it is compared against comes from Postgres
+ * as seconds — see `LockHolder.idleSeconds`.
  */
-const LEADERSHIP_STALE_MS = 3 * 60 * 1000;
+const LEADERSHIP_STALE_SECONDS = 3 * 60;
 
 /**
  * Is a live Anya actually holding the leadership lock right now?
@@ -146,12 +148,16 @@ const LEADERSHIP_STALE_MS = 3 * 60 * 1000;
  *   state that looks healthiest and is worst.
  * - **the holder's last activity** — this one discriminates. A live leader
  *   queries every 60s; a leaked lock's holder had been idle for hours.
+ *
+ * Reads `holder.idleSeconds`, which Postgres computes, rather than diffing a
+ * timestamp against this process's own clock — see that field's doc comment for
+ * the negative-idle reading that made the difference concrete.
  */
-export function evaluateLeadership(holder: LockHolder | null, now: Date): CheckResult {
+export function evaluateLeadership(holder: LockHolder | null): CheckResult {
   if (holder === null) {
     return { name: "leadership", ok: false, detail: { holder: null, reason: "nobody holds it" } };
   }
-  if (holder.lastActivityAt === null) {
+  if (holder.idleSeconds === null) {
     // `pg_stat_activity` can withhold columns for a backend owned by another
     // role. Unknown is not healthy, but say which it is.
     return {
@@ -161,25 +167,24 @@ export function evaluateLeadership(holder: LockHolder | null, now: Date): CheckR
     };
   }
 
-  const idleMs = now.getTime() - new Date(holder.lastActivityAt).getTime();
   return {
     name: "leadership",
-    ok: idleMs <= LEADERSHIP_STALE_MS,
+    ok: holder.idleSeconds <= LEADERSHIP_STALE_SECONDS,
     detail: {
       pid: holder.pid,
       client: holder.clientAddr,
-      idleSeconds: Math.round(idleMs / 1000),
-      staleAfterSeconds: LEADERSHIP_STALE_MS / 1000,
+      idleSeconds: Math.round(holder.idleSeconds),
+      staleAfterSeconds: LEADERSHIP_STALE_SECONDS,
     },
   };
 }
 
 /** `finally`, so a failing query cannot leak a connection that — since
  * `connect` sets `max_lifetime: null` — would never be recycled either. */
-async function checkLeadership(databaseUrl: string, now: Date): Promise<CheckResult> {
+async function checkLeadership(databaseUrl: string): Promise<CheckResult> {
   const handle = connect(databaseUrl);
   try {
-    return evaluateLeadership(await handle.describeLockHolder(), now);
+    return evaluateLeadership(await handle.describeLockHolder());
   } finally {
     await handle.close();
   }
@@ -264,7 +269,7 @@ async function main(): Promise<void> {
     checkMemory(),
     checkLoad(),
     checkDisk(config.workspace.rootDir),
-    await checkLeadership(config.databaseUrl, new Date()),
+    await checkLeadership(config.databaseUrl),
   ];
 
   const failed = results.filter((result) => !result.ok);
