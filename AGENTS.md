@@ -1193,7 +1193,13 @@ Match the sibling `rocky` repo so the team moves between them without friction:
 - `agents/conventions/typescript.md` - code standards and the PR checklist
 - `agents/workflows/testing.md` - four test tiers; why rubrics review rather than block
 - `agents/workflows/whatsapp-pairing.md` - pairing, re-pairing, `auth-exhausted` recovery, restart policy
-- `agents/workflows/vm-deployment.md` - first-boot provisioning (plan 0005 Phase 7)
+- `agents/workflows/vm-deployment.md` - first-boot provisioning (plan 0005 Phase 7), plus
+  **"Updating an existing deployment"** (added 2026-08-21) — pull/rebuild is unconditional, but most
+  changes need no restart of `anya.service`: only `scripts/*.ts` run their own fresh process per
+  invocation (`anya-health-check.service` is `Type=oneshot`), so a change confined to one of those
+  activates on its own next tick with zero downtime. Restart only when the diff touches behavior a
+  live turn exercises — `agent/`, `transport/`, `identity/`, `tools/`, or a shared module's call
+  sites `src/index.ts` itself uses.
 - `agents/workflows/local-docker.md` - running Anya locally via `Dockerfile`/`docker-compose.yml`
   (added 2026-08-15) — local-dev convenience only, does not change or replace the systemd VM path
   above; covers the double-linked-device WhatsApp risk when both a local container and the VM hold

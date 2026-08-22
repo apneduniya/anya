@@ -221,6 +221,80 @@ login didn't land where the probe looks.
 5. Confirm end-to-end: send a real message into the configured group or organiser DM and watch
    both the WhatsApp reply and `journalctl` for a clean turn.
 
+## Updating an existing deployment
+
+Everything above is first boot. This runbook had no answer for "a PR merged, now what" until
+2026-08-21, when that gap cost three separate hand-rolled deploys in one session — one of them
+nearly restarted the service to activate a change that, on inspection, needed no restart at all.
+`scripts/provision-vm.sh` is the wrong tool for this: it reinstalls system packages and rewrites
+systemd units every run, which is safe (idempotent) but wasteful for a plain code update.
+
+1. **Pull and rebuild, every time, no exceptions:**
+   ```
+   git -c safe.directory=/opt/anya -C /opt/anya fetch origin main
+   git -c safe.directory=/opt/anya -C /opt/anya reset --hard origin/main
+   chown -R anya:anya /opt/anya
+   sudo -u anya bash -c "cd /opt/anya && pnpm install --frozen-lockfile && pnpm build"
+   ```
+   Run `git status --short` before the `reset --hard` regardless of how routine this feels — this
+   deployment's own model keeps no local edits on the box, but that is a property to verify, not
+   assume, and `reset --hard` discards whatever it finds without asking.
+
+   `safe.directory` is not optional: this SSHes in as root, but the checkout is owned by the
+   unprivileged `anya` service user, so a plain `git` command refuses with "detected dubious
+   ownership" — the same reason `provision-vm.sh` itself scopes the flag to one invocation rather
+   than setting it globally.
+
+   **Rebuild even if you plan no restart.** `lib/build-info.ts` reports `git rev-parse HEAD` for
+   the running commit when `ANYA_BUILD_SHA` is unset (it is, on this deployment) — that reads the
+   *checkout*, not `dist/`. Pull without rebuild and the log line will claim a commit the actually-
+   running bundle doesn't contain, the exact "which build is live" ambiguity that module exists to
+   kill. The rebuild itself is cheap — ~1.5s install, well under a second to bundle.
+
+2. **Decide whether `anya.service` needs restarting — most changes don't.**
+
+   `anya.service` runs the built `dist/index.js` as one long-lived process; restarting it is the
+   only way it picks up new code, and it is also the only user-visible cost here — a real gap in
+   message handling in front of whoever is in the chapter group at that moment (~10s, measured).
+   Nothing else this deployment runs needs one:
+
+   - `anya-health-check.service` is `Type=oneshot` — every 5-minute tick spawns a **fresh** `tsx`
+     process that reads the current checkout directly, no bundling, no stale state to carry
+     forward. A change confined to `scripts/health-check.ts` (or code only *it* calls) activates on
+     its own next tick with zero restart and zero downtime. Verified directly, 2026-08-21: `git
+     pull` + rebuild with `anya.service` left running the whole time, then `pnpm health-check` run
+     by hand immediately exercised the new code.
+   - The same holds for any other `scripts/*.ts` run by hand or by its own timer/cron
+     (`seed-organization.ts`, `mock-whatsapp.ts`, a future migration script) — each is its own
+     fresh process per invocation.
+
+   So the actual question is narrower than "did anything change": **does the diff touch behavior a
+   currently-running turn exercises** — `agent/`, `transport/`, `identity/`, `tools/`, or a
+   `db/`/`config/`/`lib/` code path `src/index.ts` itself calls on every message? If yes, restart.
+   If the change is confined to a script that only ever runs in its own fresh process — even one
+   that happens to import a shared module like `db/` or `config/`, provided nothing about the
+   *existing* call sites `src/index.ts` uses changed — no restart is needed; the new behavior is
+   live the moment the pull+build above finishes.
+
+   **When genuinely unsure, restart.** A 10-second gap is cheap and bounded; running stale code
+   silently in front of real people is not, and "probably didn't need one" is not a diagnosis
+   anyone wants to reconstruct after the fact.
+
+   If another session or person might also be touching this box, say so before restarting — a
+   restart is a real, if brief, outage for whoever is mid-conversation with Anya at that moment,
+   and "I'm not in your files" is a different claim from "go ahead and restart production."
+
+3. **If you do restart:**
+   ```
+   systemctl restart anya.service
+   journalctl -u anya.service -f
+   ```
+   Confirm `leadership acquired` with `commit` matching the sha you just deployed and
+   `commitSource: "git"` — if it says anything else, work out why before moving on. Also confirm no
+   `lost leadership` / `another instance holds leadership` line in the minute after — see "Local
+   state directories" above and `src/db/index.ts`'s own module comment if one appears; it means
+   `DATABASE_URL` or the advisory lock, not this restart procedure, went wrong.
+
 ## Verifying CD1 (fresh boot, first deploy) is actually satisfied
 
 Per plan 0005 Phase 7's own edge-case table: "config entirely from environment... first boot is
