@@ -133,7 +133,23 @@ Repo root:
 
 Application layout — **built** vs *planned*:
 
-- **`src/config/`** - Environment schema (zod). The only reader of `process.env`.
+- **`src/config/`** - Environment schema (zod). The only reader of `process.env`. `safety.dryRun`
+  (`ANYA_DRY_RUN`) is the one real switch here, and is genuinely wired through
+  (`agent/permissions.ts`, `agent/turn.ts`, `agent/handle-message.ts` all gate real behavior on
+  it). **`safety.shadowMode` (`ANYA_SHADOW_MODE`) and `safety.maxProactivePerDay`
+  (`ANYA_MAX_PROACTIVE_PER_DAY`) were removed 2026-08-22** — found, investigating an unrelated
+  question, to have been dead since the `src/rules/`/`speak()`-choke-point proactive architecture
+  they were built for was scrapped (see `agents/architecture/lifecycle-and-guardrails.md`'s own
+  "historical" note): `shadowMode` was read in exactly one place, `src/index.ts`'s boot log, which
+  printed "ANYA_SHADOW_MODE is on — proactive output goes to DM" without anything anywhere actually
+  redirecting a message to a DM; `maxProactivePerDay` was parsed from env and never read at all.
+  Confirmed live against production before deciding this was safe to remove outright rather than
+  implement for real: `select * from automations where post_target is not null` returned zero rows,
+  so `tools/automations/output-server.ts`'s `post_to_group` had never actually fired — the log
+  line's false sense of a global safety net had not yet cost anything. The real safety net for a
+  group post was, and remains, `automations.postTarget` — fixed at creation time, only ever set
+  once a human approves the automation through its own write-confirmation gate (ADR 0017) — which
+  needed no fixing and was never actually threatened by the dead flag's absence.
 - **`src/lib/`** - Logger, errors, time. Depends on nothing internal.
 - **`src/db/`** - Drizzle schema, migrations, repositories, and leader election. **Leader election
   requires a session-stable connection — never a pooler, and never a recycled one.** Two separate

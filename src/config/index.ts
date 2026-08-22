@@ -162,10 +162,6 @@ const schema = z.object({
   safety: z.object({
     /** Evaluate rules and log intent; send nothing. */
     dryRun: bool.default(true),
-    /** Force every proactive message to the organiser DM regardless of rule audience. */
-    shadowMode: bool.default(true),
-    /** Hard cap, not advisory. Replies to humans are never budget-limited. */
-    maxProactivePerDay: positiveInt(3),
   }),
 
   /**
@@ -638,8 +634,6 @@ function read(env: NodeJS.ProcessEnv) {
     organizationSlug: env.ORGANIZATION_SLUG,
     safety: {
       dryRun: env.ANYA_DRY_RUN,
-      shadowMode: env.ANYA_SHADOW_MODE,
-      maxProactivePerDay: env.ANYA_MAX_PROACTIVE_PER_DAY,
     },
     relevance: {
       enabled: env.ANYA_RELEVANCE_ENABLED,
