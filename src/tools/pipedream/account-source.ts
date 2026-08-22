@@ -254,44 +254,61 @@ export function createPipedreamAccountSource(
               // `tools/list` round trip on *every single future turn*,
               // forever — a standing per-turn cost with no way to stop
               // short of an operator manually revoking the connection.
+              //
+              // Gates only the *refresh attempt*, never the re-read below
+              // — caught in self-review before this ever shipped, tracing
+              // the exact "layer a fix on a fix without re-reading the
+              // whole block" pattern that caused two of the last three
+              // rounds' regressions in this same function. The first
+              // version of this cooldown `return`ed early on the whole
+              // branch, which also skipped the re-read — meaning a
+              // connection would stay "toolless" for the *entire* cooldown
+              // window even if the cache had genuinely been populated
+              // another way in the meantime (connect_app's own refresh, the
+              // systemd timer, an operator running the sync script by
+              // hand). The re-read is a cheap local DB query; there is no
+              // reason the cooldown, which exists purely to bound the
+              // *expensive network call*, should also block seeing data
+              // that arrived through a different path.
               const lastAttempt = lastHealAttemptAt.get(appSlug);
               const now = clock().getTime();
-              if (lastAttempt !== undefined && now - lastAttempt < HEAL_COOLDOWN_MS) {
+              const withinCooldown = lastAttempt !== undefined && now - lastAttempt < HEAL_COOLDOWN_MS;
+              if (withinCooldown) {
                 log.debug(
                   { appSlug, msSinceLastAttempt: now - lastAttempt },
-                  "pipedream account source: self-heal skipped — still within cooldown from a recent attempt",
+                  "pipedream account source: self-heal refresh skipped — still within cooldown, re-reading cache in case it was populated another way",
                 );
-                return;
+              } else {
+                lastHealAttemptAt.set(appSlug, now);
+                // Timeout, found in review: without one, a genuine Pipedream
+                // outage — the exact case `resolveSessionTools`'s own
+                // existing contract ("must degrade this turn to no
+                // third-party tools, never fail the whole turn") is meant to
+                // survive — would instead hang every turn for every
+                // connection with an empty cache on a live network call. 4s
+                // is generous for a token mint plus one `tools/list` call
+                // against a healthy endpoint, and short enough that a hung
+                // one doesn't meaningfully delay the reply. Disclosed,
+                // accepted gap: `Promise.race` doesn't cancel the loser, so
+                // a refresh that eventually completes after the timeout
+                // still commits its write in the background — harmless
+                // (the next turn's re-read simply finds it), just not
+                // truly cancelled.
+                try {
+                  await Promise.race([
+                    refreshAppToolCache(db, clock, config, appSlug, log),
+                    new Promise((_resolve, reject) =>
+                      setTimeout(() => reject(new Error("self-heal refresh timed out after 4s")), 4000),
+                    ),
+                  ]);
+                } catch (refreshErr: unknown) {
+                  log.warn(
+                    { err: refreshErr, appSlug },
+                    "pipedream account source: self-heal refresh failed or timed out for an empty tool cache",
+                  );
+                }
               }
-              lastHealAttemptAt.set(appSlug, now);
-
-              // Timeout, found in review: without one, a genuine Pipedream
-              // outage — the exact case `resolveSessionTools`'s own
-              // existing contract ("must degrade this turn to no
-              // third-party tools, never fail the whole turn") is meant to
-              // survive — would instead hang every turn for every
-              // connection with an empty cache on a live network call. 4s
-              // is generous for a token mint plus one `tools/list` call
-              // against a healthy endpoint, and short enough that a hung
-              // one doesn't meaningfully delay the reply. Disclosed,
-              // accepted gap: `Promise.race` doesn't cancel the loser, so a
-              // refresh that eventually completes after the timeout still
-              // commits its write in the background — harmless (the next
-              // turn's re-read simply finds it), just not truly cancelled.
-              try {
-                await Promise.race([
-                  refreshAppToolCache(db, clock, config, appSlug, log),
-                  new Promise((_resolve, reject) =>
-                    setTimeout(() => reject(new Error("self-heal refresh timed out after 4s")), 4000),
-                  ),
-                ]);
-              } catch (refreshErr: unknown) {
-                log.warn(
-                  { err: refreshErr, appSlug },
-                  "pipedream account source: self-heal refresh failed or timed out for an empty tool cache",
-                );
-              }
-              // Re-read regardless of whether the refresh above itself
+              // Re-read regardless of whether the refresh above ran, or if it did, whether it itself
               // succeeded — a unique-constraint failure from a *sibling*
               // connection's (or a concurrent *turn's*, in a different
               // chat's queue — message-queue.ts only serializes within one
