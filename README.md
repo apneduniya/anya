@@ -164,6 +164,8 @@ One-way dependency direction, downward only. Each module has an explicit "must n
 - **Understanding the design** → [`docs/architecture.md`](docs/architecture.md).
 - **Working on the code** → [`AGENTS.md`](AGENTS.md), then
   [`agents/conventions/typescript.md`](agents/conventions/typescript.md).
+- **Deploying, or cutting a release** → [`agents/workflows/vm-deployment.md`](agents/workflows/vm-deployment.md)
+  and [`agents/workflows/releases.md`](agents/workflows/releases.md).
 
 ## Cost
 

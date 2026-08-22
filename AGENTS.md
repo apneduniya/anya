@@ -1267,6 +1267,11 @@ Match the sibling `rocky` repo so the team moves between them without friction:
   the raw output bytes, confirmed only after realizing a stale `dist/index.js` (built before this
   fix) was masking it on the first attempt.
 - `agents/workflows/vm-migration.md` - same-day redeploy to a replacement VM (ADR 0004 constraint 3)
+- `agents/workflows/releases.md` (added 2026-08-22) - versioning as a checkpoint marker for
+  humans, never a runtime identity mechanism (that stays the commit sha, `lib/build-info.ts`,
+  unchanged by this doc's existence). No public package, no `CHANGELOG.md` — GitHub Releases is
+  the changelog. `v0.2.0` (2026-08-21) is the first tag; before it, `0.1.0` had sat unbumped since
+  the first commit.
 - `agents/workflows/secret-rotation.md` - rotating every credential Anya holds, ordered so nothing goes dark mid-rotation
 - ~~`agents/workflows/google-sheets-setup.md`~~ - **historical**: `pnpm sync:directory` no longer
   exists (plan 0003 removed `directory/` and the script). Membership/role onboarding is now
