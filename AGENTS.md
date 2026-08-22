@@ -213,8 +213,19 @@ Application layout — **built** vs *planned*:
   mechanism failed to engage. Same-sender continuation (`isContinuationOfAnyaReply`) was confirmed
   unaffected by this whole bug class — it compares `messages.senderJid` between two stored rows,
   never Anya's own identity, and a direct production query found 0 of 5,357 stored messages ever
-  had a `@lid`-form `sender_jid`. Full investigation, the 13-row best-to-worst scenario matrix, and
-  the explicitly-scoped-out Phase 2 (resolving *other* people's `@lid` mentions to names, for
+  had a `@lid`-form `sender_jid`. **Post-deploy correction, same day**: the first real production
+  connect logged `selfLid: "196001486884935:2@lid"` — baileys' own `me.lid`, for this account's own
+  connecting device, carries a device suffix, contradicting a pre-deploy sample of *other* people's
+  lid values (446 `senderLid` rows, every `group_participants` lid row, 2000 mentions — zero
+  colons) that had wrongly generalized to "lids never carry one." The fix itself was unaffected —
+  `normalizeJidLike` was written generically, not scoped to one domain, precisely because that
+  sample was known to be incomplete evidence — but the code comment overclaiming it was corrected
+  the same day, with a regression test locking in the real observed shape. **End-to-end confirmed
+  against real traffic the same day**: two real `@`-mentions of Anya in the AKM group both
+  correctly fired `rule: mention_or_command` (`isTagMe` still `false`, as expected — the corrected
+  `isMentioned` check is what catches it) and produced a real reply — the actual originally-reported
+  incident, closed. Full investigation, the 13-row best-to-worst scenario matrix, and the
+  explicitly-scoped-out Phase 2 (resolving *other* people's `@lid` mentions to names, for
   readability — a separate, larger feature, deliberately not bundled with this fix) are
   `docs/plans/0009-lid-mention-and-identity-resolution.md`.
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes

@@ -254,7 +254,7 @@ regress. "Handle" is the required behaviour.
 
 | # | Scenario | Handle |
 |---|---|---|
-| 1 | Someone @-mentions Anya via her `@lid` identity (the real, reproduced incident) | `isMentioned: true` — `mentionOrCommandRule` fires unconditionally |
+| 1 | Someone @-mentions Anya via her `@lid` identity (the real, reproduced incident) | **Confirmed live in production, 2026-08-22, post-deploy**: two real `@196001486884935 testing` messages in the AKM group, `isTagMe` still `false` (unchanged, expected) but `rule: mention_or_command` fired both times and Anya replied — the actual original incident, closed end-to-end |
 | 2 | Someone @-mentions Anya via her real phone JID (if this account is ever shown that way to a given observer) | Already works today (`isTagMe`'s plain-JID comparison is correct for this case) — must keep working, not regress |
 | 3 | Someone @-mentions a different real person, not Anya, no self-mention at all | `isMentioned: false`, unaffected — the fix is additive (OR), never removes a real "not mentioned" result |
 | 4 | A message @-mentions **both** Anya (via lid) and someone else in the same message | `isMentioned: true`; `mentionedJids` still contains both raw entries unchanged — downstream consumers reading "was someone else also tagged" keep seeing that person |
@@ -408,6 +408,16 @@ normalizeJidLike("196001486884935@lid")`) — but the code comment claiming "zer
 carry one" was now a false statement in shipped code, corrected the same day, with a new regression
 test (`normalise.test.ts` scenario 6) locking in the real observed shape rather than only the
 hypothetical one that had been verified pre-deploy.
+
+**End-to-end production confirmation, same day, after both fixes deployed.** The operator sent two
+real `@196001486884935 testing` messages in the AKM group. `journalctl` shows `rule:
+mention_or_command` firing both times (`isTagMe` still `false` as expected — that part of zaileys
+is unchanged; the corrected `isMentioned` check is what catches it now), and Anya replied to both
+("Anya's here, test received loud and clear." / "Anya's still here, still listening. Test 2
+received, Creator~nya."). A third message a minute later correctly triggered via
+`same_sender_continuation` — the adjacent mechanism, unaffected as predicted, not a fluke. **The
+actual originally-reported incident (§1) is closed, verified against real production traffic, not
+just a code trace or a unit test.** Scenario matrix row 1 updated to reflect this directly.
 
 **Phase 2: not started, by design (Q1's answer).** §6's overlap measurement (23/23 mention-lids in
 a 500-row production sample resolved via `group_participants` alone) is worth preserving for
