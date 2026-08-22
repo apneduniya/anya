@@ -498,7 +498,42 @@ Application layout — **built** vs *planned*:
   nothing caught before this existed). Free-text explanatory fields (`reason`, present on
   `forget`/`share`/`grant_role`) are excluded from that comparison on purpose — the model composes
   them fresh each call, so requiring an exact match would reject a correctly-targeted retry over
-  nothing but rewording; `confirmation.ts` is the
+  nothing but rewording.
+
+  **Added 2026-08-22, closes a real operator report** ("she confirms for everything too much... if
+  I've already said yes, then it makes no sense to tell you yes again and again"). Investigated
+  against the operator's own real DM before building anything: a single "scrape this page and save
+  a report" task cost six separate confirmations (`evaluate_js` ×4, `write_file` ×2), because a
+  browser tab kept closing between "confirm" and "run it" and each retry of the exact same script
+  had to be re-approved from zero — the gate's own design already ties one approval to one
+  exact-argument-matched call (`inputsMatch`, above), which is correct and stays, but there was no
+  memory *across* separate confirmation rows once an identical action had already been approved and
+  executed once. The operator explicitly asked for this to apply to **everyone**, not a trusted
+  tier: `ANYA_CREATOR_JIDS` (ADR 0018) was floated first and rejected by the operator outright — a
+  narrower fix scoped to the actual complaint (identical repeats) rather than a blanket bypass for
+  one person. `confirmation.ts`'s `loadRecentResolvedConfirmations` now lets `decide()` scan a
+  contact's own recent resolved history, in this exact chat, for this exact tool, before opening a
+  new question — the first row whose arguments structurally match (same `inputsMatch`) decides the
+  outcome: `"consumed"` (approved and actually executed before) auto-approves the repeat
+  immediately via `recordAutoApprovedConfirmation` (a fresh, already-terminal audit row, never a
+  live "awaiting reply" one, and never going through `createPendingConfirmation`'s own
+  supersede-any-open-row side effect, which would otherwise cancel an unrelated question the same
+  contact is mid-way through answering elsewhere in the same chat); `"declined"` or `"expired"`
+  stops the scan and asks fresh instead — a "no" is never silently overridden by an older "yes" to
+  the same thing, and the very next identical request after a decline gets asked again, "until I
+  don't say no" in the operator's own words. Building this surfaced a real, separate bug in
+  `permissions.ts`'s *existing* mismatch-handling code, caught by the live test suite rather than
+  assumed: a confirmed call whose actual arguments didn't match what was reviewed used to be closed
+  out as `"consumed"` too (the state machine had no other transition out of `"approved"`), which a
+  repeat-check reads as "this exact action already ran" — false, since the reviewed action was
+  never actually executed, only denied for using different arguments. Fixed by giving mismatch its
+  own terminal state, `"mismatched"` (`confirmationResolutionEnum`, `db/schema.ts`, migration
+  `0028`), so a later call using the *original*, correctly-reviewed arguments still has to ask
+  fresh, exactly as before this feature existed — verified directly:
+  `permissions.live.test.ts`'s pre-existing mismatch test caught this the moment it was written,
+  failing until the new state was added.
+
+  `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the
   `(contactJid, chatId)` it was raised in, so an approval can only be given in the conversation

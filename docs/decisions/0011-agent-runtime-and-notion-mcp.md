@@ -18,6 +18,18 @@
   detected — see AGENTS.md's `src/agent/` bullet and `docs/plans/0005-primitives-scheduler-and-
   cloud.md` Phase 4 for the full investigation, live verification, and rejected alternative
   (overriding the setting from a lower-precedence source, which does not work).
+- **2026-08-22 addendum, §5's gate:** a real usability gap, not a security gap — an operator
+  report that the gate re-asked for an *identical, already-approved* action on every retry (a
+  browser tab kept closing mid-task; the same `evaluate_js` script needed three separate yeses in
+  fourteen minutes). §5's core property — one approval covers one exact, argument-matched call,
+  never "any call to this tool" — is unchanged and was explicitly not what the operator asked to
+  relax; a blanket bypass for a trusted-sender tier (`ANYA_CREATOR_JIDS`) was floated and rejected
+  in favor of a narrower fix, applying to every sender. `agent/confirmation.ts`'s
+  `loadRecentResolvedConfirmations` lets `agent/permissions.ts` auto-approve a repeat of an action
+  the same contact already approved and had actually executed (`"consumed"`) in this exact chat,
+  for this exact tool — a `"declined"` or `"expired"` match for the identical action stops the
+  auto-approval and asks fresh instead, so a "no" is never silently overridden. See AGENTS.md's
+  `src/agent/` bullet for the full mechanism and the `"mismatched"` state split it required.
 - **Date:** 2026-08-11
 
 ## Context

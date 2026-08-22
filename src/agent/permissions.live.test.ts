@@ -243,9 +243,101 @@ describe("buildPermissionHandler", () => {
     const first = await handler(toolRequest(writeToolName()));
     expect(first.behavior).toBe("allow");
 
-    // Consumed — a second attempt must ask again, not reuse the same approval.
+    // The approval itself is consumed and cannot be reused directly — but as
+    // of 2026-08-22, an *identical* repeat of an action already approved and
+    // executed once auto-approves rather than re-asking (see
+    // `confirmation.ts`'s own header note on the real report this closes).
     const second = await handler(toolRequest(writeToolName()));
+    expect(second.behavior).toBe("allow");
+  });
+
+  it("asks fresh, rather than auto-approving, when a *different* action follows an approved one", async () => {
+    const now = new Date();
+    await createPendingConfirmation(handle.db, fixedClock(now), {
+      contactJid: jids.writeApproved,
+      chatId: testChat,
+      toolName: writeToolName(),
+      description: "create a task",
+      inputSnapshot: { title: "Task A" },
+    });
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeApproved,
+      testChat,
+    );
+    if (!open) throw new Error("expected an open confirmation");
+    await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
+
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.writeApproved,
+      chatId: testChat,
+      permittedTools: new Set([writeToolName()]),
+      log,
+      dryRun: false,
+    });
+    const first = await handler(toolRequest(writeToolName(), { title: "Task A" }));
+    expect(first.behavior).toBe("allow");
+
+    // A genuinely different action (different arguments) must never be
+    // treated as a repeat of the first, no matter how recently it followed.
+    const second = await handler(toolRequest(writeToolName(), { title: "Task B" }));
     expect(second.behavior).toBe("deny");
+  });
+
+  it("auto-approves a repeat only up to the most recent decline for that exact action", async () => {
+    const now = new Date();
+    await createPendingConfirmation(handle.db, fixedClock(now), {
+      contactJid: jids.writeApproved,
+      chatId: testChat,
+      toolName: writeToolName(),
+      description: "create a task",
+      inputSnapshot: { title: "Task A" },
+    });
+    const open = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeApproved,
+      testChat,
+    );
+    if (!open) throw new Error("expected an open confirmation");
+    await resolveConfirmation(handle.db, fixedClock(now), open.id, "approved");
+
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(now),
+      senderJid: jids.writeApproved,
+      chatId: testChat,
+      permittedTools: new Set([writeToolName()]),
+      log,
+      dryRun: false,
+    });
+    const first = await handler(toolRequest(writeToolName(), { title: "Task A" }));
+    expect(first.behavior).toBe("allow");
+
+    // A later, separately-raised-and-declined attempt at the identical
+    // action must stop the auto-approval streak — a "no" is never silently
+    // overridden by an older "yes" to the same thing.
+    await createPendingConfirmation(handle.db, fixedClock(now), {
+      contactJid: jids.writeApproved,
+      chatId: testChat,
+      toolName: writeToolName(),
+      description: "create a task",
+      inputSnapshot: { title: "Task A" },
+    });
+    const reopened = await loadOpenConfirmation(
+      handle.db,
+      fixedClock(now),
+      jids.writeApproved,
+      testChat,
+    );
+    if (!reopened) throw new Error("expected a re-opened confirmation");
+    await resolveConfirmation(handle.db, fixedClock(now), reopened.id, "declined");
+
+    const third = await handler(toolRequest(writeToolName(), { title: "Task A" }));
+    expect(third.behavior).toBe("deny");
   });
 
   it("denies (and expires the stale approval) when a confirmed call's arguments don't match what was reviewed", async () => {
@@ -289,17 +381,21 @@ describe("buildPermissionHandler", () => {
     expect(mismatched.behavior).toBe("deny");
 
     // The stale approval must not still be sitting there usable by some
-    // later, still-different call either — "consumed" is the only state
-    // `resolveConfirmation`'s own guard allows a transition from
-    // `"approved"`, so that's what this uses, not `"expired"`.
+    // later, still-different call either — "mismatched" (not "consumed":
+    // the reviewed action never actually ran, so it must not read as proof
+    // one did — see `confirmationResolutionEnum`'s own doc comment;
+    // not "expired": that means "nobody replied in time," a different fact).
     const stillApproved = await handle.db.query.pendingConfirmations.findFirst({
       where: eq(pendingConfirmations.id, open.id),
     });
-    expect(stillApproved?.resolvedAs).toBe("consumed");
+    expect(stillApproved?.resolvedAs).toBe("mismatched");
 
     // A call with the CORRECT, matching arguments — after the mismatch was
     // rejected — must go through the normal ask-again path, not be treated
-    // as somehow already covered.
+    // as somehow already covered. This is the exact case
+    // `loadRecentResolvedConfirmations`'s repeat-check must NOT satisfy: the
+    // row above is "mismatched", not "consumed", so it isn't read as
+    // evidence this action already ran.
     const correct = await handler(
       toolRequest(writeToolName(), {
         memoryId: "real-id-abc",

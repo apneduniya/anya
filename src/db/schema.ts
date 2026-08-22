@@ -109,12 +109,32 @@ export const roleGrantSourceEnum = pgEnum("role_grant_source", ["manual", "direc
  * let a single "yes" silently unlock the same write action more than once
  * if the model (for any reason) attempted it again later in the same or a
  * future session — consuming the approval on first use closes that gap.
+ *
+ * **"mismatched" added 2026-08-22**, split out of what used to be a second
+ * meaning silently folded into "consumed": when a confirmed call's actual
+ * arguments don't match what a human reviewed (`permissions.ts`'s
+ * `inputsMatch`), the stale approval is closed out so it can't sit there
+ * usable by some later, still-different call — but the reviewed action was
+ * never actually executed. It used to be marked "consumed" too, on the
+ * reasoning that `resolveConfirmation`'s guard has no `approved → expired`
+ * transition. That collapse became a real bug the moment
+ * `agent/confirmation.ts` grew `loadRecentResolvedConfirmations` (the
+ * auto-approve-a-repeat feature): a "consumed" row is read there as proof an
+ * action genuinely ran, and a mismatch-closed row would have wrongly
+ * satisfied that check for a later call using the *original*, correctly-
+ * reviewed arguments — silently skipping confirmation for an action that, in
+ * fact, had never once actually executed. "mismatched" is its own value
+ * specifically so a repeat-check reading resolution history can tell "this
+ * ran" from "this was reviewed but never actually attempted as reviewed"
+ * apart, without overloading "expired" (which means "nobody replied in
+ * time" — a materially different, already-meaningful signal) either.
  */
 export const confirmationResolutionEnum = pgEnum("confirmation_resolution", [
   "approved",
   "declined",
   "expired",
   "consumed",
+  "mismatched",
 ]);
 
 // ── People and messages ──────────────────────────────────────────────────────
