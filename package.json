@@ -47,7 +47,7 @@
     "@aws-sdk/client-s3": "^3.1107.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@rocky-proxy/sdk": "file:./vendor/rocky-proxy/sdk",
-    "croner": "^9.0.0",
+    "croner": "^10.0.1",
     "drizzle-orm": "^0.44.0",
     "libphonenumber-js": "^1.13.11",
     "luxon": "^3.5.0",
