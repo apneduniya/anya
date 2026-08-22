@@ -343,31 +343,78 @@ For understanding *who else* is tagged in a message (§2.6) — a materially dif
 inherently incomplete problem, since a brand-new member's LID may genuinely be unresolvable until
 WhatsApp teaches the account the mapping, no matter what this codebase does.
 
-Proposed shape, reusing the exact fallback chain already proven for `group_participants`:
+**§6's original version of this section claimed "23 of 23 distinct mention-lids matched a
+`group_participants` row — 100% coverage," and used that to justify a resolver whose primary lookup
+was that table. That claim, and the design built on it, were both wrong — caught before any code
+shipped, in a second round of verification prompted by the operator's own "check end-to-end, don't
+hallucinate" instruction for this exact phase. Corrected below, in full, rather than patched
+in place, since the original reasoning is worth recording as the mistake it was.**
 
-1. A small resolver (`transport/zaileys/` or `identity/`, TBD) — given a raw mentioned JID: (a) if
-   it's already phone-JID form, done; (b) if `@lid`, check `group_participants.contact_jid` for an
-   already-resolved match first (free, no network call) — **measured, not assumed "likely": queried
-   every mention lid appearing in production message bodies (`raw_payload->'mentions'`, 500-row
-   sample) against `group_participants.contact_jid` directly. 23 of 23 distinct mention-lids found
-   matched a `group_participants` row exactly — 100% coverage in this dataset.** This is what decides
-   whether step (b) alone carries the feature or whether it collapses to the slower step (c) for most
-   real traffic; on the data checked, (b) alone would resolve every real mention seen. Re-check this
-   assumption if it's ever implemented against a much newer dataset — the underlying reason it holds
-   (`group_participants` is kept in sync by `identity/sync.ts` for every current member) is durable,
-   but 23 samples is not a large-N guarantee; (c) fall back to a live `client.lidToPn()` call,
-   capped/best-effort, never blocking the reply (fire-and-forget or a short timeout, matching
-   `account-source.ts`'s self-heal precedent) — expected to be rare given the above, not the common
-   case; (d) unresolvable stays exactly as-is — the raw identifier, never a guess.
-2. Once resolved to a real phone JID, a `directory_profiles` lookup for a human name — reusing
-   whatever this codebase's existing sender-identity lookup already does for the *current* message's
-   own sender, applied to a *mentioned* JID instead.
-3. Surfacing: either substitute into the text shown to the model, or (likely safer, avoids silently
-   rewriting a human's own words) add a separate, clearly-labelled "mentioned in this message:" hint
-   line — consistent with this codebase's existing convention of injecting structured context
-   alongside, not inside, untrusted message text (`untrusted.ts`'s own quoting discipline).
+**What "23 of 23 matched" actually meant.** The query compared each mention-lid only against
+*other lid-form* `group_participants.contact_jid` rows (`where contact_jid ilike '%@lid'`). A
+participant whose row *has* been resolved to a phone JID no longer has that lid anywhere in the
+table at all — per the #54 fix, `contact_jid` holds exactly one identifier per participant, the
+resolved phone JID if sync succeeded, otherwise the raw lid, never both. So "23/23 matched a lid-
+form row" does not mean "23/23 are resolvable" — it means the opposite: **all 23 sampled mentions
+are of participants `group_participants` has *not yet* resolved.** Confirmed directly: the real
+incident's own lid (`196001486884935@lid`) still shows as an unresolved lid row in all three
+groups, as of this writing. A lookup that can only ever hand back the same lid it was given
+resolves nothing — this isn't a low-value fallback, it's dead code, and step (b) below is deleted
+from the design rather than demoted.
 
-**Deliberately not designed further here without the operator's own call on scope** — see §7.
+**What actually can resolve a lid, and its real cost.** `client.lidToPn()` (already used by the
+`group_participants` sync's own fallback path, `transport/zaileys/index.ts`) reads zaileys' vendored
+source down to `signalRepository.lidMapping.getPNForLID` — a **local store read** (this deployment's
+file-based auth store, ADR 0007), never a WhatsApp network round trip. The original design treated
+this as the slow, rare fallback to avoid; it is neither slow (bounded local I/O, not a live API
+call, against a turn that already costs seconds of LLM time) nor necessarily rare (it is the *only*
+mechanism that can resolve a lid at all, now that (b) is gone). What remains genuinely unmeasured:
+whether this local mapping actually *contains* an entry for the lids real messages mention — it's
+populated by a different mechanism than `group.metadata()`'s `phoneNumber` field (which is what
+`group_participants` sync depends on and which has failed for every sampled lid), so it might
+succeed where sync hasn't — but "might" was not going to be measured by sending live messages
+through the real bot, since the safe way to observe it is already running unattended: the
+`group_participants` sync's own `lidToPn` fallback branch (`identity/sync.ts` → `getGroupParticipants`),
+which already calls it for every currently-unresolved participant, every 10 minutes, across all
+three groups, and today only logs the failure count (`unresolvedLidCount`). A temporary success/
+failure log line there, left running for one sync cycle, answers the real open question — whether
+this mechanism has anything to resolve at all — without touching the live auth store directly or
+sending a single test message.
+
+**Revised resolver shape**, pending that measurement:
+
+1. Given a raw mentioned JID: (a) already phone-JID form → done, no lookup needed. (b) `@lid` →
+   call `client.lidToPn()` (bounded, local, no network — see above). (c) unresolved → stays exactly
+   as-is, the raw identifier, never a guess or a fabricated pseudonym.
+2. Once resolved to a real phone JID, a `directory_profiles` lookup for **`displayName` only, never
+   `bio`/`domainRaw`/`roleRaw`** — deliberately narrower than `context.ts`'s own sender-profile block,
+   which already documents that table as a prompt-injection surface *for the profile's own subject*;
+   here the subject didn't write the message being processed, someone else did, so reading anything
+   beyond a name would let a third party's free-text bio reach the model on the strength of somebody
+   *else* choosing to @-mention them. `context.ts`'s existing `loadSubjectLabels` already does exactly
+   this restricted, batched lookup (for memory-subject labels) and is the function to reuse, not
+   reimplement — **except its `anonymousLabel(jid)` fallback for a no-profile match must not be
+   reused here**: for the *current speaker*, a pseudonym is honest (the model is told plainly "you
+   don't know this person's name yet"); for a *third party mentioned by someone else*, a hint reading
+   `mentioned: "Member 4f2a"` looks like a resolved identity and isn't one. Omit an entry from the
+   hint block entirely when no `displayName` exists, rather than populate it with a pseudonym.
+3. Surfacing: a separate, clearly-labelled "mentioned in this message:" hint line (operator decision,
+   §7 Q2) — never substituted into the text itself, consistent with this codebase's existing
+   convention of injecting structured context alongside, not inside, untrusted message text
+   (`untrusted.ts`'s own quoting discipline).
+4. **Module boundary**: if the `lidToPn` measurement shows it resolves a meaningful fraction of real
+   mentions, add `resolveLid(lid): Promise<Jid | null>` to the `WhatsAppTransport` port (a fake
+   adapter + contract test, rule 11) rather than reaching into `transport/zaileys/` from `identity/`
+   directly — a port method earned by a measured, real mechanism, not spec-written in advance of one.
+   If the measurement instead shows it resolves ~nothing, that is itself the finding: Phase 2's
+   lid→name leg currently has no working mechanism, and building a resolver that always returns
+   `null` for the traffic this chapter actually sees would be worse than disclosing the gap plainly.
+
+**Still open, blocking, not decided here** — see §7: does the hint line apply only to the *current*
+message, or also to prior messages already rendered in the recent-history block? Resolving only the
+current message risks a real inconsistency the plan hadn't priced in until this correction: Anya
+would see "Krish" now and the raw `@183261976379619` for the same person two turns later, which may
+read as worse than resolving neither.
 
 ## 7. Open questions for the operator — answered 2026-08-22
 
