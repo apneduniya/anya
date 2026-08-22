@@ -482,10 +482,18 @@ describe("createReplyToAnyaRule", () => {
   });
 
   it("does not skip when Anya herself is the only mentioned JID", async () => {
+    // The fixture used to put the SYNTHETIC "anya@s.whatsapp.net" in
+    // `mentionedJids`. That value only ever exists on outbound rows
+    // (`recordOutboundMessage`); `normalise.ts` fills inbound mentions with real
+    // WhatsApp JIDs, and a real tag of Anya also sets `isMentioned`. The old
+    // fixture was unreachable in production, and it is why the rule's
+    // `jid !== ANYA_CONTACT_JID` predicate looked correct while being wrong for
+    // every real message. Realistic now: her live JID plus isMentioned.
     const verdict = await freshRule()({
       message: message({
         text: "@anya thanks, got it",
-        mentionedJids: [toJid("anya@s.whatsapp.net")],
+        mentionedJids: [toJid("916290501098@s.whatsapp.net")],
+        isMentioned: true,
         repliedTo: repliedTo({ isFromMe: true, text: "3 tasks are open" }),
       }),
       recentMessageCount: 1,
@@ -725,5 +733,156 @@ describe("buildGroupTriggerSetup", () => {
       { clock, log, db: FAKE_DB },
     );
     expect(withKey.rules).toHaveLength(2);
+  });
+});
+
+/**
+ * The `@anya` dead zone, and the cooldown split. Both were found in production
+ * logs rather than by reading the code, which is why they have tests now.
+ */
+describe("name-keyword matching", () => {
+  const pattern = (name: string) =>
+    new RegExp(
+      `(?<![\\p{L}\\p{N}_./])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_@]|\\.\\p{L})`,
+      "iu",
+    );
+
+  it("matches a typed @mention, which WhatsApp may never turn into an entity", () => {
+    // The tag rule only sees `isTagMe`, which requires the sender to pick her
+    // from autocomplete. Typing "@anya" produces plain text, and this rule is
+    // the only thing that can catch it.
+    for (const text of ["@anya", "hey @anya are you there", "cc @Anya please"]) {
+      expect(pattern("Anya").test(text)).toBe(true);
+    }
+  });
+
+  it("still matches a bare name, case-insensitively", () => {
+    for (const text of ["anya can you check the venue", "ANYA help", "what did anya say"]) {
+      expect(pattern("Anya").test(text)).toBe(true);
+    }
+  });
+
+  it("still ignores an email address or a URL path containing the name", () => {
+    // Removing `@` from the lookbehind must not make these read as addressing
+    // her — the trailing `(?!\.\p{L})` and the retained `.` / `/` do that work.
+    for (const text of ["someone@anya.com", "example.com/anya", "mail to anya.example.org"]) {
+      expect(pattern("Anya").test(text)).toBe(false);
+    }
+  });
+
+  it("still requires a word boundary", () => {
+    for (const text of ["anyachan", "banya", "kanyakumari"]) {
+      expect(pattern("Anya").test(text)).toBe(false);
+    }
+  });
+
+  it("follows the character file, so a renamed persona keeps working", () => {
+    expect(pattern("Rocky").test("@rocky ping")).toBe(true);
+    expect(pattern("Rocky").test("@anya ping")).toBe(false);
+  });
+});
+
+/**
+ * The judgement gate replacing the hard timer. What matters is that the timer
+ * can no longer silence a message on merit it never assessed, and that a
+ * classifier outage cannot mute her when she was named.
+ */
+describe("name-keyword judgement", () => {
+  // `clock` is the module-level `() => new Date(0)` — Clock is a function, not
+  // an object, and a frozen one is exactly right for asserting the timer path.
+  const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
+  const ctxFor = (text: string) =>
+    ({ message: { chatId: "g@g.us", text, mentionedJids: [] } }) as never;
+
+  const gateReturning = (triggered: boolean, score: number) => ({
+    evaluate: async () => ({ triggered, score, reason: "stub" }),
+  });
+
+  it("answers when the judge says she was addressed", async () => {
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: gateReturning(true, 90) as never,
+      log,
+    });
+    const out = await rule(ctxFor("anya can you check the venue"));
+    expect(out?.triggered).toBe(true);
+    expect(out?.rule).toBe("name_keyword");
+  });
+
+  it("stays quiet when the judge says she was only being discussed", async () => {
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: gateReturning(false, 10) as never,
+      log,
+    });
+    const out = await rule(ctxFor("anya has been really useful this week"));
+    expect(out?.triggered).toBe(false);
+    // A definitive decline, not a fall-through: the name rule owns this message.
+    expect(out?.rule).toBe("name_keyword");
+  });
+
+  it("reports the score in the detail, so a threshold can be tuned from logs", async () => {
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: gateReturning(false, 12) as never,
+      log,
+    });
+    const out = await rule(ctxFor("anya is great"));
+    expect(out?.detail).toContain("12");
+  });
+
+  it("falls back to the timer when there is no judge, rather than to silence", async () => {
+    // A deployment with no OPENAI_API_KEY must keep the trigger and lose only
+    // the judgement.
+    const cooldown = createChatCooldown(60_000);
+    const rule = createNameKeywordRule("Anya", cooldown, clock, null);
+    expect((await rule(ctxFor("anya hi")))?.triggered).toBe(true);
+    expect((await rule(ctxFor("anya again")))?.triggered).toBe(false);
+  });
+
+  it("does not consult the judge at all when the name is absent", async () => {
+    let called = 0;
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: {
+        evaluate: async () => (called++, { triggered: true, score: 99, reason: "x" }),
+      } as never,
+      log,
+    });
+    expect(await rule(ctxFor("what time is the event"))).toBeNull();
+    expect(called).toBe(0);
+  });
+});
+
+describe("name-keyword pre-filter on explicit mentions", () => {
+  const log = { info() {}, warn() {}, error() {}, debug() {} } as never;
+  const ctxFor = (text: string, mentionedJids: string[]) =>
+    ({ message: { chatId: "g@g.us", text, mentionedJids } }) as never;
+
+  it("does not pay for a judge when someone else was explicitly tagged", async () => {
+    // mentionOrCommandRule is first in the pipeline, so reaching this rule means
+    // Anya was not tagged — any mention present belongs to another person, which
+    // is a stronger and already-computed signal of the addressee.
+    let called = 0;
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: {
+        evaluate: async () => (called++, { triggered: true, score: 99, reason: "x" }),
+      } as never,
+      log,
+    });
+    const out = await rule(
+      ctxFor("@rahul can you check with anya about the venue", ["919876500011@s.whatsapp.net"]),
+    );
+    expect(out).toBeNull();
+    expect(called).toBe(0);
+  });
+
+  it("still judges a named message when nobody else was tagged", async () => {
+    let called = 0;
+    const rule = createNameKeywordRule("Anya", createChatCooldown(60_000), clock, {
+      gate: {
+        evaluate: async () => (called++, { triggered: true, score: 88, reason: "x" }),
+      } as never,
+      log,
+    });
+    const out = await rule(ctxFor("anya can you check the venue", []));
+    expect(out?.triggered).toBe(true);
+    expect(called).toBe(1);
   });
 });

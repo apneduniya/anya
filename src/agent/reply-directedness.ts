@@ -117,7 +117,9 @@ export interface ReplyDirectednessGateConfig extends ReplyDirectednessClassifier
   /** 0-100. A reply must score at or above this to soft-trigger a turn. */
   readonly thresholdScore: number;
   /** The per-chat anti-spam backstop shared with every other soft rule
-   * (`cooldown.ts`) — unlike the same-sender continuation rule, a
+   * (`cooldown.ts`) — shared with the relevance rule, though no longer with
+   * the name-keyword rule, which took its own shorter floor on 2026-08-21.
+   * Unlike the same-sender continuation rule, a
    * reply-quote isn't necessarily part of an already-active exchange
    * (someone could reply-quote a months-old message out of the blue), so
    * this needs the same backstop name-keyword and relevance already share. */

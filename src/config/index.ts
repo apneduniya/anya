@@ -201,6 +201,28 @@ const schema = z.object({
      * not subject to the volume cap above. On by default: negligible cost,
      * closely matches "explicitly tag her" in spirit. */
     nameKeywordEnabled: bool.default(true),
+    /** Seconds a chat stays on cooldown after the *name-keyword* rule fires,
+     * separate from `cooldownMinutes` above.
+     *
+     * These were one shared cooldown until 2026-08-21, and sharing them was
+     * wrong in a way that only shows up in a real group: `cooldownMinutes`
+     * exists to rate-limit *speculative* interjections — the classifier
+     * deciding a message might be about her — and five minutes is a sensible
+     * bar for that. Being named is not speculative. Someone typing her name is
+     * addressing her, and thirteen suppressions in six hours of production
+     * traffic read from the outside as "she answered once and then went quiet".
+     *
+     * Same reasoning `createSameSenderContinuationRule` already uses to bypass
+     * the shared cooldown entirely: the cooldown's purpose is limiting
+     * conversations nobody invited her into. Not zero, though — a chat
+     * *discussing* her says her name repeatedly, and each fire is a real
+     * priced turn, so this bounds a runaway without imposing silence. */
+    nameKeywordCooldownSeconds: blankAsUnset(z.coerce.number().nonnegative().default(60)),
+    /** 0-100, the bar a *named* message must clear to be treated as addressed
+     * to her rather than about her. Deliberately lower than `threshold` above:
+     * being named is already real evidence, so the classifier's job here is to
+     * catch third-person chatter, not to be talked into speaking. */
+    nameKeywordThreshold: blankAsUnset(z.coerce.number().int().min(1).max(100).default(40)),
   }),
 
   /**
@@ -605,6 +627,8 @@ function read(env: NodeJS.ProcessEnv) {
       volumeThreshold: env.ANYA_RELEVANCE_VOLUME_THRESHOLD,
       volumeWindowMinutes: env.ANYA_RELEVANCE_VOLUME_WINDOW_MINUTES,
       nameKeywordEnabled: env.ANYA_NAME_KEYWORD_TRIGGER_ENABLED,
+      nameKeywordCooldownSeconds: env.ANYA_NAME_KEYWORD_COOLDOWN_SECONDS,
+      nameKeywordThreshold: env.ANYA_NAME_KEYWORD_THRESHOLD,
     },
     continuation: {
       enabled: env.ANYA_CONTINUATION_ENABLED,
