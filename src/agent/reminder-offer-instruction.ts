@@ -25,6 +25,15 @@
  * afford to be generous about *offering* without needing its own separate
  * caution — a wrong offer costs nothing, a wrongly-created automation still
  * can't ship without a real "yes."
+ *
+ * Reconciled against `no-action-instruction.ts`, found in review: a message
+ * stating a time-bound fact can otherwise read exactly like the "pure
+ * announcement, nothing for you to do" shape that instruction tells the
+ * model to leave unanswered. The two are not actually in tension — offering
+ * a reminder is a real, useful thing to say, not a narration of the model's
+ * own reasoning, so it was never the case this instruction meant to
+ * discourage — but the instruction text says so explicitly now rather than
+ * leaving it to be inferred.
  */
 export function buildReminderOfferInstruction(): string {
   return (
@@ -34,6 +43,9 @@ export function buildReminderOfferInstruction(): string {
     `this for every fact with a date in it, only ones a reminder would genuinely help with. If they say ` +
     `yes (now or on a later turn), go ahead and call create_automation for it — it already asks for a ` +
     `confirmation before it actually goes live, so there's nothing extra to be cautious about here. ` +
-    `Never create one without being asked first.`
+    `Never create one without being asked first. This applies even to a message that otherwise reads ` +
+    `like a pure announcement with nothing else for you to do — flagging a specific date or time worth ` +
+    `a reminder is a genuinely useful thing to say, not the kind of unnecessary narration you should ` +
+    `otherwise stay quiet about.`
   );
 }

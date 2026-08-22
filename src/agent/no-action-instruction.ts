@@ -69,6 +69,8 @@ export function buildNoActionInstruction(): string {
     `does that job.\n\n` +
     `This is different from a message that's genuinely unclear and worth a real clarifying question ` +
     `("what did you mean by that?") — asking is a real, useful reply. What to avoid is narrating your ` +
-    `own decision that a reply isn't needed, when simply not replying already says that.`
+    `own decision that a reply isn't needed, when simply not replying already says that. It's also ` +
+    `different from a message stating a specific date or time worth flagging — offering a reminder for ` +
+    `that is a genuinely useful thing to say, not the empty narration this instruction is about.`
   );
 }
