@@ -537,6 +537,41 @@ const schema = z.object({
   }),
 
   /**
+   * Deterministic pre-approval for a write-classified tool call, decided
+   * ahead of time by an operator-authored rule — never a runtime model
+   * judgment (plan 0008 §4, "follow OpenClaw on confirmation decisions").
+   * Off by default, matching every other cost/social-control feature here
+   * (`relevance`, `continuation`, `alwaysExtract`): an operator turns this
+   * on once real friction shows up for a specific, narrow class of write,
+   * not by inherited default. `agent/write-allowlist.ts`'s own header
+   * documents which single rule exists today and why it's the only one —
+   * `share`/roles/connections (scope, capability, and memory-sharing
+   * changes) are never candidates for this mechanism, by explicit operator
+   * decision, 2026-08-22: "that should be handled by human only."
+   */
+  writeAllowlist: z.object({
+    enabled: bool.default(false),
+    /**
+     * `write_file` (`tools/workspace/server.ts`) auto-allows when its
+     * `path` argument starts with one of these prefixes — comma-separated,
+     * same parsing convention as `whatsapp.creatorJids`. Deliberately a
+     * narrow, explicit allowlist of *disposable* locations (e.g.
+     * `scratch/`), never a default that covers every path: the one real
+     * production decline this codebase has for `write_file`
+     * (`reports/browser-tab-closing-2026-08-21.md`, plan 0008 §2.1) was
+     * exactly the shape a blanket rule would have silently skipped past.
+     */
+    workspacePathPrefixes: z
+      .string()
+      .default("scratch/")
+      .transform((v) =>
+        v.split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0),
+      ),
+  }),
+
+  /**
    * The credential broker (plan 0005 Phase 3) — a self-hosted, `pgcrypto`-
    * encrypted table (`broker_credentials`), decided 2026-08-14 over AWS
    * Secrets Manager or a dedicated secrets-broker product. Absent-means-
@@ -726,6 +761,10 @@ function read(env: NodeJS.ProcessEnv) {
       enabled: env.ANYA_BROWSER_ENABLED,
       idleTimeoutMinutes: env.ANYA_BROWSER_IDLE_TIMEOUT_MINUTES,
       maxConcurrentContexts: env.ANYA_BROWSER_MAX_CONTEXTS,
+    },
+    writeAllowlist: {
+      enabled: env.ANYA_WRITE_ALLOWLIST_ENABLED,
+      workspacePathPrefixes: env.ANYA_WRITE_ALLOWLIST_WORKSPACE_PREFIXES,
     },
     broker: {
       encryptionKey: env.BROKER_ENCRYPTION_KEY,

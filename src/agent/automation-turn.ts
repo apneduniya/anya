@@ -247,6 +247,14 @@ export async function runAutomationTurn(
       permittedTools: new Set(qualifiedTools),
       log: deps.log,
       dryRun: false,
+      // An automation firing's only permitted tools are `create_document`/
+      // `post_to_group`, both classified "immediate" (ungated) — `write_file`
+      // never appears in `qualifiedTools` above, so this can never actually
+      // match anything. Disabled explicitly rather than reading a shared
+      // config value, since a firing's tool surface is deliberately smaller
+      // than an interactive turn's and shouldn't inherit its config by
+      // accident.
+      writeAllowlist: { enabled: false, workspacePathPrefixes: [] },
     });
 
     // See `turn.ts`'s own `sessionEnv` doc comment for the full incident —

@@ -21,6 +21,7 @@ import {
   resolveConfirmation,
 } from "./confirmation.js";
 import { quoted } from "./untrusted.js";
+import { checkWriteAllowlist, type WriteAllowlistConfig } from "./write-allowlist.js";
 import { ARCHIVE_MCP_SERVER_NAME } from "../tools/archive/server.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
@@ -91,6 +92,9 @@ export interface PermissionHandlerDeps {
    * per-turn identity here does.
    */
   readonly browserAmbientScope?: ResourceScope | null;
+  /** `config.writeAllowlist` — see `write-allowlist.ts`'s own header for
+   * what this can and cannot ever pre-approve. */
+  readonly writeAllowlist: WriteAllowlistConfig;
 }
 
 /**
@@ -378,6 +382,38 @@ async function decide(
       };
     }
 
+    const description = describeAction(request);
+
+    // Deterministic pre-approval, decided by an operator ahead of time — see
+    // `write-allowlist.ts`'s own header for what can and, deliberately,
+    // cannot ever be a rule here (never `share`/roles/connections). Checked
+    // before the open-approval and repeat-approval scans below: narrower and
+    // faster, and it never needs to touch `pending_confirmations` history at
+    // all for the common case of "this was never a match to begin with"
+    // (`config.writeAllowlist.enabled` is `false` by default, so this is a
+    // no-op on every deployment that hasn't opted in).
+    const allowlistReason = checkWriteAllowlist(
+      deps.writeAllowlist,
+      { log: deps.log },
+      serverName,
+      bareToolName,
+      request.input,
+    );
+    if (allowlistReason !== null) {
+      await recordAutoApprovedConfirmation(deps.db, deps.clock, {
+        contactJid: deps.senderJid,
+        chatId: deps.chatId,
+        toolName: request.toolName,
+        description: `${description} — pre-approved by write-allowlist rule (${allowlistReason})`,
+        inputSnapshot: request.input,
+      });
+      deps.log.info(
+        { toolName: bareToolName, senderJid: deps.senderJid, allowlistReason },
+        "agent: auto-allowed a write-classified call via the write-allowlist, no confirmation asked",
+      );
+      return { behavior: "allow" };
+    }
+
     const approved = await loadApprovedConfirmation(
       deps.db,
       deps.clock,
@@ -432,8 +468,6 @@ async function decide(
       }
     }
 
-    const description = describeAction(request);
-
     // A repeat of an action this exact contact already approved, in this
     // exact chat, for this exact tool — see `confirmation.ts`'s own header
     // note (2026-08-22) for the real report this closes. Scanned
@@ -452,7 +486,17 @@ async function decide(
     const lastIdenticalAttempt = recentHistory.find((row) =>
       inputsMatch(request.input, row.inputSnapshot),
     );
-    if (lastIdenticalAttempt?.resolvedAs === "consumed") {
+    // "auto_allowed" counts exactly like "consumed" here — a second identical
+    // call auto-allows off a human's real "consumed" yes and writes its own
+    // row as "auto_allowed" (see `confirmation.ts`'s header on why that's a
+    // distinct label, not a distinct meaning); a third, fourth, ... repeat
+    // must keep recognising that row as proof the action already ran, or the
+    // chain silently breaks the moment the audit label changes rather than
+    // the moment the human's actual decision would justify it.
+    if (
+      lastIdenticalAttempt?.resolvedAs === "consumed" ||
+      lastIdenticalAttempt?.resolvedAs === "auto_allowed"
+    ) {
       await recordAutoApprovedConfirmation(deps.db, deps.clock, {
         contactJid: deps.senderJid,
         chatId: deps.chatId,
