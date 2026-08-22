@@ -109,12 +109,51 @@ export const roleGrantSourceEnum = pgEnum("role_grant_source", ["manual", "direc
  * let a single "yes" silently unlock the same write action more than once
  * if the model (for any reason) attempted it again later in the same or a
  * future session — consuming the approval on first use closes that gap.
+ *
+ * **"mismatched" added 2026-08-22**, split out of what used to be a second
+ * meaning silently folded into "consumed": when a confirmed call's actual
+ * arguments don't match what a human reviewed (`permissions.ts`'s
+ * `inputsMatch`), the stale approval is closed out so it can't sit there
+ * usable by some later, still-different call — but the reviewed action was
+ * never actually executed. It used to be marked "consumed" too, on the
+ * reasoning that `resolveConfirmation`'s guard has no `approved → expired`
+ * transition. That collapse became a real bug the moment
+ * `agent/confirmation.ts` grew `loadRecentResolvedConfirmations` (the
+ * auto-approve-a-repeat feature): a "consumed" row is read there as proof an
+ * action genuinely ran, and a mismatch-closed row would have wrongly
+ * satisfied that check for a later call using the *original*, correctly-
+ * reviewed arguments — silently skipping confirmation for an action that, in
+ * fact, had never once actually executed. "mismatched" is its own value
+ * specifically so a repeat-check reading resolution history can tell "this
+ * ran" from "this was reviewed but never actually attempted as reviewed"
+ * apart, without overloading "expired" (which means "nobody replied in
+ * time" — a materially different, already-meaningful signal) either.
+ *
+ * **"auto_allowed" added 2026-08-22** (plan 0008 §5), closing a real
+ * provenance gap in the auto-approve-a-repeat feature above: when a repeat
+ * is auto-approved (`confirmation.ts`'s `recordAutoApprovedConfirmation`),
+ * the row it inserts used to be stamped "consumed" too — indistinguishable
+ * from a human's own live yes on that exact row. AGENTS.md's own claim for
+ * this table is that "what did she actually do, and on whose say-so" stays
+ * answerable by reading `pending_confirmations` alone; for those rows it
+ * wasn't. "auto_allowed" now covers both an auto-approved repeat and a
+ * deterministic write-allowlist match (`agent/write-allowlist.ts`, plan
+ * 0008 §4) — neither is a live human decision on *this* row, both trace
+ * back to one (a past approval, or an operator-authored rule a human
+ * configured ahead of time), and both are deliberately distinct from
+ * "consumed"/"approved" for exactly that reason. `permissions.ts`'s own
+ * repeat-check treats "consumed" and "auto_allowed" as equally strong
+ * proof an action already ran — a *third*, *fourth*, ... identical repeat
+ * must keep auto-allowing off the second one's own "auto_allowed" row, not
+ * stop working the moment the audit label changed.
  */
 export const confirmationResolutionEnum = pgEnum("confirmation_resolution", [
   "approved",
   "declined",
   "expired",
   "consumed",
+  "mismatched",
+  "auto_allowed",
 ]);
 
 // ── People and messages ──────────────────────────────────────────────────────

@@ -72,6 +72,7 @@ import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
 import { refreshAppToolCache } from "../src/tools/pipedream/sync.js";
 import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
+import { createBrowserContextRegistry } from "../src/tools/browser/context-registry.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { createChatMessageQueue } from "../src/agent/message-queue.js";
 import { createMessageBatcher } from "../src/agent/message-batch.js";
@@ -168,17 +169,32 @@ async function main(): Promise<void> {
   );
 
   const { db, close } = connect(mockDatabaseUrl);
+  // One real instance for this whole process, same as `src/index.ts` — see
+  // `tools/browser/context-registry.ts`'s own header for why a scope's
+  // Chromium context must outlive a single turn now, and this script's own
+  // README-equivalent cleanup story (below) for why it still needs an
+  // explicit close somewhere.
+  const browserContextRegistry = createBrowserContextRegistry({
+    clock: systemClock,
+    log,
+    idleTimeoutMs: config.browser.idleTimeoutMinutes * 60_000,
+    maxConcurrentContexts: config.browser.maxConcurrentContexts,
+  });
+  const closeEverything = async (): Promise<void> => {
+    await browserContextRegistry.closeAll();
+    await close();
+  };
   // src/index.ts wraps its post-connect work in try/catch because a leaked
   // `max: 1` connection there keeps a *production* instance alive holding the
   // leadership lock. This script never takes that lock, so the stakes are
-  // only "the REPL hangs instead of exiting" — handled by publishing `close`
-  // to the two paths that can leave without reaching the `:quit` cleanup: an
-  // escaping throw, and Ctrl-C (which previously skipped cleanup entirely,
-  // since there was no signal handler at all).
-  releaseDb = close;
+  // only "the REPL hangs instead of exiting" — handled by publishing
+  // `closeEverything` to the two paths that can leave without reaching the
+  // `:quit` cleanup: an escaping throw, and Ctrl-C (which previously skipped
+  // cleanup entirely, since there was no signal handler at all).
+  releaseDb = closeEverything;
   process.once("SIGINT", () => {
     process.stdout.write("\nInterrupted.\n");
-    void close().finally(() => process.exit(130));
+    void closeEverything().finally(() => process.exit(130));
   });
 
   // Prefer a real, already-seeded organization over the fabricated
@@ -380,10 +396,12 @@ async function main(): Promise<void> {
     dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
     maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
+    writeAllowlist: config.writeAllowlist,
     attachmentStore,
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
+    browserContextRegistry,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
     whatsappSessionDir: config.whatsapp.sessionDir,
     brokerEncryptionKey: config.broker.encryptionKey,
@@ -615,7 +633,7 @@ async function main(): Promise<void> {
   rl.close();
   await transport.stop();
   releaseDb = null;
-  await close();
+  await closeEverything();
   process.stdout.write("\nGoodbye.\n");
 }
 

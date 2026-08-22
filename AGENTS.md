@@ -133,7 +133,23 @@ Repo root:
 
 Application layout — **built** vs *planned*:
 
-- **`src/config/`** - Environment schema (zod). The only reader of `process.env`.
+- **`src/config/`** - Environment schema (zod). The only reader of `process.env`. `safety.dryRun`
+  (`ANYA_DRY_RUN`) is the one real switch here, and is genuinely wired through
+  (`agent/permissions.ts`, `agent/turn.ts`, `agent/handle-message.ts` all gate real behavior on
+  it). **`safety.shadowMode` (`ANYA_SHADOW_MODE`) and `safety.maxProactivePerDay`
+  (`ANYA_MAX_PROACTIVE_PER_DAY`) were removed 2026-08-22** — found, investigating an unrelated
+  question, to have been dead since the `src/rules/`/`speak()`-choke-point proactive architecture
+  they were built for was scrapped (see `agents/architecture/lifecycle-and-guardrails.md`'s own
+  "historical" note): `shadowMode` was read in exactly one place, `src/index.ts`'s boot log, which
+  printed "ANYA_SHADOW_MODE is on — proactive output goes to DM" without anything anywhere actually
+  redirecting a message to a DM; `maxProactivePerDay` was parsed from env and never read at all.
+  Confirmed live against production before deciding this was safe to remove outright rather than
+  implement for real: `select * from automations where post_target is not null` returned zero rows,
+  so `tools/automations/output-server.ts`'s `post_to_group` had never actually fired — the log
+  line's false sense of a global safety net had not yet cost anything. The real safety net for a
+  group post was, and remains, `automations.postTarget` — fixed at creation time, only ever set
+  once a human approves the automation through its own write-confirmation gate (ADR 0017) — which
+  needed no fixing and was never actually threatened by the dead flag's absence.
 - **`src/lib/`** - Logger, errors, time. Depends on nothing internal.
 - **`src/db/`** - Drizzle schema, migrations, repositories, and leader election. **Leader election
   requires a session-stable connection — never a pooler, and never a recycled one.** Two separate
@@ -159,6 +175,59 @@ Application layout — **built** vs *planned*:
   `recordOutboundMessage`, the latter attributing Anya's own replies to `ANYA_CONTACT_JID` (a
   synthetic JID: the port exposes no self-identity, and the bot's real JID is a phone number
   nothing here needs to store) so `agent/history.ts` shows a conversation rather than a monologue.
+  **Fixed 2026-08-22, plan 0009 Phase 1, a real production incident**: an operator @-mentioned Anya
+  directly in the Main Chapter Group ("remember this @196001486884935") and she never replied —
+  root-caused to `isMentioned` (`normalise.ts`) reading 1:1 from zaileys' own `isTagMe`, which
+  compares only `selfJid` (phone-JID form) against each raw mention — structurally unable to match
+  a mention in `@lid` form, WhatsApp's privacy-preserving pseudonym address space introduced by its
+  2024 LID migration, distinct from and never translatable to the phone-JID space by string
+  normalization alone. Confirmed via `messages.raw_payload` (`isTagMe: false` despite an
+  unambiguous tag) and corroborated by an independently-filed, structurally identical bug against a
+  *different* WhatsApp bot framework (OpenClaw #11758) — a general Baileys-ecosystem pitfall, not a
+  zaileys quirk. `transport/zaileys/index.ts`'s `client.on("connect", ...)` now captures both
+  `me.id` (`selfJid`) and `me.lid` (`selfLid`, present on the connect event's own `Contact`-shaped
+  payload but never exposed on the per-message `MessageContext` zaileys hands to
+  `client.on("message", ...)` — has to be captured once at connect time and threaded through,
+  falling back to a live `client.pnToLid()` call mirroring the already-proven `#54`
+  `group_participants` precedent when `me.lid` is absent), into module-level state read fresh on
+  every message. `normalise.ts`'s `toInboundMessage` gained a third, defaulted parameter
+  (`selfIdentity`) and computes `isMentioned` as `ctx.isTagMe ||` a normalized-set membership check
+  against both `selfJid` and `selfLid` — a *set*, not a single `mentions.includes(selfLid)` check,
+  after a review pass caught that zaileys' own mention array is already `lidMap`-substituted (raw
+  lid → phone JID, when a mapping happens to exist), so a lid-form mention isn't guaranteed to
+  *stay* lid-form by the time it's read; `ctx.isTagMe` is kept in the OR as belt-and-suspenders
+  against exactly that uncertainty. Normalization here (`normalizeJidLike`, a small local
+  device-suffix strip, `<user>:<device>@<domain>` → `<user>@<domain>`) is a **within**-address-space
+  operation — the same one zaileys' own `isTagMe` already performs via `jidNormalizedUser` for the
+  phone-JID case — never the cross-space translation that structurally cannot be done without a
+  live lookup; a first draft of this fix's own doc mistakenly conflated the two and claimed
+  normalization was unnecessary, corrected before any code shipped. Reimplemented locally rather
+  than importing baileys' own `jidNormalizedUser` directly, since `baileys` is zaileys' transitive
+  dependency, not this repo's own (AGENTS.md's "do not add a dependency without recording why").
+  Live-verified the same day, on the real production AKM group: the adjacent reply-quote-to-Anya
+  mechanism (a structurally similar lid-aware check, `resolveReplied`'s own `Sa()`, already checking
+  both `selfJid` and `selfLid` inside zaileys — never broken, just never previously observed live)
+  correctly engaged its classifier for a real reply-quote targeting one of Anya's own `@lid`-attributed
+  messages — `journalctl`'s `"agent: reply-to-Anya rule evaluated"` line, `triggered: false` because
+  the classifier correctly judged a bare "yo" too generic to warrant a turn, not because the
+  mechanism failed to engage. Same-sender continuation (`isContinuationOfAnyaReply`) was confirmed
+  unaffected by this whole bug class — it compares `messages.senderJid` between two stored rows,
+  never Anya's own identity, and a direct production query found 0 of 5,357 stored messages ever
+  had a `@lid`-form `sender_jid`. **Post-deploy correction, same day**: the first real production
+  connect logged `selfLid: "196001486884935:2@lid"` — baileys' own `me.lid`, for this account's own
+  connecting device, carries a device suffix, contradicting a pre-deploy sample of *other* people's
+  lid values (446 `senderLid` rows, every `group_participants` lid row, 2000 mentions — zero
+  colons) that had wrongly generalized to "lids never carry one." The fix itself was unaffected —
+  `normalizeJidLike` was written generically, not scoped to one domain, precisely because that
+  sample was known to be incomplete evidence — but the code comment overclaiming it was corrected
+  the same day, with a regression test locking in the real observed shape. **End-to-end confirmed
+  against real traffic the same day**: two real `@`-mentions of Anya in the AKM group both
+  correctly fired `rule: mention_or_command` (`isTagMe` still `false`, as expected — the corrected
+  `isMentioned` check is what catches it) and produced a real reply — the actual originally-reported
+  incident, closed. Full investigation, the 13-row best-to-worst scenario matrix, and the
+  explicitly-scoped-out Phase 2 (resolving *other* people's `@lid` mentions to names, for
+  readability — a separate, larger feature, deliberately not bundled with this fix) are
+  `docs/plans/0009-lid-mention-and-identity-resolution.md`.
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
   both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
   catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and
@@ -280,6 +349,73 @@ Application layout — **built** vs *planned*:
   so there's no natural "reach a group's profile from a DM" case yet to support. Off by default
   (`ANYA_BROWSER_ENABLED`) since it requires a real Chromium binary on the host
   (`npx playwright install chromium`), not just a missing credential.
+
+  **`context-registry.ts`, added 2026-08-22, closes a real, live-verified bug**: a real operator
+  report ("why does the browser tab keep closing on me") turned out to be neither a Chromium crash
+  nor OS-level flakiness — confirmed directly against production `journalctl`, not assumed
+  (zero OOM kills, memory holding 31-37% throughout, every `navigate` call succeeding) — but a
+  genuine architecture collision. `startBrowserToolServer` used to own its `context` in a variable
+  scoped to one call, and `turn.ts` closed the returned handle unconditionally at the end of every
+  turn (ADR 0011 §1: one fresh session per turn, never resumed) — so a brand-new Chromium process
+  launched, and the previous one was killed, on *every single turn* that touched the browser
+  (confirmed live: six distinct `chromium_headless_` process launches, visible as six separate
+  `dbus-daemon` "Activating via systemd" lines, inside one real 15-minute DM). That collides head-on
+  with the write-confirmation gate: any browser action needing a human's "yes" (`evaluate_js`,
+  `click`, `type_text`, ...) necessarily spans at least two turns — the turn that asks, and the turn
+  that receives the reply — so by the time "yes" arrived, the tab it was meant to act on was already
+  gone. The real DM this was traced against shows the failure mode exactly: `navigate`, ask to
+  confirm `evaluate_js`, "yes" → tab gone, re-navigate, ask again, "yes" → tab gone again, a third
+  time the confirmation itself didn't survive the reload — three genuine round trips, zero successful
+  runs.
+
+  `context-registry.ts`'s `createBrowserContextRegistry` is the fix: one real instance, constructed
+  once at boot (`src/index.ts`) and threaded through `RunTurnDeps.browserContextRegistry` — never per
+  turn — holding a live `BrowserContext` per scope (keyed by `browserProfileDir`'s own path) that
+  survives until either an idle timeout closes it (`config.browser.idleTimeoutMinutes`, default 20 —
+  deliberately double `agent/confirmation.ts`'s own 10-minute confirmation window, so a still-open
+  confirmation is never itself the reason a context disappears) or something explicitly evicts it
+  (`clear_browser_session`, which now evicts the registry entry rather than closing a local
+  variable). `startBrowserToolServer`'s own `close()` now only tears down that turn's MCP
+  transport/HTTP listener, never the browser itself. A hard cap
+  (`config.browser.maxConcurrentContexts`, default 5) refuses opening an *additional* context —
+  never blocks reusing an existing one — since this typically runs on a single-CPU, ~4GB VM and a
+  headless Chromium instance is real, non-trivial memory. Read-tier tools (`read_page`, `list_tabs`,
+  ...) gained a real, related fix in the same pass: they correctly never auto-launch a browser (a
+  read from nothing makes no sense), but used to check only whether *this turn itself* had already
+  called `ensureContext()` — so `read_page` said "nothing is open, use navigate first" even when a
+  real tab from a prior turn was still there, simply because nothing this long-lived existed yet to
+  let it persist that long. They now check the registry's own `peek()` first. `src/index.ts`'s
+  shutdown sequence calls `closeAll()` so a restart doesn't leak a live Chromium process per scope
+  that happened to be mid-conversation. Live-verified end to end
+  (`server.live.test.ts`'s "keeps the SAME live tab open across two separate turns" — confirmed
+  failing with the exact real-world symptom, "Nothing is open... use navigate first," when run
+  against the pre-fix code, and passing after) — the strongest evidence available short of the real
+  WhatsApp conversation itself.
+
+  **Code review of that same fix, same day, caught two more real bugs it had introduced** — both
+  from one root cause: the first version cached the acquired registry handle in a turn-local
+  `activeHandle` variable, reasoning "avoid re-querying the registry on every call." Two things
+  broke because of that cache. First, if the underlying context died *mid-turn* — idle-reaped, or
+  the Chromium process crashing out-of-band, exactly what the registry's own `context.on("close",
+  ...)` listener exists to notice — every later browser-tool call in that same turn kept using the
+  now-dead reference instead of falling back to "Nothing is open yet," surfacing a raw Playwright
+  error (`browserContext.newPage: Target page, context or browser has been closed`) instead.
+  Second, and more ironic given what this whole fix exists to prevent: the registry's idle timer is
+  only supposed to be refreshed by real activity (every `peek`/`acquire` call touches it), but a
+  cached `activeHandle` meant only the *first* browser-tool call in a turn ever actually touched it
+  — a turn making several calls spread out near `idleTimeoutMinutes` apart could get idle-evicted
+  mid-turn despite being genuinely active the whole time, a milder recurrence of the exact bug this
+  file exists to close. Fixed by removing the cache entirely — `getActiveTabIndex`/
+  `setActiveTabIndex`/`existingContext`/`ensureContext` all re-consult
+  `input.contextRegistry.peek`/`acquire` on every single call rather than trusting a local variable
+  to still be accurate, since the registry's own `Map` lookup is cheap in-process work with no I/O,
+  so there was never a real performance reason for the cache in the first place. Live-verified: a
+  new test ("fails gracefully — not by throwing — when the context dies mid-turn, and heals on the
+  next call") simulates the mid-turn death directly via `evict` and confirms both halves — the very
+  next call in the same MCP session degrades to the ordinary message rather than throwing, and a
+  fresh `navigate` afterward heals cleanly. Confirmed this test actually catches the regression by
+  running it against the pre-review-fix code first (it fails with the raw Playwright error above)
+  before confirming it passes after.
 - **`src/embeddings/`** (ADR 0014) - the `Embedder` port, one method (`embed`), 512 dimensions
   (`EMBEDDING_DIMENSIONS`, chosen over the model's 1,536 default to bound Neon's free-tier storage
   cost — changing it invalidates every stored vector). `openai/` is the only real adapter
@@ -482,7 +618,125 @@ Application layout — **built** vs *planned*:
   nothing caught before this existed). Free-text explanatory fields (`reason`, present on
   `forget`/`share`/`grant_role`) are excluded from that comparison on purpose — the model composes
   them fresh each call, so requiring an exact match would reject a correctly-targeted retry over
-  nothing but rewording; `confirmation.ts` is the
+  nothing but rewording.
+
+  **Added 2026-08-22, closes a real operator report** ("she confirms for everything too much... if
+  I've already said yes, then it makes no sense to tell you yes again and again"). Investigated
+  against the operator's own real DM before building anything: a single "scrape this page and save
+  a report" task cost six separate confirmations (`evaluate_js` ×4, `write_file` ×2), because a
+  browser tab kept closing between "confirm" and "run it" and each retry of the exact same script
+  had to be re-approved from zero — the gate's own design already ties one approval to one
+  exact-argument-matched call (`inputsMatch`, above), which is correct and stays, but there was no
+  memory *across* separate confirmation rows once an identical action had already been approved and
+  executed once. The operator explicitly asked for this to apply to **everyone**, not a trusted
+  tier: `ANYA_CREATOR_JIDS` (ADR 0018) was floated first and rejected by the operator outright — a
+  narrower fix scoped to the actual complaint (identical repeats) rather than a blanket bypass for
+  one person. `confirmation.ts`'s `loadRecentResolvedConfirmations` now lets `decide()` scan a
+  contact's own recent resolved history, in this exact chat, for this exact tool, before opening a
+  new question — the first row whose arguments structurally match (same `inputsMatch`) decides the
+  outcome: `"consumed"` (approved and actually executed before) auto-approves the repeat
+  immediately via `recordAutoApprovedConfirmation` (a fresh, already-terminal audit row, never a
+  live "awaiting reply" one, and never going through `createPendingConfirmation`'s own
+  supersede-any-open-row side effect, which would otherwise cancel an unrelated question the same
+  contact is mid-way through answering elsewhere in the same chat); `"declined"` or `"expired"`
+  stops the scan and asks fresh instead — a "no" is never silently overridden by an older "yes" to
+  the same thing, and the very next identical request after a decline gets asked again, "until I
+  don't say no" in the operator's own words. Building this surfaced a real, separate bug in
+  `permissions.ts`'s *existing* mismatch-handling code, caught by the live test suite rather than
+  assumed: a confirmed call whose actual arguments didn't match what was reviewed used to be closed
+  out as `"consumed"` too (the state machine had no other transition out of `"approved"`), which a
+  repeat-check reads as "this exact action already ran" — false, since the reviewed action was
+  never actually executed, only denied for using different arguments. Fixed by giving mismatch its
+  own terminal state, `"mismatched"` (`confirmationResolutionEnum`, `db/schema.ts`, migration
+  `0028`), so a later call using the *original*, correctly-reviewed arguments still has to ask
+  fresh, exactly as before this feature existed — verified directly:
+  `permissions.live.test.ts`'s pre-existing mismatch test caught this the moment it was written,
+  failing until the new state was added.
+
+  **Added 2026-08-22, plan 0008 ("follow OpenClaw on confirmation decisions")**, two pieces shipped
+  together. First, closing a real provenance gap in the auto-approve-a-repeat feature above:
+  `recordAutoApprovedConfirmation` used to stamp its row `"consumed"` too, indistinguishable from a
+  human's own live yes on that exact row — this codebase's own claim for this table ("on whose
+  say-so" a write happened stays answerable by reading `resolved_as` alone) wasn't actually true for
+  those rows. `confirmationResolutionEnum` gained `"auto_allowed"` (migration `0029`) for exactly
+  this case; `permissions.ts`'s repeat-check now treats `"consumed"` and `"auto_allowed"` as equally
+  strong proof an action already ran, so a third, fourth, ... identical repeat keeps auto-allowing
+  off the second call's own audit row rather than silently breaking the moment the label changed.
+  Second, `src/agent/write-allowlist.ts` — deterministic pre-approval for a write-classified call,
+  decided by an operator ahead of time, no model anywhere in the trust path (the other tier
+  investigated, an LLM auto-reviewer modelled on OpenClaw's own `auto` exec mode, turned out to have
+  no safe member: walked against every self-authored server's own gating rationale, `Bash` and
+  `evaluate_js` are this codebase's two tools that already, deliberately, refuse exactly this kind of
+  safety classification — and they're also OpenClaw's *entire* `auto`-mode domain, so adopting it
+  here would apply everywhere OpenClaw's reviewer doesn't and nowhere it does; a real production
+  query also found a genuine `write_file` decline-then-different-content-approval an auto-reviewer
+  would plausibly have overridden). Exactly one rule exists: `write_file` auto-allows under an
+  operator-configured path prefix (`ANYA_WRITE_ALLOWLIST_WORKSPACE_PREFIXES`, default `scratch/`),
+  and — a refinement added during implementation, not in the original plan — never when the same
+  call also targets a different, shared workspace `scope`, since that reaches more than one person
+  and this mechanism is scoped to "your own disposable scratch space" only. `forget` was considered
+  and dropped before implementation: the gate it would soften exists specifically to catch the model
+  misreading "forget it" as "erase that," and recency lowers the *blast radius* of a wrong auto-allow,
+  not the *rate* of that actual misfire. **`share`, `grant_role`/`revoke_role`/`add_or_update_member`,
+  and every `tools/connections/` tool are never candidates for this mechanism, full stop — explicit
+  operator decision, 2026-08-22**: scope, capability, and memory-sharing changes are this codebase's
+  stated USP and its security boundary, "that should be handled by human only (either via DM or
+  group — whatever we have selected)." Building this against `share`'s own end-to-end live test
+  surfaced a real question worth recording rather than silently resolving either way: does "human
+  only" also mean PR #66's already-shipped repeat-approval should stop applying to `share`/roles/
+  connections? Asked directly rather than assumed, because the test's own failure showed this
+  wasn't hypothetical — a byte-identical third `share` call was already auto-allowing in the shipped
+  code. Answer, confirmed explicitly: **keep repeat-approval as-is, universal**. Every *distinct*
+  share/role/connection action still needs a real human yes, in the DM or group it's asked in; an
+  exact repeat of one already approved still skips re-asking, matching the operator's own original
+  motivating case for that mechanism in the first place ("the browser stuff connecting with my
+  Gmail" — a `tools/connections/` scope-widening flow). "Handled by human only" means no *novel*
+  action for these tools is ever approved by anything other than a real human reply — not that an
+  already-explicitly-requested mechanism gets quietly narrowed by inference. That same investigation
+  also surfaced a genuine, pre-existing test bug, unrelated to this plan's own changes:
+  `share-confirmation.live.test.ts`'s "shares exactly once" test predated PR #66 and was never
+  updated for it, and separately, its two tests shared one sender/chat identity with a bare
+  `input: {}` on every call, so the second test's first attempt was silently reading the first
+  test's already-approved history as its own — real cross-test contamination that repeat-approval
+  gave something to match against for the first time. Fixed by updating the test's own assertion to
+  the confirmed-correct behavior (allow, with the underlying `insertGrant` staying idempotent —
+  `created: false`, no duplicate grant) and by threading each test's real `memoryId` through its
+  request builder so `inputSnapshot` is genuinely distinct per test, the way two different real tool
+  calls would differ by argument rather than by which test constructed them. Full reasoning,
+  evidence, and the rejected-tier writeup: `docs/plans/0008-confirmation-decision-tiers.md`.
+
+  **Adversarial review, same day, before any of the above could be considered settled** — a fresh
+  subagent given the diff cold, instructed to find real bugs rather than confirm the design, found
+  two genuine security gaps in the write-allowlist, both reachable with an ordinary group-chat call
+  and neither considered when it shipped (the feature ships **disabled by default**, so nothing in
+  production was ever actually exposed either way). First, and more severe:
+  `isWriteFileWithoutScope` only ever checked whether the call's own `scope` *argument* was present
+  — never what an *omitted* one defaults to — and `tools/workspace/server.ts`'s `write_file` defaults
+  to the turn's ambient workspace, which is the group's own **shared** one for any turn that started
+  in a group chat. So the plainest possible call, no `scope` argument at all, auto-allowed a write
+  into a workspace every group member can read — directly contradicting the mechanism's own "your
+  own disposable scratch space" framing. Fixed by threading the turn's ambient `ResourceScope` into
+  `checkWriteAllowlist` (`turn.ts`'s `workspaceAmbientScope`, computed unconditionally and passed
+  through the same way `browserAmbientScope` already is for `classifyBrowserTool`'s analogous need)
+  and requiring it to be `"private"` before anything else runs. Second: `path.startsWith(prefix)` ran
+  on the *raw* string, so `"scratch/../notes.md"` matched (it starts with `"scratch/"` as characters)
+  while actually resolving outside `scratch/` — still inside the workspace root, so
+  `workspace/paths.ts`'s own root-containment check (a wider, different boundary) wouldn't have
+  caught it either. Fixed by normalizing the path (`path.posix.normalize`) and rejecting anything
+  that still escapes upward, before the prefix check runs. A third, lower-severity finding — an
+  operator-configured prefix missing its trailing `/` would also match an unrelated file merely
+  sharing the string (`scratch-secrets.md`) — is now closed in two places, `config/index.ts`'s own
+  transform and `write-allowlist.ts`'s own `normalizePrefix`, so the module's contract doesn't
+  silently depend on every caller having gone through config. The same review also caught a
+  test-honesty issue, not a functional bug: `share-confirmation.live.test.ts` claimed
+  `writeAllowlist: {enabled: true}` "proved" `share` could never match, when the rule set's own
+  server-name keying makes that true regardless of the flag — comment corrected to say so, rather
+  than overstate what the test covers. `src/agent/write-allowlist.test.ts` (new, 15 cases, no
+  database) closes the unit-test coverage plan 0008 §4.5 had promised and never shipped, directly
+  exercising both regressions above. Full writeup: `docs/plans/0008-confirmation-decision-tiers.md`
+  §9.
+
+  `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the
   `(contactJid, chatId)` it was raised in, so an approval can only be given in the conversation
@@ -750,6 +1004,70 @@ Application layout — **built** vs *planned*:
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
+  **Added 2026-08-22, closes a real operator report** ("Anya didn't respond to a 'remember this'
+  message, and separately she's replying uselessly") — investigated against real production
+  `messages`/`memories` rows before writing anything, not guessed. `no-action-instruction.ts`'s
+  `buildNoActionInstruction()`: found three real messages in one 20-hour window whose entire
+  reply text was the model narrating its own non-decision ("This is just an announcement to the
+  group, not a request for Anya to do anything. No action needed from me here.") — a direct
+  violation of core rule 1 (the decision to speak is deterministic code), using `turn.ts`'s own
+  pre-existing empty-text-means-silence path, which nothing had ever told the model to prefer over
+  narrating. Took six review rounds to land: an early draft's example named a real chapter
+  member (replaced with a fictional one — this file quotes real production text as evidence but
+  must never *reproduce* an identifiable person's name in what ships to every deployment), and the
+  original examples were entirely group-shaped, which risked an ordinary short DM reply ("ok cool")
+  being misjudged as "nothing to do" — closed with an explicit paragraph: in a DM almost everything
+  said to Anya is addressed to her, so silence there is reserved for the rare case that's genuinely
+  like the group scenario (a stray forwarded message), not an ordinary short reply.
+  `reminder-offer-instruction.ts`'s `buildReminderOfferInstruction()` closes a second, separate gap
+  found the same investigation: a real, correctly-extracted time-bound memory ("full GDG core team
+  meeting tomorrow at 10 pm," confidence 1) never became an actual reminder, confirmed by querying
+  the real `automations` table directly (zero rows, ever) — extraction is deliberately passive and
+  silent (`agents/architecture/memory.md`), so nothing else in the system was ever going to bridge
+  a stored fact into `tools/automations/`'s `create_automation`. The instruction is deliberately
+  soft ("mention you can set one up," never "always create one") — the tool's own existing
+  write-confirmation gate, not this instruction, is what actually prevents an unwanted automation.
+  The two instructions are cross-referenced against each other in their own text, since a
+  time-bound fact could otherwise read as both "say nothing" and "offer a reminder" in the same
+  turn.
+
+  The same investigation found `history.ts`'s flat `HISTORY_MESSAGE_LIMIT = 10` losing real
+  context in a busy chat: a real message ("gdg, u remember this or forgot??") scrolled out of the
+  10-message window in 53 minutes behind roughly 19 unrelated messages in the real chapter group,
+  confirmed against real timestamps rather than assumed, so a later, genuinely-triggered turn
+  ("anya?? dont be shy answer") had no way to see it and answered out of genuine ignorance, not
+  evasion. Replaced with a hybrid time+count window: `HISTORY_MIN_MESSAGES` (10, unconditionally
+  kept — unchanged behavior for a quiet chat) plus `HISTORY_WINDOW_MINUTES` (60) for anything
+  older, capped overall at `HISTORY_MAX_MESSAGES` (40) for cost. **Both the window filter and the
+  query's own `ORDER BY`/`LIMIT` use `created_at`, never `sentAt`** — a review round caught a first
+  version filtering by `created_at` while still ordering/limiting by `sentAt`, which could disagree
+  about which rows reached the filter at all for a message delivered late (old `sentAt`, recent
+  `created_at`); `created_at` throughout matches `transport/repository.ts`'s own
+  `loadLastOutboundRun`/`isContinuationOfAnyaReply`, which already avoid `sentAt` for the identical
+  clock-skew reason.
+
+  `ANYA_ALWAYS_EXTRACT_ENABLED` (off by default, same opt-in cost posture as
+  `relevance`/`continuation`) closes a third gap from the same investigation: `memory/extract.ts`'s
+  classifier only ever ran on the one message that triggered a turn, so anything said in a message
+  that never triggered Anya (no mention, no name-keyword, relevance/continuation off or missed) was
+  never even considered for extraction — confirmed real, since both the meeting time and a
+  ticket-launch time above were only captured because those particular messages happened to also
+  trigger a turn. `handle-message.ts`'s `alwaysExtract` runs the classifier on an admitted-but-
+  untriggered message too, called from exactly one place — `processTurnForBatch`'s
+  `!triggered && !awaitingReply` branch, plus the DM rate-cap's own early return — and that
+  placement is load-bearing, not incidental: a first version called it at record time in
+  `handleIncomingMessage`, before the admission gate ever ran, so a complete stranger's DM or a
+  message in an unconfigured group could be extracted purely because an organization existed
+  somewhere; fixed by moving the call past admission rather than adding a second check. Also gated
+  on the same org-wide usage cap `runTurn` checks before starting (a gap the DM rate-cap's own
+  early return was found to silently skip, in review, before being fixed to check first). Passes
+  `allowSupersede: false` (new field on `ExtractTurnInput`) since this path can never produce a
+  reply to carry a supersede notice — reuses the same "keep both rather than silently destroy one"
+  rule `share`-scoped memories already had (`KeptContradiction.reason` now distinguishes `"shared"`
+  from the new `"no-reply-path"` case in `turn.ts`'s own `describeExtraction()` text). Runs
+  independently of, and is made mutually exclusive per-chat with, `runTurn`'s own triggered-turn
+  extraction by that same branch placement — a residual, disclosed risk remains across *different*
+  senders in the same chat racing each other, not closed by this change.
 - **`src/tools/accounts/`** (plan 0005 Phase 6, closes a rule-11 gap plan 0003 §5 edge case 13
   had already named and left open) - `types.ts`'s `McpAccountSource` port, one method
   (`resolveSessionTools(db, organizationId, asker, turn): Promise<SessionToolConfig>`), read-side
@@ -786,7 +1104,46 @@ Application layout — **built** vs *planned*:
   `pipedream_tool_cache` DB surface. `agent/capabilities.ts`'s `resolvePipedreamSessionTools`
   mounts **one server per connection**, never per app — two connections of the same app (a
   member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
-  name, or whichever loaded last would silently win.
+  name, or whichever loaded last would silently win. **Added 2026-08-22, closes a real gap found
+  investigating a "Gmail tools never showed up" report**: `sync.ts`'s `refreshAppToolCache` existed
+  but nothing had ever called it for a real deployment outside `connect_app`'s own one-time refresh
+  at connect time — confirmed directly against production's `pipedream_tool_cache` table, which had
+  a real, active Gmail connection with **zero** cached tool rows, so every turn correctly resolved
+  zero Gmail tools per `account-source.ts`'s own "degrade to empty on any gap" posture; this was
+  never a bug in that posture, only in the fact nothing kept the cache warm afterward.
+  `account-source.ts`'s `resolveSessionTools` now self-heals: on finding an active connection whose
+  app has zero cached tools, it fires `refreshAppToolCache` in the background rather than leaving
+  the gap to persist until a human happened to notice and re-run something by hand. This one block
+  took five review rounds to get right, worth recording in full since the same shape of mistake
+  recurred across rounds rather than being caught once and done: healing was first keyed per
+  *connection*, which let two connections of the same app race the cache's own unique
+  `(app_slug, tool_name)` index — fixed by deduping to per-app-slug. It then had no timeout, so a
+  real Pipedream outage could hang the healing call indefinitely — fixed with a 4-second
+  `Promise.race`. It then added a 5-minute per-app cooldown (`lastHealAttemptAt`) to stop repeated
+  attempts hammering a genuinely-broken app every turn, but the cooldown's own early return
+  skipped the cheap cache re-read too, not just the expensive refresh — caught before the next
+  review round and fixed to always re-read regardless of cooldown state. The review round after
+  that found two compounding bugs in what was left: the re-read sat unguarded inside
+  `resolveSessionTools`'s own outer try/catch, which returns an empty tool set for the **entire
+  org** on any throw — a transient DB error re-reading one app's cache could have silently
+  unmounted every *other* healthy connection's tools too; and, the more severe of the two, the
+  refresh call was **awaited**, adding up to a real 4 seconds of latency to any WhatsApp reply that
+  touched an app with an empty cache — a prior comment on this exact code had wrongly asserted
+  this "doesn't meaningfully delay the reply," which was untested and wrong. Both closed by the
+  same fix rather than two patches: rewriting the heal call to be genuinely fire-and-forget
+  (`void Promise.race([...]).catch(...)`) rather than awaited, which structurally removes the
+  blast-radius bug too, since fire-and-forget code no longer sits inside the outer try/catch's own
+  call chain — no separate per-app try/catch was needed once this was fixed at the root.
+  Live-verified end to end (`account-source.live.test.ts`, real Postgres, a faked, deliberately
+  slow `refreshAppToolCache` so a regression back to "awaited" would show up as ~2s elapsed instead
+  of the ~450ms baseline the surrounding real DB round trips alone cost): `resolveSessionTools`
+  returns before the heal completes, and a second call afterward sees the healed cache. Zero test
+  coverage existed across every one of the first four rounds — this file is the first coverage this
+  block has ever had. `scripts/sync-pipedream-tools.ts` (`pnpm sync:pipedream-tools [appSlug]`) is
+  the operator-facing counterpart for a manual refresh, and `deploy/anya-pipedream-sync.{service,
+  timer}` runs it unattended every 6 hours in production, so an empty cache is now closed by three
+  independent layers — the one-time refresh at connect time, the per-turn self-heal above, and this
+  periodic sweep — rather than depending on any single one never failing silently again.
 - **`src/tools/memory/`** (plan 0001, extended plan 0006) - `forget`/`share`/
   `who_can_see`/`undo_last_change`, all natural-language-invocable (the model calls these as tools;
   there is no slash command to type). **`whatdoyouknow` and `who_is` moved out 2026-08-21** into

@@ -16,9 +16,12 @@ import { mcpServerNameOf, pipedreamConnectionIdOf, unqualifyMcpTool } from "./ca
 import {
   createPendingConfirmation,
   loadApprovedConfirmation,
+  loadRecentResolvedConfirmations,
+  recordAutoApprovedConfirmation,
   resolveConfirmation,
 } from "./confirmation.js";
 import { quoted } from "./untrusted.js";
+import { checkWriteAllowlist, type WriteAllowlistConfig } from "./write-allowlist.js";
 import { ARCHIVE_MCP_SERVER_NAME } from "../tools/archive/server.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { MEMORY_MCP_SERVER_NAME } from "../tools/memory/server.js";
@@ -89,6 +92,21 @@ export interface PermissionHandlerDeps {
    * per-turn identity here does.
    */
   readonly browserAmbientScope?: ResourceScope | null;
+  /** `config.writeAllowlist` — see `write-allowlist.ts`'s own header for
+   * what this can and cannot ever pre-approve. */
+  readonly writeAllowlist: WriteAllowlistConfig;
+  /**
+   * This turn's ambient workspace scope (`workspace/scope.ts`'s
+   * `ambientWorkspaceScope`) — **added 2026-08-22, adversarial review**,
+   * closing a real gap: `write-allowlist.ts`'s `write_file` rule needs this
+   * to tell "this call's default target is my own private workspace" from
+   * "this call's default target is a group's shared one," since the rule
+   * only ever inspected the call's own (optional) `scope` *argument* and
+   * had no way to see what an *omitted* one actually defaults to. `null`
+   * when it couldn't be computed — treated as "not private," same fail-
+   * toward-asking-a-human posture as everything else in this handler.
+   */
+  readonly workspaceAmbientScope: ResourceScope | null;
 }
 
 /**
@@ -376,6 +394,39 @@ async function decide(
       };
     }
 
+    const description = describeAction(request);
+
+    // Deterministic pre-approval, decided by an operator ahead of time — see
+    // `write-allowlist.ts`'s own header for what can and, deliberately,
+    // cannot ever be a rule here (never `share`/roles/connections). Checked
+    // before the open-approval and repeat-approval scans below: narrower and
+    // faster, and it never needs to touch `pending_confirmations` history at
+    // all for the common case of "this was never a match to begin with"
+    // (`config.writeAllowlist.enabled` is `false` by default, so this is a
+    // no-op on every deployment that hasn't opted in).
+    const allowlistReason = checkWriteAllowlist(
+      deps.writeAllowlist,
+      { log: deps.log },
+      serverName,
+      bareToolName,
+      request.input,
+      deps.workspaceAmbientScope,
+    );
+    if (allowlistReason !== null) {
+      await recordAutoApprovedConfirmation(deps.db, deps.clock, {
+        contactJid: deps.senderJid,
+        chatId: deps.chatId,
+        toolName: request.toolName,
+        description: `${description} — pre-approved by write-allowlist rule (${allowlistReason})`,
+        inputSnapshot: request.input,
+      });
+      deps.log.info(
+        { toolName: bareToolName, senderJid: deps.senderJid, allowlistReason },
+        "agent: auto-allowed a write-classified call via the write-allowlist, no confirmation asked",
+      );
+      return { behavior: "allow" };
+    }
+
     const approved = await loadApprovedConfirmation(
       deps.db,
       deps.clock,
@@ -398,14 +449,19 @@ async function decide(
           { toolName: bareToolName, senderJid: deps.senderJid },
           "agent: a confirmed write's arguments didn't match what was reviewed — asking again rather than allowing it through",
         );
-        // "consumed" — not "expired" — because `resolveConfirmation`'s own
-        // guard only allows an `"approved"` row to transition to
-        // `"consumed"` (the state machine has no `approved → expired` path;
-        // `"expired"` only ever fires from a still-open, unresolved row).
-        // The semantics still hold: this approval already served its one
-        // purpose (being checked against a real attempt) and must not
-        // remain sitting there usable by some later, still-different call.
-        await resolveConfirmation(deps.db, deps.clock, approved.id, "consumed");
+        // "mismatched", not "consumed" — this approval already served its
+        // one purpose (being checked against a real attempt) and must not
+        // remain sitting there usable by some later, still-different call,
+        // but the reviewed action was never actually executed. Marking it
+        // "consumed" here used to be this codebase's only option (no
+        // `approved → expired` transition existed), and it was a real bug:
+        // `confirmation.ts`'s repeat-approval check reads a "consumed" row
+        // as proof an action genuinely ran, so a later call using the
+        // *original*, correctly-reviewed arguments would have wrongly
+        // skipped confirmation for something that, in fact, had never once
+        // actually executed. See `confirmationResolutionEnum`'s own doc
+        // comment (`db/schema.ts`) for the full history.
+        await resolveConfirmation(deps.db, deps.clock, approved.id, "mismatched");
       } else {
         // Only allow if *this* call is the one that consumed the approval.
         // The load and the consume are two statements with an await between
@@ -425,7 +481,53 @@ async function decide(
       }
     }
 
-    const description = describeAction(request);
+    // A repeat of an action this exact contact already approved, in this
+    // exact chat, for this exact tool — see `confirmation.ts`'s own header
+    // note (2026-08-22) for the real report this closes. Scanned
+    // most-recent-first; the first row whose arguments structurally match
+    // this call decides the outcome, so a later "no" (or an unanswered,
+    // expired ask) for the identical action always wins over an older
+    // "yes" — this never overrides a real decline, it only skips re-asking
+    // a question that was already answered "yes" and never answered
+    // differently since.
+    const recentHistory = await loadRecentResolvedConfirmations(
+      deps.db,
+      deps.senderJid,
+      deps.chatId,
+      request.toolName,
+    );
+    const lastIdenticalAttempt = recentHistory.find((row) =>
+      inputsMatch(request.input, row.inputSnapshot),
+    );
+    // "auto_allowed" counts exactly like "consumed" here — a second identical
+    // call auto-allows off a human's real "consumed" yes and writes its own
+    // row as "auto_allowed" (see `confirmation.ts`'s header on why that's a
+    // distinct label, not a distinct meaning); a third, fourth, ... repeat
+    // must keep recognising that row as proof the action already ran, or the
+    // chain silently breaks the moment the audit label changes rather than
+    // the moment the human's actual decision would justify it.
+    if (
+      lastIdenticalAttempt?.resolvedAs === "consumed" ||
+      lastIdenticalAttempt?.resolvedAs === "auto_allowed"
+    ) {
+      await recordAutoApprovedConfirmation(deps.db, deps.clock, {
+        contactJid: deps.senderJid,
+        chatId: deps.chatId,
+        toolName: request.toolName,
+        description,
+        inputSnapshot: request.input,
+      });
+      deps.log.info(
+        {
+          toolName: bareToolName,
+          senderJid: deps.senderJid,
+          priorConfirmationId: lastIdenticalAttempt.id,
+        },
+        "agent: auto-approved a repeat of an already-approved identical action, no re-ask",
+      );
+      return { behavior: "allow" };
+    }
+
     await createPendingConfirmation(deps.db, deps.clock, {
       contactJid: deps.senderJid,
       chatId: deps.chatId,
