@@ -196,27 +196,9 @@ export function createPipedreamAccountSource(
         if (activeConnections.length > 0) {
           token = await mintToken(config);
 
-          // Load every *distinct app's* cached tools first (concurrently —
-          // found in review: an earlier version of this loaded them one at
-          // a time, a real latency regression on this hot per-turn path for
-          // any org with several distinct connected apps, for no benefit
-          // the self-heal logic below actually needed), then self-heal
-          // whichever came back empty — once per app, not once per
-          // connection. Found in review: refreshing per-connection let two
-          // connections to the *same* app (the exact "two Gmail
-          // connections" scenario this whole PR exists to fix) fire two
-          // concurrent `refreshAppToolCache` calls, each a delete-then-
-          // insert transaction against the same `(app_slug, tool_name)`
-          // unique index — the second to commit threw a unique-constraint
-          // violation, which the original version caught, logged, and gave
-          // up on without ever re-reading the cache that its *sibling* had
-          // just successfully written moments earlier.
-          //
-          // One map, updated in place after healing (found in review: an
-          // earlier version kept a second, parallel map for healed results
-          // plus a `??` fallback chain to read either — behaviourally
-          // identical to writing the result back into this one map, with
-          // less state for a future reader to reason about).
+          // Load every *distinct app's* cached tools, concurrently (found in
+          // review: an earlier version loaded them one at a time, a real
+          // latency regression on this hot per-turn path for no benefit).
           const distinctAppSlugs = [...new Set(activeConnections.map((c) => c.appSlug))];
           const toolsByAppSlug = new Map<
             string,
@@ -228,107 +210,80 @@ export function createPipedreamAccountSource(
               ),
             ),
           );
-          const emptyAppSlugs = distinctAppSlugs.filter(
-            (appSlug) => toolsByAppSlug.get(appSlug)?.length === 0,
-          );
 
-          await Promise.all(
-            emptyAppSlugs.map(async (appSlug) => {
-              // Self-heal on an empty cache, found in review: without this,
-              // a connection's tools stay permanently unmounted for as long
-              // as it takes one of three *out-of-band* mechanisms
-              // (connect_app's own refresh, the 6-hourly systemd timer, an
-              // operator running `pnpm sync:pipedream-tools` by hand) to
-              // catch up — the exact 2026-08-22 incident, for any connection
-              // any of those three doesn't happen to cover yet. This is the
-              // one path every connection's tools are actually resolved
-              // through, so healing here removes the *need* for the other
-              // three to be perfect, rather than adding a fourth thing that
-              // also has to remember to run.
-              //
-              // Cooldown, found in review: without one, an app that is
-              // *legitimately* stuck empty (a misspelled `appSlug` nothing
-              // validates against Pipedream's real catalog, an app that
-              // genuinely exposes zero tools, or a real outage lasting
-              // longer than one turn) would retry a full mint-token-plus-
-              // `tools/list` round trip on *every single future turn*,
-              // forever — a standing per-turn cost with no way to stop
-              // short of an operator manually revoking the connection.
-              //
-              // Gates only the *refresh attempt*, never the re-read below
-              // — caught in self-review before this ever shipped, tracing
-              // the exact "layer a fix on a fix without re-reading the
-              // whole block" pattern that caused two of the last three
-              // rounds' regressions in this same function. The first
-              // version of this cooldown `return`ed early on the whole
-              // branch, which also skipped the re-read — meaning a
-              // connection would stay "toolless" for the *entire* cooldown
-              // window even if the cache had genuinely been populated
-              // another way in the meantime (connect_app's own refresh, the
-              // systemd timer, an operator running the sync script by
-              // hand). The re-read is a cheap local DB query; there is no
-              // reason the cooldown, which exists purely to bound the
-              // *expensive network call*, should also block seeing data
-              // that arrived through a different path.
-              const lastAttempt = lastHealAttemptAt.get(appSlug);
-              const now = clock().getTime();
-              const withinCooldown = lastAttempt !== undefined && now - lastAttempt < HEAL_COOLDOWN_MS;
-              if (withinCooldown) {
-                log.debug(
-                  { appSlug, msSinceLastAttempt: now - lastAttempt },
-                  "pipedream account source: self-heal refresh skipped — still within cooldown, re-reading cache in case it was populated another way",
-                );
-              } else {
-                lastHealAttemptAt.set(appSlug, now);
-                // Timeout, found in review: without one, a genuine Pipedream
-                // outage — the exact case `resolveSessionTools`'s own
-                // existing contract ("must degrade this turn to no
-                // third-party tools, never fail the whole turn") is meant to
-                // survive — would instead hang every turn for every
-                // connection with an empty cache on a live network call. 4s
-                // is generous for a token mint plus one `tools/list` call
-                // against a healthy endpoint, and short enough that a hung
-                // one doesn't meaningfully delay the reply. Disclosed,
-                // accepted gap: `Promise.race` doesn't cancel the loser, so
-                // a refresh that eventually completes after the timeout
-                // still commits its write in the background — harmless
-                // (the next turn's re-read simply finds it), just not
-                // truly cancelled.
-                try {
-                  await Promise.race([
-                    refreshAppToolCache(db, clock, config, appSlug, log),
-                    new Promise((_resolve, reject) =>
-                      setTimeout(() => reject(new Error("self-heal refresh timed out after 4s")), 4000),
-                    ),
-                  ]);
-                } catch (refreshErr: unknown) {
-                  log.warn(
-                    { err: refreshErr, appSlug },
-                    "pipedream account source: self-heal refresh failed or timed out for an empty tool cache",
-                  );
-                }
-              }
-              // Re-read regardless of whether the refresh above ran, or if it did, whether it itself
-              // succeeded — a unique-constraint failure from a *sibling*
-              // connection's (or a concurrent *turn's*, in a different
-              // chat's queue — message-queue.ts only serializes within one
-              // chat) concurrent refresh of the same app means the data is
-              // genuinely there now, just not written by this call. This
-              // closes the cross-turn case in practice (the loser's
-              // transaction only fails *after* the winner's has committed,
-              // so this re-read sees it), but not in the strictest possible
-              // sense — a losing re-read that lands in the microsecond
-              // window before the winner's commit finalizes is still
-              // theoretically possible. Disclosed rather than closed with a
-              // real distributed lock (this codebase's own leader-election
-              // already uses `pg_try_advisory_lock` for a comparable
-              // problem, `src/db/index.ts`) — the window this leaves is
-              // vanishingly small compared to the "however long it takes an
-              // out-of-band mechanism to run" window this feature exists to
-              // close, and worth revisiting only if ever actually observed.
-              toolsByAppSlug.set(appSlug, await loadCachedTools(db, appSlug));
-            }),
-          );
+          // Self-heal an empty cache — without this, a connection's tools
+          // stay permanently unmounted for as long as it takes one of three
+          // *out-of-band* mechanisms (connect_app's own refresh, the
+          // 6-hourly systemd timer, an operator running
+          // `pnpm sync:pipedream-tools` by hand) to catch up. This is the
+          // one path every connection's tools are actually resolved
+          // through, so healing here removes the *need* for the other
+          // three to be perfect.
+          //
+          // **Fire-and-forget, never awaited — rewritten in review after an
+          // earlier, awaited version added up to 4 real seconds of latency
+          // to every reply for any turn touching an empty-cache app.** That
+          // version's own comment claimed a timed-out refresh "doesn't
+          // meaningfully delay the reply," which was simply wrong for a
+          // synchronous WhatsApp turn — this is the correction, not a
+          // disclosed tradeoff. This turn answers with whatever's already
+          // cached for these apps (nothing, for a freshly-empty one); a
+          // successful heal becomes visible starting with the *next* turn
+          // that calls `resolveSessionTools`, the same way `connect_app`'s
+          // own background refresh already works. Trading "may take one
+          // extra turn to show up" for "never adds real network latency to
+          // a reply" is the same contract this port already promises
+          // elsewhere ("must degrade this turn to no third-party tools,
+          // never fail the whole turn").
+          //
+          // Simplification this rewrite gets for free: no re-read is needed
+          // (nothing this turn waits on the heal's result), which also
+          // means no per-app try/catch is needed to stop a healing failure
+          // from reaching `resolveSessionTools`'s own outer try/catch —
+          // fire-and-forget code is structurally outside that call chain.
+          // Both existed as real, separately-reviewed fixes in the previous
+          // (awaited) version of this function; removed here because the
+          // restructure that fixes the latency problem removes the failure
+          // mode they were patching, not because either fix was wrong.
+          //
+          // Dedup by app slug (not by connection) and the cooldown both
+          // still matter here exactly as before: two connections to the
+          // *same* app must still not fire two concurrent background
+          // refreshes for it (still the same unique-constraint race a
+          // duplicate `refreshAppToolCache` call risked), and an app stuck
+          // empty for a real reason (a misspelled `appSlug`, an app that
+          // legitimately exposes zero tools, an outage) must still not
+          // retry a full mint-token-plus-`tools/list` round trip on every
+          // single future turn forever.
+          for (const appSlug of distinctAppSlugs) {
+            if (toolsByAppSlug.get(appSlug)?.length !== 0) continue;
+
+            const lastAttempt = lastHealAttemptAt.get(appSlug);
+            const attemptedAt = clock().getTime();
+            if (lastAttempt !== undefined && attemptedAt - lastAttempt < HEAL_COOLDOWN_MS) {
+              log.debug(
+                { appSlug, msSinceLastAttempt: attemptedAt - lastAttempt },
+                "pipedream account source: self-heal skipped — still within cooldown from a recent attempt",
+              );
+              continue;
+            }
+            lastHealAttemptAt.set(appSlug, attemptedAt);
+
+            // 4s bound is for the background attempt's own sake (never let
+            // one hung app tie up a timer forever), not for this turn's
+            // latency — this turn never waits on it either way.
+            void Promise.race([
+              refreshAppToolCache(db, clock, config, appSlug, log),
+              new Promise((_resolve, reject) =>
+                setTimeout(() => reject(new Error("self-heal refresh timed out after 4s")), 4000),
+              ),
+            ]).catch((refreshErr: unknown) => {
+              log.warn(
+                { err: refreshErr, appSlug },
+                "pipedream account source: background self-heal refresh failed or timed out",
+              );
+            });
+          }
 
           connections = await Promise.all(
             activeConnections.map(async (connection) => {
