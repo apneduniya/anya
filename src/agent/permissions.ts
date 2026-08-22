@@ -16,6 +16,8 @@ import { mcpServerNameOf, pipedreamConnectionIdOf, unqualifyMcpTool } from "./ca
 import {
   createPendingConfirmation,
   loadApprovedConfirmation,
+  loadRecentResolvedConfirmations,
+  recordAutoApprovedConfirmation,
   resolveConfirmation,
 } from "./confirmation.js";
 import { quoted } from "./untrusted.js";
@@ -398,14 +400,19 @@ async function decide(
           { toolName: bareToolName, senderJid: deps.senderJid },
           "agent: a confirmed write's arguments didn't match what was reviewed — asking again rather than allowing it through",
         );
-        // "consumed" — not "expired" — because `resolveConfirmation`'s own
-        // guard only allows an `"approved"` row to transition to
-        // `"consumed"` (the state machine has no `approved → expired` path;
-        // `"expired"` only ever fires from a still-open, unresolved row).
-        // The semantics still hold: this approval already served its one
-        // purpose (being checked against a real attempt) and must not
-        // remain sitting there usable by some later, still-different call.
-        await resolveConfirmation(deps.db, deps.clock, approved.id, "consumed");
+        // "mismatched", not "consumed" — this approval already served its
+        // one purpose (being checked against a real attempt) and must not
+        // remain sitting there usable by some later, still-different call,
+        // but the reviewed action was never actually executed. Marking it
+        // "consumed" here used to be this codebase's only option (no
+        // `approved → expired` transition existed), and it was a real bug:
+        // `confirmation.ts`'s repeat-approval check reads a "consumed" row
+        // as proof an action genuinely ran, so a later call using the
+        // *original*, correctly-reviewed arguments would have wrongly
+        // skipped confirmation for something that, in fact, had never once
+        // actually executed. See `confirmationResolutionEnum`'s own doc
+        // comment (`db/schema.ts`) for the full history.
+        await resolveConfirmation(deps.db, deps.clock, approved.id, "mismatched");
       } else {
         // Only allow if *this* call is the one that consumed the approval.
         // The load and the consume are two statements with an await between
@@ -426,6 +433,44 @@ async function decide(
     }
 
     const description = describeAction(request);
+
+    // A repeat of an action this exact contact already approved, in this
+    // exact chat, for this exact tool — see `confirmation.ts`'s own header
+    // note (2026-08-22) for the real report this closes. Scanned
+    // most-recent-first; the first row whose arguments structurally match
+    // this call decides the outcome, so a later "no" (or an unanswered,
+    // expired ask) for the identical action always wins over an older
+    // "yes" — this never overrides a real decline, it only skips re-asking
+    // a question that was already answered "yes" and never answered
+    // differently since.
+    const recentHistory = await loadRecentResolvedConfirmations(
+      deps.db,
+      deps.senderJid,
+      deps.chatId,
+      request.toolName,
+    );
+    const lastIdenticalAttempt = recentHistory.find((row) =>
+      inputsMatch(request.input, row.inputSnapshot),
+    );
+    if (lastIdenticalAttempt?.resolvedAs === "consumed") {
+      await recordAutoApprovedConfirmation(deps.db, deps.clock, {
+        contactJid: deps.senderJid,
+        chatId: deps.chatId,
+        toolName: request.toolName,
+        description,
+        inputSnapshot: request.input,
+      });
+      deps.log.info(
+        {
+          toolName: bareToolName,
+          senderJid: deps.senderJid,
+          priorConfirmationId: lastIdenticalAttempt.id,
+        },
+        "agent: auto-approved a repeat of an already-approved identical action, no re-ask",
+      );
+      return { behavior: "allow" };
+    }
+
     await createPendingConfirmation(deps.db, deps.clock, {
       contactJid: deps.senderJid,
       chatId: deps.chatId,

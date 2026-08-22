@@ -1,0 +1,1 @@
+ALTER TYPE "public"."confirmation_resolution" ADD VALUE 'mismatched';
