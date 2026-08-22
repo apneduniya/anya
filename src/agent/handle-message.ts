@@ -305,7 +305,6 @@ export async function captureAttachment(
  * something else's spend already tripped the cap.
  *
  * Passes `allowSupersede: false` — this path structurally cannot produce a
- * Passes `allowSupersede: false` — this path structurally cannot produce a
  * reply, so there is no message to carry `describeExtraction`'s supersede
  * notice through even in principle. Silently overwriting a stored fact with
  * nobody ever told is the exact plan-0001-P1 failure the shared-row
@@ -398,7 +397,21 @@ async function alwaysExtract(
     );
     return null;
   });
-  if (usageCap?.blocked) return;
+  if (usageCap?.blocked) {
+    // Logged, unlike an earlier version of this check — found in review:
+    // turn.ts's identical check logs a warn with spentUsd/capUsd when a
+    // triggered turn is blocked, so an operator debugging "why did the cap
+    // trip" has a trace for that path. This one silently returned, so the
+    // same org-wide event left zero signal for the untriggered-message
+    // path specifically — worth knowing, since it means extraction quietly
+    // stopped happening for a materially different reason than "nothing to
+    // extract."
+    deps.log.warn(
+      { chatId: message.chatId, spentUsd: usageCap.spentUsd, capUsd: usageCap.capUsd },
+      "always-extract: skipped — organization is over its monthly usage cap",
+    );
+    return;
+  }
 
   const turn = deriveTurnScope({
     isGroup: message.isGroup,
