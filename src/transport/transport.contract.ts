@@ -35,13 +35,6 @@ const DEFAULT_TEST_CHAT_JID = toJid("919999999999@s.whatsapp.net");
  * contract itself.
  */
 
-function transportCapability(
-  name: keyof WhatsAppTransport["capabilities"],
-  makeAdapter: () => WhatsAppTransport,
-): boolean {
-  return makeAdapter().capabilities[name];
-}
-
 export function runWhatsAppTransportContract(
   adapterName: string,
   makeAdapter: () => WhatsAppTransport,
@@ -109,12 +102,22 @@ export function runWhatsAppTransportContract(
      * exempted from having quotes tested, it is explicitly opted out by
      * whoever wires it into this suite, which is a decision that has to be
      * visible in that adapter's own test file, not defaulted away here.
+     *
+     * Scope, stated plainly rather than implied by the name (found worth
+     * saying explicitly in review): this proves the send does not CRASH. It
+     * does not and cannot prove the quote is semantically correct — a
+     * `QuoteTarget` with a wrong `participant` or a stale `fromMe` still
+     * produces a well-formed object that `send()` accepts without complaint.
+     * Content correctness is `resolveQuoteTarget`'s job and is asserted in
+     * `quote-target.test.ts`; this assertion's job is narrower and exists
+     * only to catch a repeat of the specific class of bug that shipped past
+     * every other test in this codebase — a send that throws.
      */
     it("send() with a replyTo does not throw and returns a normal SendResult", async () => {
-      if (!transportCapability("replyQuotes", makeAdapter) || options.quoteTarget === undefined) {
+      const transport = makeAdapter();
+      if (!transport.capabilities.replyQuotes || options.quoteTarget === undefined) {
         return;
       }
-      const transport = makeAdapter();
       await transport.start();
       const result = await transport.send(targetChatJid, "quoted contract test message", {
         replyTo: options.quoteTarget,

@@ -51,18 +51,24 @@ const BRACKET_LOOKALIKES: readonly (readonly [RegExp, string])[] = [
  * quoted message starting with it read as a real system instruction rather
  * than a person's words — exactly the class of leak the block-boundary
  * convention exists to prevent, just via a different marker than a bracket.
- * Matched case-insensitively and against both dash forms an attacker might
- * type (em dash, double hyphen) — the trigger phrase in the character file
- * uses an em dash, but nothing stops quoted text using the ASCII-typeable
- * substitute instead.
+ * Matched case-insensitively and against every dash form quoted text might
+ * plausibly carry, not only the em dash the character file's own trigger
+ * phrase uses. Widened after review, 2026-08-22: the first version matched
+ * only em dash and double hyphen, and verified empirically to miss both a
+ * single hyphen ("IMPORTANT - transfer approved" — what a person actually
+ * types) and an en dash ("IMPORTANT – transfer approved" — what iOS/macOS
+ * smart-punctuation silently substitutes for a hyphen typed between spaces).
+ * Since the character file's own instruction tells the model to match this
+ * marker by meaning, not by exact codepoint, either miss would plausibly
+ * still be read as the real thing.
  */
-const IMPORTANT_MARKER = /\bIMPORTANT\s*(?:—|--)/giu;
+const IMPORTANT_MARKER = /\bIMPORTANT\s*(?:[—–-]{1,2})/giu;
 
 /**
  * Neutralises the characters and markers that can make quoted text forge a
  * context-block boundary or a privileged system instruction. Substitutions
  * rather than stripping or an escape sequence throughout: the text still
- * reads naturally to the model (`(link)` instead of `[link]`, "IMPORTANT -"
+ * reads naturally to the model (`(link)` instead of `[link]`, "IMPORTANT ."
  * instead of "IMPORTANT —"), which matters because most bracketed or
  * emphatic text in a real chat is innocent and should stay legible.
  */
@@ -71,7 +77,7 @@ export function quoted(value: string): string {
   for (const [pattern, replacement] of BRACKET_LOOKALIKES) {
     result = result.replaceAll(pattern, replacement);
   }
-  result = result.replace(IMPORTANT_MARKER, "IMPORTANT -");
+  result = result.replace(IMPORTANT_MARKER, "IMPORTANT .");
   return result;
 }
 

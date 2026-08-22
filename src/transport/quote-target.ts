@@ -16,7 +16,7 @@
  *
  * REWRITTEN 2026-08-21 after two adversarial reviews found the first version
  * fundamentally broken, not merely imperfect (plan 0007 §8 has the full
- * record). The two load-bearing fixes:
+ * record). Three load-bearing fixes:
  *
  * - Reads `quoteKey` (`db/schema.ts`'s doc comment on that column), not
  *   `providerMessageId`. For an inbound row, `providerMessageId` is a one-way
@@ -31,6 +31,18 @@
  *   answers a distinct question from "who wrote this" — baileys resolves
  *   `fromMe: true` to its own live connected identity, so `fromMe` and
  *   `participant` are set independently, not derived from each other.
+ * - **A `@lid` participant must still be refused, and the first version of
+ *   this rewrite got that wrong** (found in a follow-up review, 2026-08-22).
+ *   It removed the previous `isLidPseudonym` check on the reasoning that
+ *   `quoteKey.participant` is authoritative wire data, captured at ingestion
+ *   rather than re-derived from this codebase's own `contacts` resolution.
+ *   That reasoning was never actually verified and turned out to be
+ *   incomplete: zaileys' own lid resolution (`lidToPn`) only ever attaches a
+ *   side-channel map used when *building* a normalised context — it never
+ *   mutates the raw message object the participant is read from, so
+ *   `quoteKey.participant` can carry the exact same unresolved `@lid` value
+ *   the historical incident this codebase has already lived through produced.
+ *   The check is restored below.
  */
 import { ANYA_CONTACT_JID } from "./repository.js";
 import type { Jid } from "./types.js";
@@ -84,6 +96,18 @@ export interface QuoteTarget {
   readonly text: string;
 }
 
+/**
+ * Whether a JID is a `@lid` pseudonym rather than a real phone-number JID.
+ *
+ * A participant value carrying this form still renders as an empty stub on
+ * every recipient's client (the concrete failure this codebase has already
+ * hit once, per AGENTS.md's own incident history) — never a crash, so
+ * refusing rather than sending is the only way to avoid it silently.
+ */
+function isLidPseudonym(jid: string): boolean {
+  return jid.endsWith("@lid");
+}
+
 export function resolveQuoteTarget(row: QuotableRow): QuoteTarget | null {
   // No real key was ever captured for this row — a message kind the vendor
   // doesn't attach one to (rare; see `extractReadReceiptKey`'s own null
@@ -110,12 +134,18 @@ export function resolveQuoteTarget(row: QuotableRow): QuoteTarget | null {
   // regardless of what `participant` says — passing one would be inert.
   const participant = !row.isGroup || fromMe ? null : row.quoteKey.participant;
 
-  // A group quote of someone else's message with no participant on the
-  // captured key is not expected — WhatsApp includes one on every group
-  // message — but if it ever happens, a key claiming to be a group quote
-  // with no participant renders as an empty stub. Decline rather than send a
-  // key known to be incomplete.
-  if (row.isGroup && !fromMe && participant === null) return null;
+  // A group quote of someone else's message with no usable participant is
+  // refused rather than sent with one known to be wrong. Two cases collapse
+  // into the same check: no participant was captured on the key at all (not
+  // expected — WhatsApp includes one on every group message, but a real
+  // possibility this codebase should not assume away), and a participant
+  // that IS present but is an unresolved `@lid` pseudonym, which is
+  // authoritative wire data and still the wrong shape to hand back to
+  // WhatsApp — see this file's top-of-file note on why the `isLidPseudonym`
+  // check could not simply be dropped.
+  if (row.isGroup && !fromMe && (participant === null || isLidPseudonym(participant))) {
+    return null;
+  }
 
   return {
     remoteJid: row.quoteKey.remoteJid,

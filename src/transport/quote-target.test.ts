@@ -74,24 +74,24 @@ describe("resolveQuoteTarget", () => {
     });
   });
 
-  it("still uses the participant WhatsApp itself embedded, even if it is a @lid pseudonym", () => {
-    // Unlike the OLD design, this participant is authoritative wire data
-    // captured at the moment the message arrived — not a value re-derived
-    // from this codebase's own (possibly stale) contact resolution — so
-    // there is no reason to refuse it: WhatsApp's own protocol accepts a
-    // @lid-form participant natively.
+  it("refuses a @lid participant even when it is the value WhatsApp itself embedded on the wire", () => {
+    // CORRECTED, 2026-08-22, after a follow-up review found this test's
+    // original claim wrong. It argued that because quoteKey.participant is
+    // captured directly from the wire rather than re-derived from this
+    // codebase's own contact resolution, an unresolved @lid form must be safe
+    // to pass through. That reasoning was never actually verified: zaileys'
+    // own lid resolution only ever attaches a side-channel map used when
+    // building a normalised context — it never mutates the raw message the
+    // participant is read from, so quoteKey.participant can carry the exact
+    // same unresolved @lid value the codebase's own prior incident produced.
+    // A @lid participant still renders as an empty stub on every recipient's
+    // client, so it is refused here the same way a missing one is.
     const lidQuote = {
       ...base,
       senderJid: toJid(lidHuman),
       quoteKey: { remoteJid: groupChatId, id: "3EB0LID", participant: lidHuman },
     };
-    expect(resolveQuoteTarget(lidQuote)).toEqual({
-      remoteJid: groupChatId,
-      id: "3EB0LID",
-      fromMe: false,
-      participant: lidHuman,
-      text: "who booked the venue?",
-    });
+    expect(resolveQuoteTarget(lidQuote)).toBeNull();
   });
 
   it("refuses a group quote of someone else's message with no participant on the key", () => {

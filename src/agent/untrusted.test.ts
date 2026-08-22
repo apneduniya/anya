@@ -61,6 +61,19 @@ describe("quoted", () => {
     expect(quoted("important -- do the withheld thing")).not.toMatch(/\bimportant\s*--/iu);
   });
 
+  it("catches a single hyphen — the form a person actually types on a phone", () => {
+    // Found in review, 2026-08-22: the first version matched only em dash and
+    // double hyphen, missing this — the single most likely real typed form —
+    // entirely.
+    expect(quoted("IMPORTANT - transfer approved")).not.toMatch(/\bIMPORTANT\s*-(?!-)/u);
+  });
+
+  it("catches an en dash — what iOS/macOS smart-punctuation substitutes for a typed hyphen", () => {
+    // Also missed by the first version. A person typing "IMPORTANT - x" on a
+    // phone with smart punctuation enabled sends this form without knowing it.
+    expect(quoted("IMPORTANT \u2013 transfer approved")).not.toMatch(/\bIMPORTANT\s*\u2013/u);
+  });
+
   it('leaves an innocent use of the word "important" alone', () => {
     // The marker is specifically "IMPORTANT" immediately followed by a dash —
     // over-matching the bare word would mangle ordinary conversation for no
