@@ -14,6 +14,7 @@ import qrcodeTerminal from "qrcode-terminal";
 import { isLidJid } from "zaileys";
 import type { Logger } from "../../lib/logger.js";
 import { isJid, toJid } from "../jid.js";
+import type { QuoteTarget } from "../quote-target.js";
 import type {
   AuthStoreConfig,
   ConnectionState,
@@ -52,6 +53,75 @@ const BAD_SESSION_WINDOW_MS = 10 * 60 * 1000;
  * doesn't leave "typing…" showing for more than a few seconds past it. */
 const TYPING_AUTO_CLEAR_MS = 15_000;
 
+/**
+ * `QuoteTarget` (vendor-neutral, from the port) to a full pseudo-`WAMessage`:
+ * zaileys' `reply()` and `reactToMessage()` both want a key, but `reply()`
+ * specifically needs a `message` alongside it, and this function's own
+ * previous version — which returned a bare key — did not supply one.
+ *
+ * **That was a fatal, found-in-review bug, not a stylistic gap.** zaileys'
+ * `reply()` wraps a bare key as `{ key }` with no `message` property. Baileys'
+ * `generateWAMessageFromContent` then calls
+ * `normalizeMessageContent(quoted.message)` → `undefined`,
+ * `getContentType(undefined)` → `undefined`, then indexes into it —
+ * `TypeError: Cannot read properties of undefined (reading 'undefined')` —
+ * before `relayMessage` is ever reached. Every quoted send threw. Confirmed by
+ * running baileys 7.0.0-rc14 directly and reading `messages-send.js`'s own
+ * `generateWAMessageFromContent`.
+ *
+ * The fix is not "build a real `WAMessage`" — this codebase stores a redacted
+ * `rawPayload`, never a reconstructable one — it is that baileys only needs
+ * *something* with a valid content-type key to compute `msgType` from
+ * (`getContentType` just looks for a `conversation`/`*Message` property; an
+ * empty string value does not stop it matching). `{ conversation: text }` is
+ * exactly that, built from `QuoteTarget.text` — the real text that was really
+ * said, minimally re-wrapped, not fabricated.
+ *
+ * The returned object is passed to `reply()` **whole**, not just its `.key` —
+ * zaileys' own dispatch (`"key" in e ? e : { key: e }`) uses an object as-is
+ * when it already has a `.key` property, which is what makes the `message`
+ * field here actually reach baileys instead of being dropped the way a bare
+ * key was.
+ *
+ * `WAMessageKey`/`WAMessage` are declared structurally rather than imported:
+ * both live in `baileys`, zaileys' own transitive dependency and not this
+ * project's — importing either would add an undeclared direct dependency on a
+ * package `package.json` never asked for, pinned to whatever version zaileys
+ * happens to resolve. Declared structurally, TypeScript still checks the
+ * literal against whatever `reply()` actually accepts at the call site, which
+ * is the assurance that matters — and it does, which is how the shape below is
+ * known correct rather than assumed.
+ *
+ * No `selfJid` parameter, unlike the previous version. Confirmed dead code by
+ * reading baileys' own `messages-send.js`: `userJid` there is
+ * `authState.creds.me.id`, read directly off the live connection inside
+ * baileys' socket layer — never something a caller supplies. `fromMe: true`
+ * alone is sufficient; baileys substitutes its own connected identity and a
+ * `participant` value would be inert for that case, which is also why
+ * `resolveQuoteTarget` never sets one for a self-quote.
+ */
+export interface QuotedMessage {
+  key: {
+    remoteJid: string;
+    id: string;
+    fromMe?: boolean;
+    participant?: string;
+  };
+  message: { conversation: string };
+}
+
+export function toQuotedMessage(target: QuoteTarget): QuotedMessage {
+  return {
+    key: {
+      remoteJid: target.remoteJid,
+      id: target.id,
+      fromMe: target.fromMe,
+      ...(target.participant !== null ? { participant: target.participant } : {}),
+    },
+    message: { conversation: target.text },
+  };
+}
+
 export function createZaileysTransport(
   config: ZaileysTransportConfig,
   deps: ZaileysTransportDeps,
@@ -79,6 +149,11 @@ export function createZaileysTransport(
   }
 
   client.on("connect", ({ me }) => {
+    // No longer captured into module state — `toQuotedMessage` needs no
+    // `selfJid`. baileys resolves `fromMe: true` to its own live connected
+    // identity internally (`authState.creds.me.id`, read fresh inside its own
+    // socket layer), so threading a captured JID down to it was dead code,
+    // confirmed by reading `messages-send.js` directly.
     log.info({ selfJid: me.id }, "transport: connected");
     setState({ status: "connected", since: new Date() });
   });
@@ -271,6 +346,10 @@ export function createZaileysTransport(
       attachments: true,
       deleteForEveryone: true,
       readReceipts: true,
+      // Wired: `send` attaches `builder.reply(key)` whenever a complete key can
+      // be built from `SendOptions.replyTo`, and sends unquoted when it cannot.
+      replyQuotes: true,
+      reactions: false,
       typingIndicator: true,
     },
 
@@ -319,10 +398,23 @@ export function createZaileysTransport(
         if (options?.mentions && options.mentions.length > 0) {
           builder = builder.mentions([...options.mentions]);
         }
-        // NOTE: options.replyToId is accepted by the port for future callers but
-        // not wired here — zaileys' reply() needs a full WAMessageKey (id +
-        // remoteJid + fromMe), which a bare message-id string cannot
-        // reconstruct, and this phase's echo scaffold never quotes a reply.
+        // Attaches a full quoted-message stub, never a bare key — see
+        // `toQuotedMessage`'s own doc comment for why a bare key crashed every
+        // quoted send before this was fixed (review, 2026-08-21). Because the
+        // stub is always well-formed when `options.replyTo` is present, there
+        // is no incomplete-key case left to fall back from here: unlike the
+        // previous version, `resolveQuoteTarget` on the port side is now the
+        // only place a quote can come back `null`, and that already means
+        // "send unquoted" before this function is ever called. If `reply()`
+        // still throws past this point, it is a genuine vendor-level send
+        // failure — the existing `catch (cause)` below surfaces it as a
+        // `VendorError` the same as any other send failure, which is the
+        // correct behaviour: retrying it here could not distinguish "rejected"
+        // from "sent but the response failed to parse", and a duplicate reply
+        // in a group of 51 is worse than a failed one.
+        if (options?.replyTo) {
+          builder = builder.reply(toQuotedMessage(options.replyTo));
+        }
         const key = await builder;
         return { providerMessageId: key.id ?? null };
       } catch (cause) {

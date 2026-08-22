@@ -68,6 +68,57 @@ async function resolveTargetGroupJid(): Promise<string | null> {
 const optedIn = process.env.WHATSAPP_LIVE_CONTRACT === "true";
 const targetGroupJid = optedIn ? await resolveTargetGroupJid() : null;
 
+/**
+ * A real `QuoteTarget`, built from a message actually sent to the target
+ * group during this same live run — not a fabricated id.
+ *
+ * Fabricating one (the way `mock.test.ts` legitimately does — see that file's
+ * own comment on why a fabricated key is *correct* there) would be dishonest
+ * here: this suite exists specifically to prove the real vendor path, and
+ * WhatsApp's own server is the one thing that can confirm a quote a live
+ * client sent is actually valid, which a fabricated id cannot exercise.
+ *
+ * `null` on any failure to obtain one — the "send() with a replyTo" contract
+ * test already no-ops when `options.quoteTarget` is undefined, so this
+ * degrades to "that one assertion is skipped this run" rather than failing
+ * the whole suite over a setup problem unrelated to what it tests.
+ */
+async function resolveLiveQuoteTarget(groupJid: string): Promise<{
+  remoteJid: string;
+  id: string;
+  fromMe: boolean;
+  participant: null;
+  text: string;
+} | null> {
+  const transport = createZaileysTransport(
+    {
+      authMethod: config.whatsapp.authMethod,
+      ...(config.whatsapp.phoneNumber !== undefined
+        ? { phoneNumber: config.whatsapp.phoneNumber }
+        : {}),
+      authStore: { kind: "file", dir: config.whatsapp.sessionDir },
+      commandPrefix: config.whatsapp.commandPrefix,
+    },
+    { log: createLogger({ level: "silent", pretty: false }) },
+  );
+  try {
+    await transport.start();
+    const text = "zaileys.contract.live.test.ts setup — quote target for the replyTo assertion";
+    const { providerMessageId } = await transport.send(toJid(groupJid), text);
+    if (providerMessageId === null) return null;
+    // Anya just sent this, so fromMe: true and no participant — same shape
+    // `recordOutboundMessage` persists for a real outbound row.
+    return { remoteJid: groupJid, id: providerMessageId, fromMe: true, participant: null, text };
+  } catch {
+    return null;
+  } finally {
+    await transport.stop();
+  }
+}
+
+const liveQuoteTarget =
+  targetGroupJid !== null ? await resolveLiveQuoteTarget(targetGroupJid) : null;
+
 if (targetGroupJid === null) {
   const reason = optedIn
     ? "no chapter_groups row to post into (run `pnpm seed:org`)"
@@ -94,6 +145,9 @@ if (targetGroupJid !== null) {
         // own operational logs are not the thing under test here.
         { log: createLogger({ level: "silent", pretty: false }) },
       ),
-    { targetChatJid: toJid(targetGroupJid) },
+    {
+      targetChatJid: toJid(targetGroupJid),
+      ...(liveQuoteTarget !== null ? { quoteTarget: liveQuoteTarget } : {}),
+    },
   );
 }

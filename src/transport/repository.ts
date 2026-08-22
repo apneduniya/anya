@@ -116,6 +116,13 @@ export async function recordInboundMessage(
         kind: message.kind,
         sentAt: message.sentAt,
         providerMessageId: message.id,
+        // The vendor-agnostic port already computed this for read receipts —
+        // same shape (`{remoteJid, id, participant}`), captured from the same
+        // live event, at the same point in time. Reused here rather than
+        // re-derived, because it cannot be re-derived later: the raw payload
+        // this codebase persists is redacted (`sanitiseRawPayload`, right
+        // below), not a reconstructable WAMessage.
+        quoteKey: message.readReceiptKey,
         sourceVendor,
         rawPayload: sanitiseRawPayload(message.raw),
       })
@@ -180,6 +187,16 @@ export async function recordOutboundMessage(
         kind: args.kind,
         sentAt: now,
         providerMessageId: args.providerMessageId,
+        // No `participant`: Anya is always the author, and baileys resolves
+        // `fromMe: true` to its own live connected identity regardless of
+        // what `participant` says — passing one here would be inert at best.
+        // `null` altogether when there is no real id to key off (a send whose
+        // vendor returned none), matching `providerMessageId`'s own
+        // nullability for exactly the same reason.
+        quoteKey:
+          args.providerMessageId !== null
+            ? { remoteJid: args.chatId, id: args.providerMessageId, participant: null }
+            : null,
         sourceVendor: args.sourceVendor,
         rawPayload: null,
       })

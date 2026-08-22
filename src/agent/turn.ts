@@ -113,7 +113,7 @@ import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
 import { ambientWorkspaceScope } from "../workspace/scope.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
 import type { McpAccountSource } from "../tools/accounts/types.js";
-import type { WhatsAppTransport } from "../transport/types.js";
+import type { RepliedToMessage, WhatsAppTransport } from "../transport/types.js";
 
 export interface RunTurnDeps {
   readonly db: Db;
@@ -1262,7 +1262,22 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
       log: deps.log,
     },
   );
-  const prompt = buildTurnPrompt(context, effectiveText ?? "");
+  // Resolved here, not inside buildTurnPrompt, which stays synchronous and pure
+  // so it is testable without a transport. A throwing accessor must not lose the
+  // turn: the quote is context, and dropping the whole reply because its context
+  // could not be fetched is strictly worse than answering without it.
+  let repliedTo: RepliedToMessage | null = null;
+  if (input.repliedTo !== null) {
+    try {
+      repliedTo = await input.repliedTo();
+    } catch (err: unknown) {
+      deps.log.warn(
+        { err, chatId: input.chatId },
+        "agent: could not resolve this message's reply-quote — continuing without it",
+      );
+    }
+  }
+  const prompt = buildTurnPrompt(context, effectiveText ?? "", repliedTo);
   const sendInput = await buildSendInput(prompt, input.image);
 
   const onPermission = buildPermissionHandler({

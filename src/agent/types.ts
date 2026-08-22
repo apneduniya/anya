@@ -7,7 +7,7 @@
  */
 import type { CapabilityKey } from "../identity/capabilities.js";
 import type { ChapterGroup } from "../identity/groups.js";
-import type { InboundImage, InboundVoiceNote, Jid } from "../transport/types.js";
+import type { InboundImage, InboundVoiceNote, Jid, RepliedToAccessor } from "../transport/types.js";
 import type { StickerMood } from "./persona/stickers/manifest.js";
 
 export interface AgentTurnInput {
@@ -61,6 +61,12 @@ export interface AgentTurnInput {
    * classifier call itself happens to run. */
   readonly sentAt: Date;
   readonly isGroup: boolean;
+  /** The reply-quote accessor from the inbound message, or `null` when this
+   * message is not a reply. Passed as the accessor rather than a resolved
+   * value, matching `image`/`voiceNote`: a turn that never reaches prompt
+   * assembly (a usage-cap block, an early return) should not pay to resolve a
+   * quote nothing will read. */
+  readonly repliedTo: RepliedToAccessor | null;
 }
 
 export interface AgentTurnResult {
