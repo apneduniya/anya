@@ -82,6 +82,20 @@ describe("quoted", () => {
       "this is important to me, please don't forget",
     );
   });
+
+  it("does not match across a line break, so an ordinary reminder list survives intact", () => {
+    // Found in review, 2026-08-22: the first fix for the single-hyphen miss
+    // used `\s*` for the gap before the dash, and `\s` matches a newline —
+    // so widening the dash class to a bare hyphen meant the marker could
+    // match ACROSS a line break and eat an unrelated hyphen two lines down.
+    // An everyday message like this one, headed by the word "important" with
+    // nothing sinister about it, had its line break and bullet silently
+    // swallowed. The marker's own trigger phrase in the character file is
+    // "a line BEGINNING" with it — matching across lines was never correct
+    // even ignoring the corruption it caused.
+    const reminder = "IMPORTANT\n- pick up kids at 3pm\n- call the venue";
+    expect(quoted(reminder)).toBe(reminder);
+  });
 });
 
 describe("anonymousLabel", () => {

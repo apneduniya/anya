@@ -94,6 +94,23 @@ describe("resolveQuoteTarget", () => {
     expect(resolveQuoteTarget(lidQuote)).toBeNull();
   });
 
+  it("refuses an empty-string participant, not only a null one", () => {
+    // Found in review, 2026-08-22: the restored check tested
+    // `participant === null` but not `participant === ""`. normalise.ts's
+    // `participant: participant ?? null` does not convert an empty string to
+    // `null` (only `null`/`undefined` trigger that), unlike that same
+    // function's `remoteJid`/`id` fields, which explicitly reject one via
+    // `if (!remoteJid) return null` — an asymmetry across the same key's
+    // three fields that let "" slip past both the null-check and the @lid
+    // check below it. Now `!participant`, which catches both falsy forms in
+    // one guard.
+    const emptyParticipant = {
+      ...base,
+      quoteKey: { remoteJid: groupChatId, id: "3EB0EMPTY", participant: "" },
+    };
+    expect(resolveQuoteTarget(emptyParticipant)).toBeNull();
+  });
+
   it("refuses a group quote of someone else's message with no participant on the key", () => {
     // Not expected in practice (WhatsApp always includes one on a group
     // message), but a key claiming to be a group quote with none renders as

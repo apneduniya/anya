@@ -61,8 +61,22 @@ const BRACKET_LOOKALIKES: readonly (readonly [RegExp, string])[] = [
  * Since the character file's own instruction tells the model to match this
  * marker by meaning, not by exact codepoint, either miss would plausibly
  * still be read as the real thing.
+ *
+ * The gap between the marker and the dash is horizontal whitespace only
+ * (`[^\S\n]*`), not `\s*` — found in a second review, 2026-08-22: `\s`
+ * matches a newline, so widening the dash class to a bare single hyphen
+ * meant this could match ACROSS a line break and eat an unrelated hyphen two
+ * lines down. Verified against the real function before fixing: a message
+ * reading "IMPORTANT\n- pick up kids at 3pm\n- call the venue" — an
+ * ordinary reminder list that happens to be headed by the word "important" —
+ * had its first line break and bullet silently swallowed, merging the
+ * heading into the first item. That reaches real user text through
+ * `context.ts`'s `buildRepliedToLine`, the exact reply-quote path this
+ * branch adds. The security property (breaking the privileged marker) was
+ * never the part that broke; this was a data-fidelity regression sitting
+ * inside the fix for one.
  */
-const IMPORTANT_MARKER = /\bIMPORTANT\s*(?:[—–-]{1,2})/giu;
+const IMPORTANT_MARKER = /\bIMPORTANT[^\S\n]*(?:[—–-]{1,2})/giu;
 
 /**
  * Neutralises the characters and markers that can make quoted text forge a

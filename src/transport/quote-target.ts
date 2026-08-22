@@ -33,7 +33,7 @@
  *   `participant` are set independently, not derived from each other.
  * - **A `@lid` participant must still be refused, and the first version of
  *   this rewrite got that wrong** (found in a follow-up review, 2026-08-22).
- *   It removed the previous `isLidPseudonym` check on the reasoning that
+ *   It removed the previous `@lid` check on the reasoning that
  *   `quoteKey.participant` is authoritative wire data, captured at ingestion
  *   rather than re-derived from this codebase's own `contacts` resolution.
  *   That reasoning was never actually verified and turned out to be
@@ -42,8 +42,11 @@
  *   mutates the raw message object the participant is read from, so
  *   `quoteKey.participant` can carry the exact same unresolved `@lid` value
  *   the historical incident this codebase has already lived through produced.
- *   The check is restored below.
+ *   The check is restored below, now sharing `jid.ts`'s `isLidJid` rather
+ *   than re-deriving the same fact independently (found in a follow-up
+ *   review, 2026-08-22).
  */
+import { isLidJid } from "./jid.js";
 import { ANYA_CONTACT_JID } from "./repository.js";
 import type { Jid } from "./types.js";
 
@@ -96,18 +99,6 @@ export interface QuoteTarget {
   readonly text: string;
 }
 
-/**
- * Whether a JID is a `@lid` pseudonym rather than a real phone-number JID.
- *
- * A participant value carrying this form still renders as an empty stub on
- * every recipient's client (the concrete failure this codebase has already
- * hit once, per AGENTS.md's own incident history) — never a crash, so
- * refusing rather than sending is the only way to avoid it silently.
- */
-function isLidPseudonym(jid: string): boolean {
-  return jid.endsWith("@lid");
-}
-
 export function resolveQuoteTarget(row: QuotableRow): QuoteTarget | null {
   // No real key was ever captured for this row — a message kind the vendor
   // doesn't attach one to (rare; see `extractReadReceiptKey`'s own null
@@ -135,15 +126,22 @@ export function resolveQuoteTarget(row: QuotableRow): QuoteTarget | null {
   const participant = !row.isGroup || fromMe ? null : row.quoteKey.participant;
 
   // A group quote of someone else's message with no usable participant is
-  // refused rather than sent with one known to be wrong. Two cases collapse
+  // refused rather than sent with one known to be wrong. Three cases collapse
   // into the same check: no participant was captured on the key at all (not
   // expected — WhatsApp includes one on every group message, but a real
-  // possibility this codebase should not assume away), and a participant
-  // that IS present but is an unresolved `@lid` pseudonym, which is
-  // authoritative wire data and still the wrong shape to hand back to
-  // WhatsApp — see this file's top-of-file note on why the `isLidPseudonym`
-  // check could not simply be dropped.
-  if (row.isGroup && !fromMe && (participant === null || isLidPseudonym(participant))) {
+  // possibility this codebase should not assume away); an empty string
+  // (`!participant` catches this alongside `null` — found in review,
+  // 2026-08-22: the original check was `=== null` only, and
+  // `normalise.ts`'s `participant: participant ?? null` does not convert an
+  // empty string to `null`, unlike that same function's `remoteJid`/`id`
+  // fields, which explicitly reject one via `if (!remoteJid) return null`.
+  // That asymmetry meant `""` slipped past both the null-check and the
+  // `@lid` check below it, undetected because nothing had a test for it);
+  // and a participant that IS present but is an unresolved `@lid`
+  // pseudonym, which is authoritative wire data and still the wrong shape
+  // to hand back to WhatsApp — see this file's top-of-file note on why the
+  // `isLidJid` check could not simply be dropped.
+  if (row.isGroup && !fromMe && (!participant || isLidJid(participant))) {
     return null;
   }
 
