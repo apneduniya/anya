@@ -21,6 +21,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { toJid } from "./jid.js";
+import type { QuoteTarget } from "./quote-target.js";
 import type { Jid, WhatsAppTransport } from "./types.js";
 
 const DEFAULT_TEST_CHAT_JID = toJid("919999999999@s.whatsapp.net");
@@ -33,10 +34,22 @@ const DEFAULT_TEST_CHAT_JID = toJid("919999999999@s.whatsapp.net");
  * would fail against a nonexistent number for reasons unrelated to the
  * contract itself.
  */
+
 export function runWhatsAppTransportContract(
   adapterName: string,
   makeAdapter: () => WhatsAppTransport,
-  options: { targetChatJid?: Jid } = {},
+  /**
+   * `quoteTarget`, if supplied, lets an adapter that reports `replyQuotes: true`
+   * be exercised with a real `send(chat, text, { replyTo })` call — see the
+   * "send() with replyTo" test below. Not required: an adapter with no
+   * meaningful target to quote (or that reports the capability `false`) just
+   * skips that one assertion, same as any other capability-gated test in this
+   * file already does. Deliberately NOT synthesised with a fabricated id by
+   * default — a fabricated id is exactly right for `mock` (nothing checks it
+   * against a real message) but wrong for a *live* adapter, where it would
+   * silently prove nothing about whether a genuine quote round-trips.
+   */
+  options: { targetChatJid?: Jid; quoteTarget?: QuoteTarget } = {},
 ): void {
   const targetChatJid = options.targetChatJid ?? DEFAULT_TEST_CHAT_JID;
 
@@ -73,6 +86,44 @@ export function runWhatsAppTransportContract(
     it("send() rejects rather than hanging when the transport is not connected", async () => {
       const transport = makeAdapter();
       await expect(transport.send(targetChatJid, "should fail")).rejects.toBeInstanceOf(Error);
+    });
+
+    /**
+     * This is the assertion the review found missing after two independent
+     * fatal bugs shipped past a green suite: nothing anywhere ever called
+     * `send()` with `SendOptions.replyTo` populated. A capability flag that
+     * says "true" and a per-adapter unit test on the *decision* to quote are
+     * both worthless if nothing exercises the actual send with the actual
+     * option — that is precisely the gap that let a client-side crash reach
+     * production.
+     *
+     * Runs only when the adapter both reports `replyQuotes: true` AND a
+     * `quoteTarget` was supplied — an adapter without one is not silently
+     * exempted from having quotes tested, it is explicitly opted out by
+     * whoever wires it into this suite, which is a decision that has to be
+     * visible in that adapter's own test file, not defaulted away here.
+     *
+     * Scope, stated plainly rather than implied by the name (found worth
+     * saying explicitly in review): this proves the send does not CRASH. It
+     * does not and cannot prove the quote is semantically correct — a
+     * `QuoteTarget` with a wrong `participant` or a stale `fromMe` still
+     * produces a well-formed object that `send()` accepts without complaint.
+     * Content correctness is `resolveQuoteTarget`'s job and is asserted in
+     * `quote-target.test.ts`; this assertion's job is narrower and exists
+     * only to catch a repeat of the specific class of bug that shipped past
+     * every other test in this codebase — a send that throws.
+     */
+    it("send() with a replyTo does not throw and returns a normal SendResult", async () => {
+      const transport = makeAdapter();
+      if (!transport.capabilities.replyQuotes || options.quoteTarget === undefined) {
+        return;
+      }
+      await transport.start();
+      const result = await transport.send(targetChatJid, "quoted contract test message", {
+        replyTo: options.quoteTarget,
+      });
+      expect(result).toHaveProperty("providerMessageId");
+      await transport.stop();
     });
 
     it("sendSticker() resolves with a providerMessageId once connected", async () => {

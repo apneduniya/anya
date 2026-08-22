@@ -182,6 +182,58 @@ describe("handleDeletedMessage (live)", () => {
     expect(row?.validTo).toBeNull();
   });
 
+  it("marks the source row retracted so it stops being quotable (plan 0007 scenario 22)", async () => {
+    // Found in review: retractedAt was previously set only by Anya’s own
+    // [[retract]] path, so a human’s own delete-for-everyone left a
+    // withdrawn message fully addressable by resolveQuoteTarget —
+    // re-surfacing exactly what WhatsApp had already removed from every
+    // client.
+    const messageId = await seedMessage();
+    const providerMessageId = await providerIdFor(messageId);
+
+    await handleDeletedMessage(
+      { db: handle.db, clock: () => new Date(), log },
+      {
+        chatId: toJid(chatId),
+        providerMessageId,
+        deletedByJid: author,
+        deletedAt: new Date(),
+      },
+    );
+
+    const [row] = await handle.db
+      .select({ retractedAt: messages.retractedAt, retractedReason: messages.retractedReason })
+      .from(messages)
+      .where(eq(messages.id, messageId));
+    expect(row?.retractedAt).not.toBeNull();
+    expect(row?.retractedReason).toBe("deleted for everyone by the author");
+  });
+
+  it("does not retract a message an admin deleted that was not their own", async () => {
+    // The same admin-delete guard the memory-forgetting path already relies
+    // on, reused for retraction rather than re-derived: an admin cleaning up
+    // someone else’s message must never be read as that person
+    // withdrawing their own words.
+    const messageId = await seedMessage();
+    const providerMessageId = await providerIdFor(messageId);
+
+    await handleDeletedMessage(
+      { db: handle.db, clock: () => new Date(), log },
+      {
+        chatId: toJid(chatId),
+        providerMessageId,
+        deletedByJid: groupAdmin,
+        deletedAt: new Date(),
+      },
+    );
+
+    const [row] = await handle.db
+      .select({ retractedAt: messages.retractedAt })
+      .from(messages)
+      .where(eq(messages.id, messageId));
+    expect(row?.retractedAt).toBeNull();
+  });
+
   it("revokes an active share along with the tombstone — the fact stops being shown, not just the base row", async () => {
     const messageId = await seedMessage();
     const memoryId = await seedSelfAuthoredMemory(messageId);
