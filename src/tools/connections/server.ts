@@ -33,7 +33,6 @@ import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { resolveGroupTargetByLabel } from "../../identity/roles-repository.js";
 import type { Logger } from "../../lib/logger.js";
-import { systemClock } from "../../lib/time.js";
 import type { ResourceScope } from "../../scope/types.js";
 import { serializeScope } from "../../scope/types.js";
 import type { Jid } from "../../transport/types.js";
@@ -50,7 +49,7 @@ import {
   setConnectionScope,
 } from "../pipedream/repository.js";
 import { canWidenConnectionScope, isShareableConnectionScope } from "../pipedream/scope.js";
-import { refreshAppToolCache } from "../pipedream/sync.js";
+import type { SyncResult } from "../pipedream/sync.js";
 
 export const CONNECTIONS_MCP_SERVER_NAME = "connections";
 
@@ -87,6 +86,18 @@ export interface ConnectionsToolServerInput {
    * work, since none of them ever sends a message. */
   readonly whatsapp: Pick<WhatsAppTransport, "send"> | null;
   readonly log: Logger;
+  /** Injected, not imported from `pipedream/sync.js` directly — this file's
+   * own header comment establishes that pattern precisely so a real network
+   * call (a token mint plus a live `tools/list`) never runs inside a test
+   * that only wants to prove this server's routing/authorization logic.
+   * `agent/turn.ts` is the one real caller and passes the actual
+   * `refreshAppToolCache` (curried over its own injected `Clock`). */
+  readonly refreshAppToolCache: (
+    db: Db,
+    config: PipedreamConfig,
+    appSlug: string,
+    log: Logger,
+  ) => Promise<SyncResult>;
 }
 
 const scopeTargetSchema = z.discriminatedUnion("kind", [
@@ -216,7 +227,7 @@ export async function startConnectionsToolServer(
       // nothing about the connect flow that already succeeded — it just
       // leaves this app's tools in the same unmounted state they'd have been
       // in before this existed, not a new failure mode.
-      void refreshAppToolCache(db, systemClock, input.pipedream, appSlug, log).catch(
+      void input.refreshAppToolCache(db, input.pipedream, appSlug, log).catch(
         (err: unknown) => {
           log.error(
             { err, appSlug, connectionId: connection.id },

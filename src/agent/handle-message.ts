@@ -263,6 +263,20 @@ export async function captureAttachment(
  * self-report as an ordinary contradiction-or-new-fact case; the cost is at
  * most one extra classifier call on a message that would have been
  * extracted anyway, never a wrong or corrupted record.
+ *
+ * **Disclosed gap, found in review, not closed here**: a voice note is
+ * skipped just like any other `message.text === null` case below, but for a
+ * different reason than an image or sticker — a voice note's transcript
+ * exists, it's just not resolved *yet*. `turn.ts`'s `resolveVoiceNote`
+ * transcribes lazily, only once a turn has already been triggered, so at
+ * this call site (record time, before any trigger decision) `message.text`
+ * is still `null` even for a voice note that states exactly the kind of
+ * time-bound fact this feature exists to catch. Closing this would mean
+ * transcribing every voice note in every chat regardless of whether it ever
+ * triggers Anya — a real, standing Whisper-API cost this feature's own
+ * opt-in default doesn't currently account for — so it's left open rather
+ * than silently expanding this feature's cost profile without a decision to
+ * do that.
  */
 function alwaysExtract(
   deps: Pick<

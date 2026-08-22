@@ -56,20 +56,28 @@ const handle = await connect(config.databaseUrl);
 
 try {
   const org = await getOrganization(handle.db, config.organizationSlug || undefined);
+  // Not process.exit() here — this sits inside the try, and exiting the
+  // process immediately would skip the `finally` block's `handle.close()`
+  // below (found in review). Falling through to an empty appSlugs list
+  // instead lets the same "nothing to sync" logging path handle it and the
+  // connection close normally, same as any other empty-result run.
+  const activeConnections =
+    org === null
+      ? []
+      : requestedSlug
+        ? await loadActiveConnections(handle.db, org.id, requestedSlug)
+        : await loadActiveConnections(handle.db, org.id);
   if (org === null) {
     log.error("no organization found — nothing to sync (see `pnpm seed:org`).");
-    process.exit(1);
+    process.exitCode = 1;
   }
 
   // `loadActiveConnections` is the same "revokedAt IS NULL, fresh per call"
   // read every real turn uses — a revoked connection's app is deliberately
   // excluded here, same reasoning: nothing live still needs its tools cached.
-  const activeConnections = requestedSlug
-    ? await loadActiveConnections(handle.db, org.id, requestedSlug)
-    : await loadActiveConnections(handle.db, org.id);
   const appSlugs = [...new Set(activeConnections.map((c) => c.appSlug))];
 
-  if (appSlugs.length === 0) {
+  if (appSlugs.length === 0 && org !== null) {
     log.info("no active pipedream_connections found — nothing to sync.");
   }
 

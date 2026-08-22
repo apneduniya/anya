@@ -114,6 +114,7 @@ import {
 import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
 import { ambientWorkspaceScope } from "../workspace/scope.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
+import { refreshAppToolCache as refreshPipedreamAppToolCache } from "../tools/pipedream/sync.js";
 import type { McpAccountSource } from "../tools/accounts/types.js";
 import type { RepliedToMessage, WhatsAppTransport } from "../transport/types.js";
 
@@ -887,6 +888,8 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
         createConnectToken,
         whatsapp: deps.whatsapp,
         log: deps.log,
+        refreshAppToolCache: (db, config, appSlug, log) =>
+          refreshPipedreamAppToolCache(db, deps.clock, config, appSlug, log),
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -1271,6 +1274,7 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
       model: deps.confirmationClassifier.model,
       log: deps.log,
     },
+    deps.clock(),
   );
   // Resolved here, not inside buildTurnPrompt, which stays synchronous and pure
   // so it is testable without a transport. A throwing accessor must not lose the

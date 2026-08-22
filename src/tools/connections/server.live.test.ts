@@ -96,6 +96,11 @@ async function startServerAs(
     createConnectToken: overrides.createConnectToken ?? fakeCreateConnectToken(),
     whatsapp: overrides.noTransport ? null : whatsapp,
     log: testLog,
+    // Fake, never a real Pipedream call — the whole point of this field
+    // being injected rather than imported directly (see the interface's own
+    // doc comment) is so a routing/authorization test like this one never
+    // triggers a real token mint + tools/list round trip.
+    refreshAppToolCache: async (_db, _config, appSlug) => ({ appSlug, toolCount: 0 }),
   });
   const client = new Client({
     name: "connections-gate-test",

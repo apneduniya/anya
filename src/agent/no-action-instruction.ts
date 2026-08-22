@@ -30,6 +30,16 @@
  * something worth saying; narrating that gap is a worse outcome than the
  * silence it's trying to excuse.
  *
+ * The instruction below deliberately does NOT promise the model that an
+ * empty reply guarantees total silence — that would be inaccurate. `turn.ts`
+ * still appends a deterministic `memoryNote`/`usageWarning` fallback when
+ * either fires even on empty model text (its own "when the model said
+ * nothing at all" branch), and that is correct, desired behaviour per rule
+ * 2 (a supersede notice existing to be told, even alone, is the whole point
+ * of `describeExtraction`'s doc comment) — not a bug this instruction should
+ * try to prevent or that the model needs to know about, since it's
+ * deterministic code the model doesn't control either way.
+ *
  * Deliberately just this instruction, not also a text-pattern backstop like
  * `enforceExpressionBudget`'s hard caps: those backstop a *quantity* judgment
  * (how many stickers, how much emoji) that's cheap to check mechanically.
@@ -48,11 +58,11 @@ export function buildNoActionInstruction(): string {
     `— does not mean you have to say something. Plenty of messages that trigger you are not actually ` +
     `asking you anything: an announcement to the group, a status update between two other people, ` +
     `something addressed to a specific person who isn't you. When that's what happened, the right ` +
-    `move is to send literally nothing — leave your reply completely empty, and no message goes out ` +
-    `at all, which is exactly correct here.\n\n` +
+    `move is to send literally nothing — leave your reply completely empty. That's a complete, ` +
+    `correct answer, not a gap you need to fill with an explanation.\n\n` +
     `Do NOT write a message explaining that there's nothing for you to do. Announcing your own ` +
     `conclusion that no action is needed is itself an unwanted message — it cost someone a ` +
-    `notification for content with zero information in it. For example, if Krish posts "Registrations ` +
+    `notification for content with zero information in it. For example, if someone posts "Registrations ` +
     `go to Priya, AV setup is on Rahul" in the group and your name happened to get mentioned in the ` +
     `same message, do not reply with something like "This is just an announcement, not a request for ` +
     `Anya to do anything. No action needed from me here." Just say nothing — an empty reply already ` +
