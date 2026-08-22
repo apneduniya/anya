@@ -154,6 +154,7 @@ export interface MessageHandlerDeps {
   readonly workspaceBaseDir: RunTurnDeps["workspaceBaseDir"];
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
+  readonly browserContextRegistry: RunTurnDeps["browserContextRegistry"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
   readonly checkClaudePermissionMode?: RunTurnDeps["checkClaudePermissionMode"];
   readonly whatsappSessionDir: RunTurnDeps["whatsappSessionDir"];
@@ -924,6 +925,7 @@ export async function processTurnForBatch(
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
+        browserContextRegistry: deps.browserContextRegistry,
         claudeConfigDir: deps.claudeConfigDir,
         checkClaudePermissionMode: deps.checkClaudePermissionMode,
         whatsappSessionDir: deps.whatsappSessionDir,

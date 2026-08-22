@@ -502,6 +502,38 @@ const schema = z.object({
    */
   browser: z.object({
     enabled: bool.default(false),
+    /**
+     * How long a scope's real Chromium context stays alive with no tool call
+     * against it, before the idle reaper closes and forgets it. **Added
+     * 2026-08-22**, closing a real, live-verified bug: `tools/browser/
+     * server.ts` used to launch a brand-new Chromium process every single
+     * turn and close the previous one at that same turn's end (confirmed
+     * directly against production `journalctl` — six distinct
+     * `chromium_headless_` process launches, one per turn, in a 15-minute
+     * DM). That collided head-on with the write-confirmation gate: any
+     * browser action needing a human's "yes" (`evaluate_js`, `click`, etc.)
+     * necessarily spans at least two turns, so by the time the "yes"
+     * arrived, the tab it was meant to act on no longer existed — the real
+     * "the tab keeps closing" report this closes. Must comfortably outlive
+     * `agent/confirmation.ts`'s own `CONFIRMATION_WINDOW_MS` (10 minutes) —
+     * a context evicted before a still-open confirmation is answered would
+     * just move the same bug from "always" to "only when someone takes
+     * their time replying." Default is double that window, not equal to it,
+     * for slack against real turn-processing latency on top of the human's
+     * own reply time.
+     */
+    idleTimeoutMinutes: positiveInt(20),
+    /**
+     * Hard cap on distinct scopes' Chromium contexts alive at once. This
+     * host is a single-CPU, ~4GB VM (confirmed via `scripts/health-check.ts`
+     * output) — a headless Chromium instance is real, non-trivial memory
+     * (100-300MB+), and unlike the idle timeout above (which bounds how
+     * *long* one lingers) this bounds how *many* can exist together, in
+     * case several scopes browse concurrently before any of them go idle.
+     * A refusal past this cap is the same "paused, not broken" posture
+     * `refuseIfOverQuota` already uses for workspace storage.
+     */
+    maxConcurrentContexts: positiveInt(5),
   }),
 
   /**
@@ -692,6 +724,8 @@ function read(env: NodeJS.ProcessEnv) {
     },
     browser: {
       enabled: env.ANYA_BROWSER_ENABLED,
+      idleTimeoutMinutes: env.ANYA_BROWSER_IDLE_TIMEOUT_MINUTES,
+      maxConcurrentContexts: env.ANYA_BROWSER_MAX_CONTEXTS,
     },
     broker: {
       encryptionKey: env.BROKER_ENCRYPTION_KEY,

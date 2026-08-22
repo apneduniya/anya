@@ -18,6 +18,7 @@ import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import { refreshAppToolCache } from "./tools/pipedream/sync.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
+import { createBrowserContextRegistry } from "./tools/browser/context-registry.js";
 import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js";
 import {
   checkClassifierReadiness,
@@ -519,6 +520,19 @@ async function start({
     },
   );
 
+  // One real instance for the whole process, never per turn — see
+  // `tools/browser/context-registry.ts`'s own header for the "the browser
+  // tab keeps closing" bug this exists to close. Constructed unconditionally
+  // (cheap — nothing here launches a real Chromium process until a turn
+  // actually acquires one) rather than gated on `config.browser.enabled`, so
+  // flipping that flag on later needs no other wiring change.
+  const browserContextRegistry = createBrowserContextRegistry({
+    clock: systemClock,
+    log,
+    idleTimeoutMs: config.browser.idleTimeoutMinutes * 60_000,
+    maxConcurrentContexts: config.browser.maxConcurrentContexts,
+  });
+
   messageHandlerDeps = {
     db,
     clock: systemClock,
@@ -560,6 +574,7 @@ async function start({
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     browserEnabled: config.browser.enabled,
+    browserContextRegistry,
     claudeConfigDir: config.model.claudeConfigDir ?? null,
     whatsappSessionDir: config.whatsapp.sessionDir,
     brokerEncryptionKey: config.broker.encryptionKey,
@@ -631,6 +646,11 @@ async function start({
     if (leadershipTimer !== undefined) clearInterval(leadershipTimer);
     scheduleWaker?.stop();
     await transport.stop();
+    // Every live Chromium context now genuinely outlives a single turn
+    // (2026-08-22) — closing them here, once, at real process shutdown is
+    // what keeps a restart from leaking a browser process per scope that
+    // happened to be mid-conversation.
+    await browserContextRegistry.closeAll();
     await close();
     clearTimeout(watchdog);
     process.exit(exitCode);

@@ -18,6 +18,7 @@ import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
 import { createFakeRockySession } from "./fake/index.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
+import { createBrowserContextRegistry } from "../tools/browser/context-registry.js";
 import type { AgentTurnInput } from "./types.js";
 
 const config = loadConfig();
@@ -69,8 +70,15 @@ function baseDeps(
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     // Not under test here — this file's own live test suite is
-    // `tools/browser/server.live.test.ts`.
+    // `tools/browser/server.live.test.ts`. `browserEnabled: false` means
+    // this registry is constructed but never actually acquires a context.
     browserEnabled: false,
+    browserContextRegistry: createBrowserContextRegistry({
+      clock: () => new Date(),
+      log,
+      idleTimeoutMs: 20 * 60_000,
+      maxConcurrentContexts: 5,
+    }),
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
     // Not under test here — this file's own live test suite is

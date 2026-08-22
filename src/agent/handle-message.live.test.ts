@@ -38,6 +38,7 @@ import { createMessageBatcher } from "./message-batch.js";
 import { mentionOrCommandRule } from "./triggers.js";
 import { createFakeTranscriber } from "../voice/index.js";
 import { pipedreamServerName } from "../tools/pipedream/index.js";
+import { createBrowserContextRegistry } from "../tools/browser/context-registry.js";
 import { createPipedreamAccountSource } from "../tools/pipedream/account-source.js";
 import {
   createConnection,
@@ -157,8 +158,15 @@ function baseDeps(
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     // Not under test here — this file's own live test suite is
-    // `tools/browser/server.live.test.ts`.
+    // `tools/browser/server.live.test.ts`. `browserEnabled: false` means
+    // this registry is constructed but never actually acquires a context.
     browserEnabled: false,
+    browserContextRegistry: createBrowserContextRegistry({
+      clock: () => new Date(),
+      log,
+      idleTimeoutMs: 20 * 60_000,
+      maxConcurrentContexts: 5,
+    }),
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
     // Not under test here — this file's own live test suite is

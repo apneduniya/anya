@@ -296,6 +296,48 @@ Application layout — **built** vs *planned*:
   so there's no natural "reach a group's profile from a DM" case yet to support. Off by default
   (`ANYA_BROWSER_ENABLED`) since it requires a real Chromium binary on the host
   (`npx playwright install chromium`), not just a missing credential.
+
+  **`context-registry.ts`, added 2026-08-22, closes a real, live-verified bug**: a real operator
+  report ("why does the browser tab keep closing on me") turned out to be neither a Chromium crash
+  nor OS-level flakiness — confirmed directly against production `journalctl`, not assumed
+  (zero OOM kills, memory holding 31-37% throughout, every `navigate` call succeeding) — but a
+  genuine architecture collision. `startBrowserToolServer` used to own its `context` in a variable
+  scoped to one call, and `turn.ts` closed the returned handle unconditionally at the end of every
+  turn (ADR 0011 §1: one fresh session per turn, never resumed) — so a brand-new Chromium process
+  launched, and the previous one was killed, on *every single turn* that touched the browser
+  (confirmed live: six distinct `chromium_headless_` process launches, visible as six separate
+  `dbus-daemon` "Activating via systemd" lines, inside one real 15-minute DM). That collides head-on
+  with the write-confirmation gate: any browser action needing a human's "yes" (`evaluate_js`,
+  `click`, `type_text`, ...) necessarily spans at least two turns — the turn that asks, and the turn
+  that receives the reply — so by the time "yes" arrived, the tab it was meant to act on was already
+  gone. The real DM this was traced against shows the failure mode exactly: `navigate`, ask to
+  confirm `evaluate_js`, "yes" → tab gone, re-navigate, ask again, "yes" → tab gone again, a third
+  time the confirmation itself didn't survive the reload — three genuine round trips, zero successful
+  runs.
+
+  `context-registry.ts`'s `createBrowserContextRegistry` is the fix: one real instance, constructed
+  once at boot (`src/index.ts`) and threaded through `RunTurnDeps.browserContextRegistry` — never per
+  turn — holding a live `BrowserContext` per scope (keyed by `browserProfileDir`'s own path) that
+  survives until either an idle timeout closes it (`config.browser.idleTimeoutMinutes`, default 20 —
+  deliberately double `agent/confirmation.ts`'s own 10-minute confirmation window, so a still-open
+  confirmation is never itself the reason a context disappears) or something explicitly evicts it
+  (`clear_browser_session`, which now evicts the registry entry rather than closing a local
+  variable). `startBrowserToolServer`'s own `close()` now only tears down that turn's MCP
+  transport/HTTP listener, never the browser itself. A hard cap
+  (`config.browser.maxConcurrentContexts`, default 5) refuses opening an *additional* context —
+  never blocks reusing an existing one — since this typically runs on a single-CPU, ~4GB VM and a
+  headless Chromium instance is real, non-trivial memory. Read-tier tools (`read_page`, `list_tabs`,
+  ...) gained a real, related fix in the same pass: they correctly never auto-launch a browser (a
+  read from nothing makes no sense), but used to check only whether *this turn itself* had already
+  called `ensureContext()` — so `read_page` said "nothing is open, use navigate first" even when a
+  real tab from a prior turn was still there, simply because nothing this long-lived existed yet to
+  let it persist that long. They now check the registry's own `peek()` first. `src/index.ts`'s
+  shutdown sequence calls `closeAll()` so a restart doesn't leak a live Chromium process per scope
+  that happened to be mid-conversation. Live-verified end to end
+  (`server.live.test.ts`'s "keeps the SAME live tab open across two separate turns" — confirmed
+  failing with the exact real-world symptom, "Nothing is open... use navigate first," when run
+  against the pre-fix code, and passing after) — the strongest evidence available short of the real
+  WhatsApp conversation itself.
 - **`src/embeddings/`** (ADR 0014) - the `Embedder` port, one method (`embed`), 512 dimensions
   (`EMBEDDING_DIMENSIONS`, chosen over the model's 1,536 default to bound Neon's free-tier storage
   cost — changing it invalidates every stored vector). `openai/` is the only real adapter
