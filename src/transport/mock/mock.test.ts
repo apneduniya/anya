@@ -21,7 +21,21 @@ function testSeed() {
 
 // The same shared suite every WhatsAppTransport adapter must pass — see
 // transport.contract.ts's header note.
-runWhatsAppTransportContract("mock", () => createMockTransport(testSeed()));
+runWhatsAppTransportContract("mock", () => createMockTransport(testSeed()), {
+  // A fabricated key is correct here specifically: the mock has no real
+  // WhatsApp on the other end to validate it against, so this genuinely
+  // proves what needs proving — that a `send()` call carrying `replyTo` does
+  // not throw, which is the exact assertion missing when two fatal bugs
+  // shipped past a green suite (see plan 0007 §8, and transport.contract.ts's
+  // own doc comment on this test).
+  quoteTarget: {
+    remoteJid: groupJid,
+    id: "contract-test-quote-id",
+    fromMe: false,
+    participant: priyaJid,
+    text: "the message being quoted",
+  },
+});
 
 describe("createMockTransport (mock-specific driver surface)", () => {
   it("delivers receiveMessage to every onMessage subscriber, with sender name resolved from the seed", async () => {
@@ -63,7 +77,11 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     await transport.start();
     await transport.send(groupJid, "hi there");
 
-    expect(transport.sentMessages).toEqual([{ chatId: groupJid, text: "hi there" }]);
+    expect(transport.sentMessages).toEqual([
+      // An unquoted send records `null`, not an absent field — the shape is
+      // uniform so a caller reading it never has to distinguish the two.
+      { chatId: groupJid, text: "hi there", replyToId: null },
+    ]);
 
     const participants = await transport.getGroupParticipants(groupJid);
     expect(participants).toEqual([{ jid: priyaJid, isAdmin: true }]);

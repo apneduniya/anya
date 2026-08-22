@@ -14,7 +14,7 @@
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
-import { findMessageByProviderId, type InboundDelete } from "../transport/index.js";
+import { findMessageByProviderId, markRetracted, type InboundDelete } from "../transport/index.js";
 import { findSelfAuthoredMemoriesBySourceMessage, forgetMemory } from "../memory/repository.js";
 
 export interface HandleDeleteDeps {
@@ -24,6 +24,7 @@ export interface HandleDeleteDeps {
 }
 
 const DELETE_FORGET_REASON = "source message deleted by author";
+const DELETE_RETRACT_REASON = "deleted for everyone by the author";
 
 /**
  * Fire-and-forget, same posture as `handleIncomingMessage` — never awaited by
@@ -60,6 +61,20 @@ export async function handleDeletedMessage(
       );
       return;
     }
+
+    // The same self-retraction Anya’s own `[[retract]]` marks
+    // (`handle-message.ts`), now for a human deleting their own message for
+    // everyone. Found in review (plan 0007 scenario 22): this column was
+    // previously set only by that one path, so a human’s own
+    // delete-for-everyone — a leaked phone number, a wrong figure — left
+    // `retractedAt` null and the row, body intact, fully quotable. WhatsApp had
+    // already removed it from every client; Anya could still surface it.
+    // Placed after, not before, the admin-delete guard immediately above:
+    // this must fire only when the author retracted their own words, never
+    // when an admin cleaned up someone else’s message — exactly the
+    // distinction that guard already computes, reused rather than
+    // re-derived.
+    await markRetracted(deps.db, deps.clock, [original.id], DELETE_RETRACT_REASON);
 
     const candidates = await findSelfAuthoredMemoriesBySourceMessage(
       deps.db,

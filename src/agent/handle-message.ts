@@ -683,6 +683,7 @@ export async function processTurnForBatch(
         sourceMessageId,
         sentAt: message.sentAt,
         isGroup: message.isGroup,
+        repliedTo: message.repliedTo,
       },
     );
 

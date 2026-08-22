@@ -15,14 +15,15 @@
 import type { Config } from "../config/index.js";
 import { isTriggered } from "../identity/trigger.js";
 import type { Db } from "../db/index.js";
-import { ANYA_CONTACT_JID, isContinuationOfAnyaReply } from "../transport/repository.js";
+import { isContinuationOfAnyaReply } from "../transport/repository.js";
 import type { InboundMessage, Jid } from "../transport/types.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import { createChatCooldown, type ChatCooldown } from "./cooldown.js";
 import { createMessageVolumeTracker, type MessageVolumeTracker } from "./message-volume.js";
 import { loadPersona } from "./persona/index.js";
-import { createRelevanceGate, type RelevanceGate } from "./relevance.js";
+import type { ClassifierReadiness } from "./classifier-readiness.js";
+import { classifyNameMention, createRelevanceGate, type RelevanceGate } from "./relevance.js";
 import { createReplyDirectednessGate, type ReplyDirectednessGate } from "./reply-directedness.js";
 
 export interface TriggerEvalContext {
@@ -115,9 +116,44 @@ export function createNameKeywordRule(
   name: string,
   cooldown: ChatCooldown,
   clock: Clock,
+  /**
+   * Decides whether a message that said her name is actually *addressed* to
+   * her. Gate and logger travel together so the invariant is structural —
+   * there is no way to hold a judge without somewhere to record its verdicts.
+   * `null` falls back to the timer alone, which is what happens when no
+   * cheap-model key is configured — a missing classifier must degrade to the
+   * old behaviour, never to silence.
+   *
+   * The timer cannot answer this question. It let the first named message
+   * through on merit it never assessed and muted the next one for five minutes
+   * regardless of what it said; "anya can you check the venue" and "anya's been
+   * really useful this week" are indistinguishable to a clock. So when a judge
+   * is available the timer becomes a thin anti-flood floor and the judgement
+   * decides.
+   */
+  judgement: { readonly gate: RelevanceGate; readonly log: Logger } | null = null,
 ): TriggerRule {
+  // `@` is deliberately NOT in the lookbehind, though `.` and `/` still are.
+  //
+  // It used to be, on the reasoning that a real @mention is the tag rule's job.
+  // That reasoning was right and the implementation was a dead zone: WhatsApp
+  // only produces the mention entity `isMentioned` reads (`isTagMe`) when the
+  // sender picks her from the autocomplete list. Someone who just *types*
+  // "@anya" — no saved contact, or no tap on the suggestion — sends plain text
+  // with no entity, so the tag rule saw nothing and this rule refused because of
+  // the `@`. Six hours of production logs contained zero tag-rule fires and
+  // thirteen name-keyword suppressions: the single phrasing people most expect
+  // to work was the one that reliably did not.
+  //
+  // Double-firing is structurally impossible, not merely unlikely:
+  // `mentionOrCommandRule` is the FIRST element of the composed pipeline, so a
+  // genuine mention is answered and returns before this rule is consulted.
+  //
+  // `.` and `/` stay, and the `(?!\.\p{L})` lookahead stays, because those are
+  // what keep "someone@anya.com" and "example.com/anya" from reading as being
+  // addressed to her.
   const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}_@./])${escapeRegExp(name)}(?![\\p{L}\\p{N}_@]|\\.\\p{L})`,
+    `(?<![\\p{L}\\p{N}_./])${escapeRegExp(name)}(?![\\p{L}\\p{N}_@]|\\.\\p{L})`,
     "iu",
   );
   return async (ctx) => {
@@ -128,15 +164,49 @@ export function createNameKeywordRule(
     // apply — she was named — it just declines this time. Falling through to
     // the paid classifier here would be the worst of both, spending money to
     // re-decide a message this rule already matched.
-    if (cooldown.isBlocked(clock, ctx.message.chatId)) {
-      return {
-        triggered: false,
-        rule: "name_keyword",
-        detail: "on cooldown",
-      };
+    if (judgement === null) {
+      if (cooldown.isBlocked(clock, ctx.message.chatId)) {
+        return { triggered: false, rule: "name_keyword", detail: "on cooldown" };
+      }
+      cooldown.start(clock, ctx.message.chatId);
+      return { triggered: true, rule: "name_keyword" };
     }
-    cooldown.start(clock, ctx.message.chatId);
-    return { triggered: true, rule: "name_keyword" };
+
+    // Free pre-filter before spending anything, mirroring what
+    // `createReplyToAnyaRule` already does: if somebody else was explicitly
+    // tagged, that is a stronger and already-computed signal of who is being
+    // addressed than her name appearing in the text. `mentionOrCommandRule` is
+    // first in the pipeline, so reaching here means she was *not* tagged — any
+    // mention present therefore belongs to someone else.
+    //
+    // `return null` rather than a definitive decline, so later rules may still
+    // consider the message. It does mean "@Rahul anya what do you think" is not
+    // answered by this rule; that is the accepted cost of preferring an explicit
+    // tag over a name in prose.
+    if (ctx.message.mentionedJids.length > 0) {
+      return null;
+    }
+
+    // The gate owns the floor cooldown and the threshold comparison — reused
+    // rather than reimplemented.
+    //
+    // Its hold-before-await is NOT what protects a burst here, contrary to what
+    // this comment used to claim: `handle-message.ts` already wraps the whole
+    // evaluation in `messageQueue.enqueue(chatId, ...)`, so two evaluations for
+    // one chat cannot overlap and `inFlight` is unreachable from this path. The
+    // real consequence of that serialisation is the opposite worry — see the
+    // note on cost and latency in the composer below.
+    const verdict = await judgement.gate.evaluate(
+      clock,
+      judgement.log,
+      ctx.message.chatId,
+      ctx.message.text,
+    );
+    return {
+      triggered: verdict.triggered,
+      rule: "name_keyword",
+      detail: verdict.score === null ? verdict.reason : `${verdict.reason} (${verdict.score})`,
+    };
   };
 }
 
@@ -167,7 +237,8 @@ export function createNameKeywordRule(
  * Must run **before** `createNameKeywordRule` in the composed pipeline
  * (`buildGroupTriggerSetup`) — that rule returns a *definitive*
  * `{triggered: false, detail: "on cooldown"}` when the text says her name
- * but the shared cooldown is open, and `evaluateTriggers` stops at the first
+ * but its own cooldown is open (no longer the shared one — see
+ * `buildGroupTriggerSetup`), and `evaluateTriggers` stops at the first
  * non-null verdict. Running this rule first sidesteps that entirely, since
  * it never consults the shared cooldown at all.
  *
@@ -258,7 +329,16 @@ export function createReplyToAnyaRule(deps: {
     const { message } = ctx;
     if (message.repliedTo === null || message.text === null) return null;
 
-    if (message.mentionedJids.some((jid) => jid !== ANYA_CONTACT_JID)) {
+    // `isMentioned`, not a JID comparison. This read
+    // `mentionedJids.some((jid) => jid !== ANYA_CONTACT_JID)`, and
+    // ANYA_CONTACT_JID is the *synthetic* "anya@s.whatsapp.net" that
+    // `recordOutboundMessage` writes — it never appears in inbound
+    // `mentionedJids`, which `normalise.ts` fills with real WhatsApp JIDs. So
+    // the predicate was true whenever anyone at all was tagged, including a
+    // genuine tag of Anya, and this rule skipped exactly the case it was
+    // written to serve. `isMentioned` is the field that actually means "was
+    // Anya tagged" (transport/types.ts).
+    if (message.mentionedJids.length > 0 && !message.isMentioned) {
       deps.log.debug(
         { chatId: message.chatId },
         "agent: reply-to-Anya rule skipped — another person was explicitly @-mentioned",
@@ -367,13 +447,30 @@ export interface GroupTriggerSetup {
  */
 export async function buildGroupTriggerSetup(
   config: Config,
-  deps: { clock: Clock; log: Logger; db: Db },
+  deps: {
+    clock: Clock;
+    log: Logger;
+    db: Db;
+    /** The boot probe's verdict on the cheap model. Optional so the mock and
+     * tests can omit it, and treated as "not ready" when absent — the
+     * name-mention judge fails OPEN, so an unverified key must not build one. */
+    classifierReadiness?: ClassifierReadiness;
+  },
 ): Promise<GroupTriggerSetup> {
   const rules: TriggerRule[] = [mentionOrCommandRule];
 
-  // One cooldown, shared by every soft rule below except the same-sender
-  // continuation rule (deliberately — see that rule's own doc comment).
+  // Two cooldowns, not one, and the split is the point.
+  //
+  // `cooldown` rate-limits *speculative* interjection — the classifier judging
+  // that a message might concern her. Five minutes is a fair bar for a guess.
+  //
+  // `nameCooldown` covers being named outright, which is not a guess. Sharing
+  // one timer meant a chat that said "anya" twice in five minutes got one
+  // answer; production logs showed thirteen such suppressions in six hours.
+  // Short rather than absent, because a chat *discussing* her repeats her name
+  // and every fire is a priced turn.
   const cooldown = createChatCooldown(config.relevance.cooldownMinutes * 60_000);
+  const nameCooldown = createChatCooldown(config.relevance.nameKeywordCooldownSeconds * 1_000);
 
   // Must precede `createNameKeywordRule` below — see
   // `createSameSenderContinuationRule`'s own doc comment for why the
@@ -395,7 +492,40 @@ export async function buildGroupTriggerSetup(
     // literal here — the two could drift, and a renamed persona whose trigger
     // still watched for "anya" would fail silently.
     const persona = await loadPersona();
-    rules.push(createNameKeywordRule(persona.name, cooldown, deps.clock));
+    // The judge needs the cheap-model key. Without it the rule keeps working on
+    // the timer alone: a deployment with no OPENAI_API_KEY should lose the
+    // judgement, not the trigger.
+    // A non-empty key is not the same as a working one. `classifyNameMention`
+    // fails open on purpose, so a revoked or unfunded key would answer every
+    // message containing her name for the whole life of the process — the exact
+    // runaway the cooldown floor is too short to bound. The boot probe already
+    // distinguishes these; this is the consumer that has to care.
+    const cheapModelUsable = deps.classifierReadiness?.kind === "ready";
+    const nameJudge =
+      config.model.openaiApiKey && cheapModelUsable
+        ? createRelevanceGate({
+            apiKey: config.model.openaiApiKey,
+            model: config.model.cheap,
+            thresholdScore: config.relevance.nameKeywordThreshold,
+            cooldown: nameCooldown,
+            classify: classifyNameMention,
+          })
+        : null;
+    if (nameJudge === null) {
+      deps.log.warn(
+        { readiness: deps.classifierReadiness?.kind ?? "unchecked" },
+        "agent: the cheap model is not usable — the name-keyword rule falls back to the " +
+          "cooldown alone rather than judging whether she was actually addressed",
+      );
+    }
+    rules.push(
+      createNameKeywordRule(
+        persona.name,
+        nameCooldown,
+        deps.clock,
+        nameJudge === null ? null : { gate: nameJudge, log: deps.log },
+      ),
+    );
   }
 
   if (config.continuation.enabled && config.continuation.replyToAnyaEnabled) {

@@ -18,7 +18,10 @@ import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
 import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js";
-import { checkClassifierReadiness } from "./agent/classifier-readiness.js";
+import {
+  checkClassifierReadiness,
+  type ClassifierReadiness,
+} from "./agent/classifier-readiness.js";
 import { createMessageVolumeTracker } from "./agent/message-volume.js";
 import { createChatMessageQueue } from "./agent/message-queue.js";
 import { createMessageBatcher } from "./agent/message-batch.js";
@@ -147,7 +150,14 @@ async function main(): Promise<void> {
   // Non-fatal, unlike the provider check above: a deployment with no usable
   // API key still replies, it just cannot learn or accept a confirmation. Said
   // loudly at boot so that degraded mode is a choice rather than a discovery.
-  await checkClassifierReadiness(
+  // Captured, not discarded. Every earlier consumer of the cheap model failed
+  // CLOSED when the key was unusable — no memory written, no confirmation
+  // approvable — so throwing the verdict away was harmless. The name-mention
+  // judge fails OPEN by design (a classifier outage must not be able to mute
+  // her), which makes an unusable key qualitatively different: it would answer
+  // *every* message containing her name, for the life of the process, with no
+  // volume cap on that rule. The probe already knows; it just has to be asked.
+  const classifierReadiness = await checkClassifierReadiness(
     { apiKey: config.model.openaiApiKey, model: config.model.cheap },
     { log },
   );
@@ -163,7 +173,7 @@ async function main(): Promise<void> {
   // exited. `scripts/seed-organization.ts` and `scripts/sync-directory.ts`
   // already use this shape; this file did not.
   try {
-    await start({ config, log, handle, sessionFactory, provider });
+    await start({ config, log, handle, sessionFactory, provider, classifierReadiness });
   } catch (error: unknown) {
     await handle.close();
     throw error;
@@ -176,9 +186,20 @@ interface StartDeps {
   readonly handle: DbHandle;
   readonly sessionFactory: SessionFactory;
   readonly provider: ProviderId;
+  /** The boot probe's verdict on the cheap model, threaded through rather than
+   * discarded: the name-mention judge fails open, so only a verified-working key
+   * may build one. */
+  readonly classifierReadiness: ClassifierReadiness;
 }
 
-async function start({ config, log, handle, sessionFactory, provider }: StartDeps): Promise<void> {
+async function start({
+  config,
+  log,
+  handle,
+  sessionFactory,
+  provider,
+  classifierReadiness,
+}: StartDeps): Promise<void> {
   const { db, acquireLeadership, holdsLeadership, describeLockHolder, close } = handle;
 
   /**
@@ -354,6 +375,7 @@ async function start({ config, log, handle, sessionFactory, provider }: StartDep
   );
 
   const { rules: groupTriggerRules, volumeTracker } = await buildGroupTriggerSetup(config, {
+    classifierReadiness,
     clock: systemClock,
     log,
     db,

@@ -7,6 +7,7 @@
  * this module and is a closed union or a plain interface, never a reflection of
  * zaileys' `chatType`, its event payloads, or its `AuthStoreBundle` shape.
  */
+import type { QuoteTarget } from "./quote-target.js";
 import type { Jid } from "./jid.js";
 
 export type { Jid } from "./jid.js";
@@ -304,7 +305,20 @@ export interface InboundDelete {
 }
 
 export interface SendOptions {
-  readonly replyToId?: string;
+  /**
+   * Send this as a WhatsApp reply-quote of the given message.
+   *
+   * Replaces the earlier `replyToId?: string`, which was accepted by the port
+   * and wired by nothing — a bare id cannot identify a message to WhatsApp,
+   * which needs the chat, the author and the direction too. `QuoteTarget`
+   * carries what is actually required, and `resolveQuoteTarget` is the only
+   * sanctioned way to build one, so the "this row is unquotable" rules live in
+   * one tested place rather than at each call site.
+   *
+   * Adapters declaring `replyQuotes: false` must ignore this and send the
+   * message unquoted rather than throwing — see `TransportCapabilities`.
+   */
+  readonly replyTo?: QuoteTarget;
   readonly mentions?: readonly Jid[];
 }
 
@@ -349,6 +363,15 @@ export interface TransportCapabilities {
    * message read is cosmetic, never something a caller should have to handle
    * failing. */
   readonly readReceipts: boolean;
+  /** Whether `send` honours `SendOptions.replyTo` and produces a real
+   * WhatsApp reply-quote. `false` means quotes are silently dropped, not that
+   * `send` fails. */
+  readonly replyQuotes: boolean;
+  /** Whether `reactToMessage` does anything. Separate from `replyQuotes`
+   * despite both needing the same message key: an adapter can plausibly
+   * support one and not the other, and callers must check the flag they
+   * actually depend on (vendor-adapters.md rule 4). */
+  readonly reactions: boolean;
   /** Can `setTyping` actually show a "typing…"/"recording…" indicator? */
   readonly typingIndicator: boolean;
 }
