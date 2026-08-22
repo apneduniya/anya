@@ -24,6 +24,22 @@ updates:
       minor-and-patch:
         applies-to: version-updates
         update-types: [minor, patch]
+        # The formatter and linter are kept OUT of the group, so a bump to
+        # either always arrives as its own reviewable PR rather than buried
+        # among unrelated library bumps — a bump to either can rewrite every
+        # file in the repo, and `oxfmt ^0.5.0 -> ^0.63.0` in #52 did exactly
+        # that.
+        #
+        # This exclusion is about PR clarity, not auto-merge safety, and must
+        # not be read as the latter: a review found that removing oxlint from
+        # the group made it MORE likely to auto-merge unread, because a solo
+        # oxlint PR (>=1.0, so past the pre-1.0 version gate) satisfied every
+        # other condition in dependabot-auto-merge.yml. That workflow now
+        # denies both packages by name explicitly, independent of grouping —
+        # see its own comment for why grouping cannot be relied on for this.
+        exclude-patterns:
+          - oxfmt
+          - oxlint
     ignore:
       # The pinned WhatsApp transport. package.json carries the only exact
       # version in the file on purpose (agents/conventions/vendor-adapters.md);

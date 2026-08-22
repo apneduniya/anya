@@ -47,33 +47,62 @@ jobs:
         id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
-      # Patch and minor only, and npm only. A major is where a dependency gets
-      # to change its mind about behaviour, which is the case that needs
-      # reading.
+      # Every condition below was rewritten 2026-08-21 after a review found the
+      # first version unsafe in three independent ways. Recorded here so the
+      # next person does not reintroduce any of them:
       #
-      # The `package-ecosystem != 'github-actions'` clause is the important
-      # one. Action updates rewrite `uses: <action>@<sha>` across all three
-      # workflow files — including this one, which holds `contents: write` and
-      # runs on `pull_request_target`. Auto-merging those would hand back
-      # exactly the trust that pinning to a SHA was added to remove (ci.yml:
-      # "whoever controls the repository can move it, and everything that
-      # resolves it then executes different code with this job's token"), with
-      # an unread PR in between as the only difference. Dependabot still opens
-      # the PRs; a person still reads them.
+      # 1. `!contains(dependency-names, ',')` was meant to detect a grouped PR
+      #    and fails BOTH directions: dependabot-core groups a single-member
+      #    group with no comma at all (a genuine grouped PR slips through), and
+      #    the group here has no `patterns:` filter, so it captures nearly
+      #    every routine npm bump — comma-blocking almost all of them.
+      #    `dependency-group` (below) is the field the action ships specifically
+      #    to answer "was this grouped", not a proxy for it.
+      # 2. `!startsWith(previous-version, '0.')` is a negated positive
+      #    assertion, and `startsWith('', '0.')` is FALSE — so `previous-version`
+      #    being empty made this condition TRUE, i.e. it failed OPEN on exactly
+      #    the metadata gap it existed to guard against. Needs an explicit
+      #    non-empty check first.
+      # 3. Excluding `oxfmt`/`oxlint` from the dependabot.yml group (so a
+      #    formatter/linter bump would arrive solo, comma-blocked into a human
+      #    read) backfired for oxlint specifically: oxlint is >=1.0, so a solo
+      #    oxlint PR is ungrouped, has no comma, and clears the version gate —
+      #    satisfying every remaining condition and auto-merging unread, which
+      #    is the exact outcome that exclusion was meant to prevent. Grouping
+      #    is not a safety mechanism this workflow can lean on either way; the
+      #    formatter/linter must be named explicitly, below.
       - name: Enable auto-merge for patch and minor updates
         if: >-
           steps.meta.outputs.package-ecosystem != 'github-actions' &&
           (steps.meta.outputs.update-type == 'version-update:semver-patch' ||
-           steps.meta.outputs.update-type == 'version-update:semver-minor')
+           steps.meta.outputs.update-type == 'version-update:semver-minor') &&
+          steps.meta.outputs.dependency-group == '' &&
+          steps.meta.outputs.previous-version != '' &&
+          !startsWith(steps.meta.outputs.previous-version, '0.') &&
+          !contains(steps.meta.outputs.dependency-names, 'oxfmt') &&
+          !contains(steps.meta.outputs.dependency-names, 'oxlint')
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ github.token }}
 
+      # Known gap, left open rather than half-fixed: this also blocks a SECURITY
+      # patch for a pre-1.0 dependency (5 of package.json's entries, including
+      # @anthropic-ai/sdk). fetch-metadata's alert-state/ghsa-id outputs, which
+      # could carve out that case, require `alert-lookup: true` — which itself
+      # requires a PAT or GitHub App token, not the ambient `github.token` this
+      # workflow uses everywhere else. Adding that credential is a real decision
+      # (a new secret, a new trust boundary on a `contents: write`,
+      # `pull_request_target` job) and does not belong in a bug-fix PR.
       - name: Explain why auto-merge was not enabled
         if: >-
           steps.meta.outputs.update-type == 'version-update:semver-major' ||
-          steps.meta.outputs.package-ecosystem == 'github-actions'
+          steps.meta.outputs.package-ecosystem == 'github-actions' ||
+          steps.meta.outputs.dependency-group != '' ||
+          steps.meta.outputs.previous-version == '' ||
+          startsWith(steps.meta.outputs.previous-version, '0.') ||
+          contains(steps.meta.outputs.dependency-names, 'oxfmt') ||
+          contains(steps.meta.outputs.dependency-names, 'oxlint')
         # NAMES goes through `env:` rather than being interpolated into the
         # script. `${{ }}` is substituted before bash parses the line, so a
         # metacharacter arriving in that output would be executed by this
@@ -86,9 +115,14 @@ jobs:
           NAMES: ${{ steps.meta.outputs.dependency-names }}
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
           ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+          GROUP: ${{ steps.meta.outputs.dependency-group }}
         run: |
           {
             echo "### Left for a human"
             echo
             echo "\`$NAMES\` ($ECOSYSTEM, $UPDATE_TYPE) was not auto-merged."
+            if [ -n "$GROUP" ]; then
+              echo
+              echo "Reason: grouped as \`$GROUP\` — a version gate on a group can only inspect one arbitrary member."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
