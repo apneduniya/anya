@@ -175,6 +175,48 @@ Application layout — **built** vs *planned*:
   `recordOutboundMessage`, the latter attributing Anya's own replies to `ANYA_CONTACT_JID` (a
   synthetic JID: the port exposes no self-identity, and the bot's real JID is a phone number
   nothing here needs to store) so `agent/history.ts` shows a conversation rather than a monologue.
+  **Fixed 2026-08-22, plan 0009 Phase 1, a real production incident**: an operator @-mentioned Anya
+  directly in the Main Chapter Group ("remember this @196001486884935") and she never replied —
+  root-caused to `isMentioned` (`normalise.ts`) reading 1:1 from zaileys' own `isTagMe`, which
+  compares only `selfJid` (phone-JID form) against each raw mention — structurally unable to match
+  a mention in `@lid` form, WhatsApp's privacy-preserving pseudonym address space introduced by its
+  2024 LID migration, distinct from and never translatable to the phone-JID space by string
+  normalization alone. Confirmed via `messages.raw_payload` (`isTagMe: false` despite an
+  unambiguous tag) and corroborated by an independently-filed, structurally identical bug against a
+  *different* WhatsApp bot framework (OpenClaw #11758) — a general Baileys-ecosystem pitfall, not a
+  zaileys quirk. `transport/zaileys/index.ts`'s `client.on("connect", ...)` now captures both
+  `me.id` (`selfJid`) and `me.lid` (`selfLid`, present on the connect event's own `Contact`-shaped
+  payload but never exposed on the per-message `MessageContext` zaileys hands to
+  `client.on("message", ...)` — has to be captured once at connect time and threaded through,
+  falling back to a live `client.pnToLid()` call mirroring the already-proven `#54`
+  `group_participants` precedent when `me.lid` is absent), into module-level state read fresh on
+  every message. `normalise.ts`'s `toInboundMessage` gained a third, defaulted parameter
+  (`selfIdentity`) and computes `isMentioned` as `ctx.isTagMe ||` a normalized-set membership check
+  against both `selfJid` and `selfLid` — a *set*, not a single `mentions.includes(selfLid)` check,
+  after a review pass caught that zaileys' own mention array is already `lidMap`-substituted (raw
+  lid → phone JID, when a mapping happens to exist), so a lid-form mention isn't guaranteed to
+  *stay* lid-form by the time it's read; `ctx.isTagMe` is kept in the OR as belt-and-suspenders
+  against exactly that uncertainty. Normalization here (`normalizeJidLike`, a small local
+  device-suffix strip, `<user>:<device>@<domain>` → `<user>@<domain>`) is a **within**-address-space
+  operation — the same one zaileys' own `isTagMe` already performs via `jidNormalizedUser` for the
+  phone-JID case — never the cross-space translation that structurally cannot be done without a
+  live lookup; a first draft of this fix's own doc mistakenly conflated the two and claimed
+  normalization was unnecessary, corrected before any code shipped. Reimplemented locally rather
+  than importing baileys' own `jidNormalizedUser` directly, since `baileys` is zaileys' transitive
+  dependency, not this repo's own (AGENTS.md's "do not add a dependency without recording why").
+  Live-verified the same day, on the real production AKM group: the adjacent reply-quote-to-Anya
+  mechanism (a structurally similar lid-aware check, `resolveReplied`'s own `Sa()`, already checking
+  both `selfJid` and `selfLid` inside zaileys — never broken, just never previously observed live)
+  correctly engaged its classifier for a real reply-quote targeting one of Anya's own `@lid`-attributed
+  messages — `journalctl`'s `"agent: reply-to-Anya rule evaluated"` line, `triggered: false` because
+  the classifier correctly judged a bare "yo" too generic to warrant a turn, not because the
+  mechanism failed to engage. Same-sender continuation (`isContinuationOfAnyaReply`) was confirmed
+  unaffected by this whole bug class — it compares `messages.senderJid` between two stored rows,
+  never Anya's own identity, and a direct production query found 0 of 5,357 stored messages ever
+  had a `@lid`-form `sender_jid`. Full investigation, the 13-row best-to-worst scenario matrix, and
+  the explicitly-scoped-out Phase 2 (resolving *other* people's `@lid` mentions to names, for
+  readability — a separate, larger feature, deliberately not bundled with this fix) are
+  `docs/plans/0009-lid-mention-and-identity-resolution.md`.
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
   both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
   catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and

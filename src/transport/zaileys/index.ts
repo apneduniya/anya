@@ -148,13 +148,35 @@ export function createZaileysTransport(
     for (const handler of stateHandlers) handler(next);
   }
 
+  /**
+   * Anya's own identity in both address spaces — plan 0009 §5. `selfJid` is
+   * captured for this purpose only (§2.3's header note on `toQuotedMessage`
+   * not needing one still holds; this is a separate, new use). `selfLid` is
+   * what `isTagMe` (`normalise.ts`'s `toInboundMessage`) needs and zaileys'
+   * own `MessageContext` never exposes — captured here, the one place this
+   * codebase is allowed to read a raw `Contact`-shaped connect event
+   * (AGENTS.md rule 11 / ADR 0002).
+   */
+  let selfIdentity: { jid: string | null; lid: string | null } = { jid: null, lid: null };
+
   client.on("connect", ({ me }) => {
-    // No longer captured into module state — `toQuotedMessage` needs no
-    // `selfJid`. baileys resolves `fromMe: true` to its own live connected
-    // identity internally (`authState.creds.me.id`, read fresh inside its own
-    // socket layer), so threading a captured JID down to it was dead code,
-    // confirmed by reading `messages-send.js` directly.
-    log.info({ selfJid: me.id }, "transport: connected");
+    selfIdentity = { jid: me.id, lid: me.lid ?? null };
+    if (selfIdentity.lid === null) {
+      // Mirrors the #54 `group_participants` precedent exactly: a direct
+      // field first, a live cache-backed call as fallback, never a
+      // synchronous requirement — `isMentioned` degrades to `isTagMe` alone
+      // (plan 0009 §5 scenario 5) for any message handled before this
+      // resolves, or forever if it never does.
+      client
+        .pnToLid(me.id)
+        .then((resolved) => {
+          if (resolved !== null) selfIdentity = { ...selfIdentity, lid: resolved };
+        })
+        .catch((err: unknown) => {
+          log.warn({ err }, "transport: pnToLid fallback for our own identity failed");
+        });
+    }
+    log.info({ selfJid: me.id, selfLid: selfIdentity.lid }, "transport: connected");
     setState({ status: "connected", since: new Date() });
   });
 
@@ -277,7 +299,7 @@ export function createZaileysTransport(
 
     let message: InboundMessage | null;
     try {
-      message = toInboundMessage(parsed.data, ctx);
+      message = toInboundMessage(parsed.data, ctx, selfIdentity);
     } catch (cause) {
       const vendorError = toVendorError(cause, { event: "message" });
       log.error({ err: vendorError }, "transport: dropping a message that failed normalisation");
