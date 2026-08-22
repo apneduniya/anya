@@ -676,6 +676,70 @@ describe("startBrowserToolServer (live)", () => {
     }
   }, 30_000);
 
+  it("fails gracefully — not by throwing — when the context dies mid-turn, and heals on the next call", async () => {
+    // A real gap caught in code review of the fix above: an earlier version
+    // cached the acquired registry handle in a turn-local variable
+    // (`activeHandle`) for the rest of the turn. If the underlying context
+    // died in between two calls in the *same* turn — idle-reaped, or the
+    // Chromium process crashing out-of-band, exactly the case
+    // `context-registry.ts`'s own `context.on("close", ...)` listener
+    // exists to notice — every later call in that turn kept using the dead
+    // reference instead of falling back to "Nothing is open yet." Fixed by
+    // never caching: every lookup re-consults the registry. This test
+    // reproduces the death mid-turn directly via `evict` (the same effect
+    // an idle-reap or a crash has on the registry's own map) and proves the
+    // very next call in the same MCP session degrades gracefully, then
+    // proves a fresh `navigate` afterward heals it completely.
+    const scopeOwner = toJid("919876500189@s.whatsapp.net");
+    const server = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: scopeOwner,
+      asker: asker(scopeOwner),
+      turn: { kind: "dm", peerJid: scopeOwner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+      contextRegistry,
+    });
+    if (!server) throw new Error("expected a server");
+    const client = await connectClient(server.url);
+    try {
+      const navigated = await client.callTool({
+        name: "navigate",
+        arguments: { url: cookiePage.url },
+      });
+      expect(textOf(navigated)).toContain("first visit");
+
+      // Simulate the context dying mid-turn — an idle-reap or an
+      // out-of-band crash both remove the registry's entry exactly like
+      // this does.
+      await contextRegistry.evict(
+        browserProfileDir(baseDir, { kind: "private", ownerJid: scopeOwner }),
+      );
+
+      // The next call in this SAME MCP session (same `client`, same
+      // `server` — this is the exact scenario a turn-local cache would
+      // have masked) must degrade to the ordinary "nothing is open"
+      // message, never throw or hang.
+      const afterDeath = await client.callTool({
+        name: "read_page",
+        arguments: {},
+      });
+      expect(textOf(afterDeath)).toContain("Nothing is open");
+
+      // And it must actually heal — a fresh navigate relaunches cleanly
+      // rather than staying wedged.
+      const healed = await client.callTool({
+        name: "navigate",
+        arguments: { url: cookiePage.url },
+      });
+      expect(textOf(healed)).not.toContain("Nothing is open");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }, 30_000);
+
   it("keeps two different scopes' browser profiles fully separate", async () => {
     const scopeA = toJid("919876500184@s.whatsapp.net");
     const scopeB = toJid("919876500185@s.whatsapp.net");

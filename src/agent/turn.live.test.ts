@@ -32,6 +32,17 @@ const jids = {
 
 const log = createLogger({ level: "silent", pretty: false });
 
+// One shared instance, not one per `baseDeps()` call — `browserEnabled:
+// false` below means it's never actually acquired against, but each
+// construction still spins up its own (unref'd, harmless, but pointless)
+// idle-reap interval. Found in code review of the fix this backs.
+const browserContextRegistry = createBrowserContextRegistry({
+  clock: () => new Date(),
+  log,
+  idleTimeoutMs: 20 * 60_000,
+  maxConcurrentContexts: 5,
+});
+
 function baseDeps(
   sessionFactory: RunTurnDeps["sessionFactory"],
   overrides: Partial<RunTurnDeps> = {},
@@ -73,12 +84,7 @@ function baseDeps(
     // `tools/browser/server.live.test.ts`. `browserEnabled: false` means
     // this registry is constructed but never actually acquires a context.
     browserEnabled: false,
-    browserContextRegistry: createBrowserContextRegistry({
-      clock: () => new Date(),
-      log,
-      idleTimeoutMs: 20 * 60_000,
-      maxConcurrentContexts: 5,
-    }),
+    browserContextRegistry,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
     // Not under test here — this file's own live test suite is
@@ -157,6 +163,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await browserContextRegistry.closeAll();
   await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.close();
 });

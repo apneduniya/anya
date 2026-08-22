@@ -338,6 +338,31 @@ Application layout — **built** vs *planned*:
   failing with the exact real-world symptom, "Nothing is open... use navigate first," when run
   against the pre-fix code, and passing after) — the strongest evidence available short of the real
   WhatsApp conversation itself.
+
+  **Code review of that same fix, same day, caught two more real bugs it had introduced** — both
+  from one root cause: the first version cached the acquired registry handle in a turn-local
+  `activeHandle` variable, reasoning "avoid re-querying the registry on every call." Two things
+  broke because of that cache. First, if the underlying context died *mid-turn* — idle-reaped, or
+  the Chromium process crashing out-of-band, exactly what the registry's own `context.on("close",
+  ...)` listener exists to notice — every later browser-tool call in that same turn kept using the
+  now-dead reference instead of falling back to "Nothing is open yet," surfacing a raw Playwright
+  error (`browserContext.newPage: Target page, context or browser has been closed`) instead.
+  Second, and more ironic given what this whole fix exists to prevent: the registry's idle timer is
+  only supposed to be refreshed by real activity (every `peek`/`acquire` call touches it), but a
+  cached `activeHandle` meant only the *first* browser-tool call in a turn ever actually touched it
+  — a turn making several calls spread out near `idleTimeoutMinutes` apart could get idle-evicted
+  mid-turn despite being genuinely active the whole time, a milder recurrence of the exact bug this
+  file exists to close. Fixed by removing the cache entirely — `getActiveTabIndex`/
+  `setActiveTabIndex`/`existingContext`/`ensureContext` all re-consult
+  `input.contextRegistry.peek`/`acquire` on every single call rather than trusting a local variable
+  to still be accurate, since the registry's own `Map` lookup is cheap in-process work with no I/O,
+  so there was never a real performance reason for the cache in the first place. Live-verified: a
+  new test ("fails gracefully — not by throwing — when the context dies mid-turn, and heals on the
+  next call") simulates the mid-turn death directly via `evict` and confirms both halves — the very
+  next call in the same MCP session degrades to the ordinary message rather than throwing, and a
+  fresh `navigate` afterward heals cleanly. Confirmed this test actually catches the regression by
+  running it against the pre-review-fix code first (it fails with the raw Playwright error above)
+  before confirming it passes after.
 - **`src/embeddings/`** (ADR 0014) - the `Embedder` port, one method (`embed`), 512 dimensions
   (`EMBEDDING_DIMENSIONS`, chosen over the model's 1,536 default to bound Neon's free-tier storage
   cost — changing it invalidates every stored vector). `openai/` is the only real adapter
