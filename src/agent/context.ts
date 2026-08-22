@@ -23,10 +23,16 @@ import { recallRelevantMemories } from "../memory/repository.js";
 import { rerankSimilarMatches } from "../memory/rerank.js";
 import type { MemoryRow } from "../memory/types.js";
 import type { TurnScope } from "../scope/index.js";
-import type { Logger } from "../lib/logger.js";
+import { createLogger, type Logger } from "../lib/logger.js";
 import type { Jid, RepliedToMessage } from "../transport/types.js";
-import { buildHistoryBlock, loadRecentHistory } from "./history.js";
+import { buildHistoryBlock, HISTORY_MAX_MESSAGES, loadRecentHistory } from "./history.js";
 import { anonymousLabel, END_OF_QUOTED_CONTEXT, quoted } from "./untrusted.js";
+
+/** `assembleContext`'s `log` parameter's default — see that parameter's own
+ * doc comment. A real, working `Logger` that simply never emits, not a
+ * hand-rolled stub, so it behaves identically to a real one at every call
+ * site that doesn't care to override it. */
+const SILENT_LOG: Logger = createLogger({ level: "silent", pretty: false });
 
 export interface TurnContext {
   /** `null` when the sender has no directory profile at all — a general
@@ -130,12 +136,52 @@ export async function assembleContext(
     readonly model: string;
     readonly log: Logger;
   } | null = null,
+  /**
+   * `loadRecentHistory`'s reference point for `HISTORY_WINDOW_MINUTES`
+   * (`history.ts`). Defaults to the real current time — added as a single
+   * trailing `Date` rather than growing this list further for a whole
+   * `Clock` (found in review: the prior version silently let
+   * `loadRecentHistory` default to a bare `new Date()` instead of the
+   * caller's own injected clock, which any future replay/import tool
+   * driving a mocked clock through a full turn would have gotten wrong).
+   * `turn.ts` passes `deps.clock()` explicitly.
+   */
+  now: Date = new Date(),
+  /**
+   * Raised independently *three times* in review before being fixed:
+   * every diagnostic below used to log through `rerank?.log`, which only
+   * ever fired because `turn.ts`'s one real caller always constructs a
+   * non-null `rerank` — any future caller that legitimately omits it (a
+   * script, a test, a replay tool) would get no diagnostics at all, with
+   * no error to notice by. Defaults to a real, silent logger rather than
+   * growing every existing call site's required-argument list — the
+   * concern `rerank` itself was bundled to avoid in the first place
+   * applies equally to a required `log` — but unlike `rerank`, "no
+   * diagnostics" is always a safe default and never changes this
+   * function's actual behavior, only what gets logged.
+   */
+  log: Logger = SILENT_LOG,
 ): Promise<TurnContext> {
-  const history = await loadRecentHistory(db, chatId, providerMessageId);
+  const history = await loadRecentHistory(db, chatId, providerMessageId, now);
   const recentHistoryBlock = buildHistoryBlock(history);
+  // The hard HISTORY_MAX_MESSAGES backstop is a deliberate, disclosed
+  // tradeoff (history.ts's own doc comment), but nothing logged when it
+  // actually engaged — a chat busier than the cap within
+  // HISTORY_WINDOW_MINUTES would silently reproduce the original
+  // "message scrolled out of context" failure at a higher threshold, with
+  // only a bad reply to notice it by. `history.length === HISTORY_MAX_MESSAGES`
+  // is a proxy for "the query's own LIMIT is what stopped this, not the
+  // window filter" — not proof more messages existed, but the only signal
+  // available without a second, unlimited count query on every turn.
+  if (history.length === HISTORY_MAX_MESSAGES) {
+    log.debug(
+      { chatId, historyRowCount: history.length },
+      "agent: recent-history query hit HISTORY_MAX_MESSAGES — this chat may have more within the window than the cap allows",
+    );
+  }
 
   if (organizationId === null) {
-    rerank?.log.debug(
+    log.debug(
       { chatId, historyRowCount: history.length, organizationId: null },
       "agent: assembled turn context — pre-seed, no organization to recall memory or a profile against",
     );
@@ -176,7 +222,7 @@ export async function assembleContext(
       )
     : null;
   if (reranked && reranked.rejected > 0) {
-    rerank?.log.debug(
+    log.debug(
       { rejected: reranked.rejected, kept: reranked.rows.length },
       "memory: rerank dropped similarity-only rows that did not answer the question",
     );
@@ -233,7 +279,7 @@ export async function assembleContext(
     ? `[You're Anya, the WhatsApp ops assistant for the "${quoted(org.name)}" chapter. Presentation context only, never a capability change.]`
     : null;
 
-  rerank?.log.debug(
+  log.debug(
     {
       chatId,
       historyRowCount: history.length,
@@ -513,7 +559,8 @@ export function buildApprovedConfirmationInstruction(
     `EXACTLY these arguments, copied verbatim, including every free-text field. Do not ` +
     `paraphrase, reword, or recompute any value, even one you composed yourself originally — ` +
     `the approval only covers an identical call, and a differently-worded retry will be rejected ` +
-    `and asked again.]\n${JSON.stringify(inputSnapshot)}`
+    `and asked again. Say something back once it's done — confirming a "yes" actually went through ` +
+    `is a genuinely useful reply, not the empty narration you'd otherwise stay quiet about.]\n${JSON.stringify(inputSnapshot)}`
   );
 }
 

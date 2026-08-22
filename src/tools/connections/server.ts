@@ -49,6 +49,7 @@ import {
   setConnectionScope,
 } from "../pipedream/repository.js";
 import { canWidenConnectionScope, isShareableConnectionScope } from "../pipedream/scope.js";
+import type { SyncResult } from "../pipedream/sync.js";
 
 export const CONNECTIONS_MCP_SERVER_NAME = "connections";
 
@@ -85,6 +86,18 @@ export interface ConnectionsToolServerInput {
    * work, since none of them ever sends a message. */
   readonly whatsapp: Pick<WhatsAppTransport, "send"> | null;
   readonly log: Logger;
+  /** Injected, not imported from `pipedream/sync.js` directly — this file's
+   * own header comment establishes that pattern precisely so a real network
+   * call (a token mint plus a live `tools/list`) never runs inside a test
+   * that only wants to prove this server's routing/authorization logic.
+   * `agent/turn.ts` is the one real caller and passes the actual
+   * `refreshAppToolCache` (curried over its own injected `Clock`). */
+  readonly refreshAppToolCache: (
+    db: Db,
+    config: PipedreamConfig,
+    appSlug: string,
+    log: Logger,
+  ) => Promise<SyncResult>;
 }
 
 const scopeTargetSchema = z.discriminatedUnion("kind", [
@@ -203,6 +216,65 @@ export async function startConnectionsToolServer(
         appSlug,
         connectorJid: callerJid,
       });
+      // Best-effort, fire-and-forget, never awaited or allowed to roll back
+      // the connection: real production incident, 2026-08-22 — two Gmail
+      // connections existed for over a day with every one of their tools
+      // permanently unmounted, because `pipedream_tool_cache` had no row for
+      // `gmail` and nothing had ever called `refreshAppToolCache` for it (no
+      // script, no scheduled job, nothing run on connect). This closes the
+      // gap at its source instead of relying on an operator remembering to
+      // run `pnpm sync:pipedream-tools` after the fact. A failure here changes
+      // nothing about the connect flow that already succeeded — it just
+      // leaves this app's tools in the same unmounted state they'd have been
+      // in before this existed, not a new failure mode.
+      //
+      // Disclosed, harmless, found in review: if the connect flow itself
+      // fails after this fires and rolls back via `deleteConnection` below,
+      // this refresh can still complete afterward and write a real
+      // `pipedream_tool_cache` row for that app slug — a cache entry for an
+      // app with no active connection referencing it anymore. Genuinely
+      // inert: `resolveSessionTools` only ever reads this cache for an app
+      // that has an active connection (`loadActiveConnections`), so an
+      // orphaned row is never read by anything. Not reconciled on purpose —
+      // there's no behavior to fix, only unused data to eventually not have.
+      //
+      // One retry after a short delay (found in review: the original version
+      // was a single unretried attempt, and this exact call is the thing a
+      // transient Pipedream 5xx/rate-limit would silently defeat, reproducing
+      // the incident this exists to fix). Still no rollback and no further
+      // retry on a second failure — `pnpm sync:pipedream-tools` remains the
+      // real backstop for whatever this can't self-heal.
+      //
+      // Two disclosed, accepted inefficiencies, found in review, neither
+      // fixed here: this mints its own Pipedream token independently of the
+      // one `input.mintPipedreamToken` mints moments later for
+      // `createConnectToken` (two, sometimes three with the retry,
+      // concurrent client-credentials mints where one could in principle be
+      // shared); and this fires unconditionally even for a misspelled
+      // `appSlug` never validated against Pipedream's real catalog, wasting
+      // a mint+list round trip on a connection that will never work anyway.
+      // Both are pure cost/latency, never correctness, and both are now
+      // lower-stakes than when first found: `tools/pipedream/account-
+      // source.ts`'s own self-heal (added the same review round) means the
+      // real per-turn read path no longer depends on this call succeeding
+      // at all.
+      void input
+        .refreshAppToolCache(db, input.pipedream, appSlug, log)
+        .catch(async (firstErr: unknown) => {
+          log.warn(
+            { err: firstErr, appSlug, connectionId: connection.id },
+            "connections: connect_app's tool-cache refresh failed once — retrying after a short delay",
+          );
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          return input.refreshAppToolCache(db, input.pipedream, appSlug, log);
+        })
+        .catch((err: unknown) => {
+          log.error(
+            { err, appSlug, connectionId: connection.id },
+            "connections: connect_app's tool-cache refresh failed twice — giving up; " +
+              "run `pnpm sync:pipedream-tools` to retry by hand",
+          );
+        });
       try {
         const token = await input.mintPipedreamToken(input.pipedream);
         const connectToken = await input.createConnectToken(

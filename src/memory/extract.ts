@@ -254,6 +254,20 @@ export interface ExtractTurnInput {
    * discarded, self-reported extraction is unaffected.
    */
   readonly organizationId: string | null;
+  /**
+   * `false` for `handle-message.ts`'s `alwaysExtract` path only — an
+   * admitted-but-untriggered message never produces a reply, so there is no
+   * message to attach `describeExtraction`'s supersede notice to at all.
+   * Found in review, 2026-08-22: without this, a fact stated in that shape
+   * of message could silently overwrite a stored one with nobody ever told
+   * — the exact "fabricated correction destroys a true row unnoticed"
+   * failure plan 0001 P1 already fixed for shared rows, recurring here for
+   * every row regardless of sharing. Reuses that same soft-supersede
+   * mechanism (kept, not overwritten) rather than adding a second one.
+   * `undefined`/`true` (every other caller, all of which go through a real
+   * reply) keeps today's hard-supersede-by-default behaviour unchanged.
+   */
+  readonly allowSupersede?: boolean;
 }
 
 /**
@@ -443,15 +457,22 @@ export async function extractMemoriesFromTurn(
     let supersede: { id: string; allowedSupersedeIds: ReadonlySet<string> } | undefined;
     if (targetId !== null) {
       const grants = (await loadGrantsFor(db, "memory", [targetId])).get(targetId);
-      if (grants && grants.length > 0) {
+      const isShared = grants !== undefined && grants.length > 0;
+      // `input.allowSupersede === false` joins the shared-row check above as
+      // a second, independent reason to keep both rather than overwrite —
+      // see this input field's own doc comment.
+      if (isShared || input.allowSupersede === false) {
         kept.push({
           keptId: targetId,
           keptContent: byId.get(targetId)?.content ?? "",
           newContent: candidate.content,
+          reason: isShared ? "shared" : "no-reply-path",
         });
         deps.log.info(
-          { memoryId: targetId, senderJid: input.senderJid },
-          "memory: not superseding a shared row — keeping both and surfacing the contradiction",
+          { memoryId: targetId, senderJid: input.senderJid, isShared },
+          isShared
+            ? "memory: not superseding a shared row — keeping both and surfacing the contradiction"
+            : "memory: not superseding — this extraction has no reply to surface the change through",
         );
       } else {
         supersede = { id: targetId, allowedSupersedeIds: existingIds };
@@ -547,6 +568,19 @@ export interface KeptContradiction {
   readonly keptId: string;
   readonly keptContent: string;
   readonly newContent: string;
+  /**
+   * Why this wasn't superseded — `"shared"` (the original reason, a row
+   * with active grants) or `"no-reply-path"` (`allowSupersede: false`,
+   * `handle-message.ts`'s `alwaysExtract` — no reply exists to surface a
+   * supersede notice through at all). Added in review after `kept` gained
+   * a second cause: `describeExtraction` (`agent/turn.ts`) previously had
+   * only one hardcoded explanation ("because that one has been shared with
+   * others"), which would have been actively wrong for this reason had
+   * anything ever rendered it — currently nothing does, since
+   * `alwaysExtract`'s outcome is never surfaced through a reply, but this
+   * closes the latent trap for the next caller that does both at once.
+   */
+  readonly reason: "shared" | "no-reply-path";
 }
 
 export interface ExtractionOutcome {

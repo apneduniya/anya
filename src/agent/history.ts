@@ -27,11 +27,38 @@ import { contacts, messages } from "../db/schema.js";
 import type { MessageKind } from "../transport/types.js";
 import { anonymousLabel, END_OF_QUOTED_CONTEXT, quoted } from "./untrusted.js";
 
-/** Generous enough to give real conversational continuity without bloating
- * the prompt — `buildSystemPrompt`'s own doc comment on keeping layer 2
- * short applies to persona content, not this, but the same instinct (don't
- * let one input balloon the whole prompt) still argues for a real cap. */
-export const HISTORY_MESSAGE_LIMIT = 10;
+/**
+ * A flat `LIMIT 10` (the sole cap this used to be) has a real, confirmed
+ * failure mode: in a genuinely busy group, 10 messages can cover well under
+ * an hour. Found live, 2026-08-22 — a real fact-bearing message ("gdg, u
+ * remember this or forgot??") scrolled out of history in 53 minutes behind
+ * ~19 unrelated messages, so by the time Anya was actually triggered she had
+ * no way to see it at all; her reply ("what did you actually want to know?")
+ * was genuine ignorance, not evasion.
+ *
+ * The fix is a hybrid, not a bigger flat number: `HISTORY_MIN_MESSAGES` is
+ * the same unconditional baseline the old constant provided (a brand-new or
+ * quiet chat still always sees its last 10, however old), and
+ * `HISTORY_WINDOW_MINUTES` lets a chat that has genuinely been busy recently
+ * look back further than a flat count would allow — without letting an
+ * always-on-busy chat's window grow unbounded, which is what
+ * `HISTORY_MAX_MESSAGES` backstops. This is "dynamic" in the sense that asks
+ * for it: how far back Anya can see now depends on how much has actually
+ * happened recently in *this* chat, not a single number tuned for one
+ * activity level and wrong for every other.
+ */
+export const HISTORY_MIN_MESSAGES = 10;
+/** How far back "busy" reaches, in minutes — see `HISTORY_MIN_MESSAGES`'s
+ * doc comment. Chosen to comfortably cover the incident that motivated this
+ * (53 minutes), not tuned finer than that single data point yet. */
+export const HISTORY_WINDOW_MINUTES = 60;
+/** Hard backstop regardless of how busy a chat has been — same "never trust
+ * an activity signal to bound cost on its own" posture `enforceExpression-
+ * Budget` already takes elsewhere. Generous enough that a genuinely busy
+ * hour is usually captured whole; a chat busier than this in an hour still
+ * only pays for `HISTORY_MAX_MESSAGES` worth of context, not an unbounded
+ * amount. */
+export const HISTORY_MAX_MESSAGES = 40;
 
 /** Longer messages get truncated in the history view — the full text is
  * still what the model responds to when it's the *current* message; this
@@ -78,17 +105,24 @@ function displayBody(kind: string, body: string): string {
 }
 
 /**
- * The last `HISTORY_MESSAGE_LIMIT` messages in this chat, oldest first,
- * excluding the triggering message itself when it's already identifiable
- * (`excludeProviderMessageId` — `null` when the vendor gave no stable id,
- * in which case the current message may appear once at the tail of its own
- * history; a minor, harmless duplication, not worth a fragile heuristic to
- * avoid it).
+ * Between `HISTORY_MIN_MESSAGES` and `HISTORY_MAX_MESSAGES` messages in this
+ * chat, oldest first, excluding the triggering message itself when it's
+ * already identifiable (`excludeProviderMessageId` — `null` when the vendor
+ * gave no stable id, in which case the current message may appear once at
+ * the tail of its own history; a minor, harmless duplication, not worth a
+ * fragile heuristic to avoid it).
+ *
+ * `now` defaults to the real current time and is only ever overridden in
+ * tests — `HISTORY_WINDOW_MINUTES`'s cutoff has to be computed against
+ * *some* reference point, and threading a real clock through here (rather
+ * than a bare `new Date()` inline) is what makes that cutoff testable
+ * without a live wall-clock race.
  */
 export async function loadRecentHistory(
   db: Db,
   chatId: string,
   excludeProviderMessageId: string | null,
+  now: Date = new Date(),
 ): Promise<readonly RecentMessage[]> {
   const rows = await db
     .select({
@@ -97,6 +131,7 @@ export async function loadRecentHistory(
       kind: messages.kind,
       body: messages.body,
       sentAt: messages.sentAt,
+      createdAt: messages.createdAt,
       providerMessageId: messages.providerMessageId,
     })
     .from(messages)
@@ -119,10 +154,50 @@ export async function loadRecentHistory(
           )
         : eq(messages.chatId, chatId),
     )
-    .orderBy(desc(messages.sentAt))
-    .limit(HISTORY_MESSAGE_LIMIT);
+    // `createdAt`, not `sentAt` — found in review, correcting an
+    // inconsistency the previous round's own clock-skew fix left behind.
+    // That round moved the *window filter* below onto `createdAt` but left
+    // this `ORDER BY`/`LIMIT` on `sentAt`, which meant the two could
+    // disagree about which rows even reach the filter: a message delivered
+    // late (offline queue flush, a delayed device) has an old `sentAt` but
+    // a recent `createdAt`, and if enough *other* messages had a newer
+    // `sentAt` in the meantime, the `LIMIT` below would exclude it from the
+    // result set entirely before the createdAt-based filter ever saw it —
+    // reproducing the exact "recent message invisible to Anya" failure this
+    // feature exists to fix, via the opposite direction of clock skew.
+    // `createdAt` throughout is what `transport/repository.ts`'s own
+    // `loadLastOutboundRun`/`isContinuationOfAnyaReply` already do for the
+    // identical reason — this brings `orderBy` in line with the filter
+    // instead of introducing a second, disagreeing definition of "recent."
+    // In the overwhelmingly common case (no skew) this changes nothing
+    // observable: `sentAt` and `createdAt` are near-identical for a message
+    // recorded moments after it was sent.
+    .orderBy(desc(messages.createdAt))
+    .limit(HISTORY_MAX_MESSAGES);
 
-  return rows.reverse();
+  // `rows` is newest-first. The first `HISTORY_MIN_MESSAGES` are kept
+  // unconditionally, however old — the same guarantee the old flat limit
+  // provided alone, so a quiet chat's behaviour is unchanged. Anything past
+  // that (up to the `HISTORY_MAX_MESSAGES` already applied by the query
+  // itself) is kept only if it's still inside the rolling window — the
+  // dynamic half: a chat that's genuinely been busy in the last
+  // `HISTORY_WINDOW_MINUTES` gets to look back further than 10 messages
+  // would reach, a quiet one doesn't pay for a window it didn't fill.
+  const cutoff = new Date(now.getTime() - HISTORY_WINDOW_MINUTES * 60_000);
+  // `createdAt` (this server's own insertion time), not `sentAt` (the
+  // vendor-reported, sender-device-clock-dependent timestamp) — found in
+  // review. `transport/repository.ts`'s `loadLastOutboundRun`/
+  // `isContinuationOfAnyaReply` already avoid `sentAt` for absolute-time
+  // reasoning for the identical reason: a delayed delivery or a sender's
+  // skewed device clock could put a genuinely-recent message's `sentAt`
+  // outside this window, silently reproducing the "message scrolled out
+  // of context" failure this feature exists to fix, via clock skew rather
+  // than raw message volume. Ordering above still uses `sentAt` (display
+  // order — a separate concern, and this codebase's existing convention
+  // for it, unchanged here).
+  const kept = rows.filter((row, i) => i < HISTORY_MIN_MESSAGES || row.createdAt >= cutoff);
+
+  return kept.reverse();
 }
 
 /**

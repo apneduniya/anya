@@ -262,6 +262,27 @@ const schema = z.object({
   }),
 
   /**
+   * `memory/extract.ts`'s classifier normally only ever runs on the one
+   * message that actually triggered a turn (`agent/turn.ts`'s call site) —
+   * which means anything said in a message that never triggers Anya at all
+   * (no mention, no name-keyword, relevance/continuation off or missed) is
+   * never even considered for extraction, gone the moment it scrolls out of
+   * `history.ts`'s window. Confirmed as a real gap 2026-08-22: a real
+   * meeting time and a real ticket-launch time were only captured because
+   * the messages stating them happened to also trigger a turn; nothing
+   * guarantees that in general.
+   *
+   * Off by default, same reasoning as `relevance`/`continuation` above and
+   * for the identical cost concern: this runs the extraction classifier on
+   * *every* incoming message in every chat, not just triggered ones — a real,
+   * standing per-message cost a busy chapter group should opt into
+   * deliberately, not inherit silently on upgrade.
+   */
+  alwaysExtract: z.object({
+    enabled: bool.default(false),
+  }),
+
+  /**
    * Human-like multi-bubble texting (`agent/bubble-marker.ts`,
    * `agent/handle-message.ts`): splitting a reply into several short WhatsApp
    * messages, paced with a typing indicator between them, the way a person
@@ -636,6 +657,9 @@ function read(env: NodeJS.ProcessEnv) {
       sameSenderWindowMinutes: env.ANYA_CONTINUATION_SAME_SENDER_WINDOW_MINUTES,
       replyToAnyaEnabled: env.ANYA_CONTINUATION_REPLY_TO_ANYA_ENABLED,
       replyToAnyaThreshold: env.ANYA_CONTINUATION_REPLY_TO_ANYA_THRESHOLD,
+    },
+    alwaysExtract: {
+      enabled: env.ANYA_ALWAYS_EXTRACT_ENABLED,
     },
     multiBubble: {
       enabled: env.ANYA_MULTI_BUBBLE_ENABLED,

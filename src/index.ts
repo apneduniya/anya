@@ -16,6 +16,7 @@ import { computeNextAutomationWake, runSchedulerTick } from "./scheduler/tick.js
 import { createSchedulerWaker, type SchedulerWaker } from "./scheduler/waker.js";
 import { createR2AttachmentStore, isR2Configured } from "./attachments/r2.js";
 import { mintAccessToken } from "./tools/pipedream/client.js";
+import { refreshAppToolCache } from "./tools/pipedream/sync.js";
 import { createPipedreamAccountSource } from "./tools/pipedream/account-source.js";
 import { createRockyProxy, resolveDefaultProvider } from "./agent/rocky/index.js";
 import {
@@ -414,7 +415,14 @@ async function start({
       }
     : null;
   const mcpAccountSource = pipedreamConfig
-    ? createPipedreamAccountSource(pipedreamConfig, mintAccessToken, config.nodeEnv, log)
+    ? createPipedreamAccountSource(
+        pipedreamConfig,
+        mintAccessToken,
+        refreshAppToolCache,
+        systemClock,
+        config.nodeEnv,
+        log,
+      )
     : null;
 
   // The scheduler: a coarse poll as the durability net (unchanged cadence —
@@ -563,6 +571,7 @@ async function start({
     multiBubbleEnabled: config.multiBubble.enabled,
     bubbleDelayMultiplier: config.multiBubble.delayMultiplier,
     scheduleWaker,
+    alwaysExtractEnabled: config.alwaysExtract.enabled,
   };
 
   transport.onMessage((message) => {

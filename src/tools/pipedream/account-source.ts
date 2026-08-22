@@ -22,6 +22,7 @@
  */
 import type { McpServerConfig } from "@rocky-proxy/sdk";
 import type { Db } from "../../db/index.js";
+import type { Clock } from "../../lib/time.js";
 import type { Logger } from "../../lib/logger.js";
 import { qualifyMcpTool } from "../../agent/capabilities.js";
 import type { Asker, TurnScope } from "../../scope/types.js";
@@ -39,6 +40,7 @@ import {
   resolveConnectionScope,
   type ConnectionScopeRow,
 } from "./scope.js";
+import type { SyncResult } from "./sync.js";
 import { classifyPipedreamTool, type PipedreamToolAnnotations } from "./tool-classification.js";
 
 /** One connection's data, already loaded from the database by the caller
@@ -142,13 +144,34 @@ const EMPTY_SESSION_TOOLS: SessionToolConfig = {
  * composition root (`src/index.ts`), with whatever config/secrets it needs
  * closed over. Nothing downstream of this ever sees a `PipedreamConfig`,
  * a bearer token, or `NODE_ENV`.
+ *
+ * `refreshAppToolCache`/`clock` follow `mintToken`'s own existing DI
+ * pattern (injected, not imported from `sync.js` directly) rather than a
+ * new exception to it.
  */
 export function createPipedreamAccountSource(
   config: PipedreamConfig,
   mintToken: (config: PipedreamConfig) => Promise<string>,
+  refreshAppToolCache: (
+    db: Db,
+    clock: Clock,
+    config: PipedreamConfig,
+    appSlug: string,
+    log: Logger,
+  ) => Promise<SyncResult>,
+  clock: Clock,
   nodeEnv: string,
   log: Logger,
 ): McpAccountSource {
+  // Scoped to this one constructed instance (created once, at boot, per
+  // deployment) rather than module-global — persists for the process's
+  // whole lifetime, same reasoning `message-volume.ts`'s in-memory
+  // cooldown state already documents for the identical tradeoff (resets
+  // on restart, not shared across instances — disclosed, not a hard
+  // guarantee). See the self-heal loop below for why this exists.
+  const lastHealAttemptAt = new Map<string, number>();
+  const HEAL_COOLDOWN_MS = 5 * 60_000;
+
   return {
     async resolveSessionTools(
       db: Db,
@@ -172,17 +195,110 @@ export function createPipedreamAccountSource(
         );
         if (activeConnections.length > 0) {
           token = await mintToken(config);
+
+          // Load every *distinct app's* cached tools, concurrently (found in
+          // review: an earlier version loaded them one at a time, a real
+          // latency regression on this hot per-turn path for no benefit).
+          const distinctAppSlugs = [...new Set(activeConnections.map((c) => c.appSlug))];
+          const toolsByAppSlug = new Map<
+            string,
+            readonly { toolName: string; annotations: PipedreamToolAnnotations | null }[]
+          >(
+            await Promise.all(
+              distinctAppSlugs.map(
+                async (appSlug) => [appSlug, await loadCachedTools(db, appSlug)] as const,
+              ),
+            ),
+          );
+
+          // Self-heal an empty cache — without this, a connection's tools
+          // stay permanently unmounted for as long as it takes one of three
+          // *out-of-band* mechanisms (connect_app's own refresh, the
+          // 6-hourly systemd timer, an operator running
+          // `pnpm sync:pipedream-tools` by hand) to catch up. This is the
+          // one path every connection's tools are actually resolved
+          // through, so healing here removes the *need* for the other
+          // three to be perfect.
+          //
+          // **Fire-and-forget, never awaited — rewritten in review after an
+          // earlier, awaited version added up to 4 real seconds of latency
+          // to every reply for any turn touching an empty-cache app.** That
+          // version's own comment claimed a timed-out refresh "doesn't
+          // meaningfully delay the reply," which was simply wrong for a
+          // synchronous WhatsApp turn — this is the correction, not a
+          // disclosed tradeoff. This turn answers with whatever's already
+          // cached for these apps (nothing, for a freshly-empty one); a
+          // successful heal becomes visible starting with the *next* turn
+          // that calls `resolveSessionTools`, the same way `connect_app`'s
+          // own background refresh already works. Trading "may take one
+          // extra turn to show up" for "never adds real network latency to
+          // a reply" is the same contract this port already promises
+          // elsewhere ("must degrade this turn to no third-party tools,
+          // never fail the whole turn").
+          //
+          // Simplification this rewrite gets for free: no re-read is needed
+          // (nothing this turn waits on the heal's result), which also
+          // means no per-app try/catch is needed to stop a healing failure
+          // from reaching `resolveSessionTools`'s own outer try/catch —
+          // fire-and-forget code is structurally outside that call chain.
+          // Both existed as real, separately-reviewed fixes in the previous
+          // (awaited) version of this function; removed here because the
+          // restructure that fixes the latency problem removes the failure
+          // mode they were patching, not because either fix was wrong.
+          //
+          // Dedup by app slug (not by connection) and the cooldown both
+          // still matter here exactly as before: two connections to the
+          // *same* app must still not fire two concurrent background
+          // refreshes for it (still the same unique-constraint race a
+          // duplicate `refreshAppToolCache` call risked), and an app stuck
+          // empty for a real reason (a misspelled `appSlug`, an app that
+          // legitimately exposes zero tools, an outage) must still not
+          // retry a full mint-token-plus-`tools/list` round trip on every
+          // single future turn forever.
+          for (const appSlug of distinctAppSlugs) {
+            if (toolsByAppSlug.get(appSlug)?.length !== 0) continue;
+
+            const lastAttempt = lastHealAttemptAt.get(appSlug);
+            const attemptedAt = clock().getTime();
+            if (lastAttempt !== undefined && attemptedAt - lastAttempt < HEAL_COOLDOWN_MS) {
+              log.debug(
+                { appSlug, msSinceLastAttempt: attemptedAt - lastAttempt },
+                "pipedream account source: self-heal skipped — still within cooldown from a recent attempt",
+              );
+              continue;
+            }
+            lastHealAttemptAt.set(appSlug, attemptedAt);
+
+            // 4s bound is for the background attempt's own sake (never let
+            // one hung app tie up a timer forever), not for this turn's
+            // latency — this turn never waits on it either way.
+            void Promise.race([
+              refreshAppToolCache(db, clock, config, appSlug, log),
+              new Promise((_resolve, reject) =>
+                setTimeout(() => reject(new Error("self-heal refresh timed out after 4s")), 4000),
+              ),
+            ]).catch((refreshErr: unknown) => {
+              log.warn(
+                { err: refreshErr, appSlug },
+                "pipedream account source: background self-heal refresh failed or timed out",
+              );
+            });
+          }
+
           connections = await Promise.all(
-            activeConnections.map(async (connection) => ({
-              connectionId: connection.id,
-              appSlug: connection.appSlug,
-              connectorJid: connection.connectorJid,
-              scopes: await loadConnectionScopes(db, connection.id),
-              tools: (await loadCachedTools(db, connection.appSlug)).map((t) => ({
-                toolName: t.toolName,
-                annotations: t.annotations,
-              })),
-            })),
+            activeConnections.map(async (connection) => {
+              const cached = toolsByAppSlug.get(connection.appSlug) ?? [];
+              return {
+                connectionId: connection.id,
+                appSlug: connection.appSlug,
+                connectorJid: connection.connectorJid,
+                scopes: await loadConnectionScopes(db, connection.id),
+                tools: cached.map((t) => ({
+                  toolName: t.toolName,
+                  annotations: t.annotations,
+                })),
+              };
+            }),
           );
         }
       } catch (err: unknown) {

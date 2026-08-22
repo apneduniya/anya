@@ -45,6 +45,8 @@ import type { SessionFactory } from "./rocky/index.js";
 import { buildRetractInstruction, extractRetractMarker } from "./retract-marker.js";
 import { extractStickerMarker, buildStickerInstruction } from "./sticker-marker.js";
 import { buildBubbleInstruction, extractBubbleMarkers } from "./bubble-marker.js";
+import { buildNoActionInstruction } from "./no-action-instruction.js";
+import { buildReminderOfferInstruction } from "./reminder-offer-instruction.js";
 import {
   buildExpressionDirective,
   capEmojiDensity,
@@ -112,6 +114,7 @@ import {
 import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
 import { ambientWorkspaceScope } from "../workspace/scope.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
+import { refreshAppToolCache as refreshPipedreamAppToolCache } from "../tools/pipedream/sync.js";
 import type { McpAccountSource } from "../tools/accounts/types.js";
 import type { RepliedToMessage, WhatsAppTransport } from "../transport/types.js";
 
@@ -885,6 +888,8 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
         createConnectToken,
         whatsapp: deps.whatsapp,
         log: deps.log,
+        refreshAppToolCache: (db, config, appSlug, log) =>
+          refreshPipedreamAppToolCache(db, deps.clock, config, appSlug, log),
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -1219,6 +1224,11 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     buildStickerInstruction(),
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
+    // Always included, unconditionally — core rule 1 reinforcement, not a
+    // capability-gated or opt-in feature like the ones below it. See
+    // `no-action-instruction.ts`'s own doc comment for the real production
+    // messages that motivated this.
+    buildNoActionInstruction(),
     ...(deps.multiBubbleEnabled ? [buildBubbleInstruction()] : []),
     // Only for a turn that actually holds `use_shell`. Without this the
     // model reliably refuses to call `Bash` at all despite it being present
@@ -1226,6 +1236,9 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     // `buildShellInstruction`'s own doc comment for the full measurement and
     // for why the generic capability-summary line is not sufficient alone.
     ...(hasShellCapability ? [buildShellInstruction()] : []),
+    // Only when the automations tool server actually mounted this turn — no
+    // point telling the model to offer something it can't follow through on.
+    ...(automationsServer !== null ? [buildReminderOfferInstruction()] : []),
     ...(confirmationCheck?.classification === "approved"
       ? [
           buildApprovedConfirmationInstruction(
@@ -1261,6 +1274,8 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
       model: deps.confirmationClassifier.model,
       log: deps.log,
     },
+    deps.clock(),
+    deps.log,
   );
   // Resolved here, not inside buildTurnPrompt, which stays synchronous and pure
   // so it is testable without a transport. A throwing accessor must not lose the
@@ -1633,8 +1648,16 @@ function describeExtraction(
     );
   }
   for (const k of outcome.kept) {
+    // `reason` distinguishes why this wasn't superseded — see
+    // `KeptContradiction`'s own doc comment. `"no-reply-path"` is not
+    // actually reachable through this function today (`alwaysExtract`'s
+    // outcome never reaches a reply at all), but rendering the right text
+    // for it now, rather than always claiming "shared", closes a latent
+    // trap for a future caller that combines the two.
+    const why =
+      k.reason === "shared" ? "that one has been shared with others" : "of how it was recorded";
     parts.push(
-      `(Noted "${k.newContent}", but I've kept "${k.keptContent}" too rather than replacing it, because that one has been shared with others. Tell me which should stand.)`,
+      `(Noted "${k.newContent}", but I've kept "${k.keptContent}" too rather than replacing it, because ${why}. Tell me which should stand.)`,
     );
   }
 

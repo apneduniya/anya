@@ -30,7 +30,7 @@ import {
 import { createLogger } from "../../lib/logger.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
-import { startConnectionsToolServer } from "./server.js";
+import { startConnectionsToolServer, type ConnectionsToolServerInput } from "./server.js";
 
 const testLog = createLogger({ level: "silent", pretty: false });
 
@@ -83,6 +83,7 @@ async function startServerAs(
      * test has to null-check before reading `.sent`. */
     noTransport?: boolean;
     createConnectToken?: ReturnType<typeof fakeCreateConnectToken>;
+    refreshAppToolCache?: ConnectionsToolServerInput["refreshAppToolCache"];
   } = {},
 ) {
   const whatsapp = overrides.whatsapp ?? fakeWhatsapp();
@@ -96,6 +97,13 @@ async function startServerAs(
     createConnectToken: overrides.createConnectToken ?? fakeCreateConnectToken(),
     whatsapp: overrides.noTransport ? null : whatsapp,
     log: testLog,
+    // Fake, never a real Pipedream call — the whole point of this field
+    // being injected rather than imported directly (see the interface's own
+    // doc comment) is so a routing/authorization test like this one never
+    // triggers a real token mint + tools/list round trip.
+    refreshAppToolCache:
+      overrides.refreshAppToolCache ??
+      (async (_db, _config, appSlug) => ({ appSlug, toolCount: 0 })),
   });
   const client = new Client({
     name: "connections-gate-test",
@@ -173,6 +181,42 @@ describe("connect_app", () => {
       );
     expect(rows).toHaveLength(1);
     expect(rows[0]?.connectorJid).toBe(alice);
+  });
+
+  // Found missing in review: the retry-after-failure branch (server.ts's
+  // own comment on the fire-and-forget refresh) had zero coverage — every
+  // existing test's fake `refreshAppToolCache` always succeeds on the first
+  // call, so nothing here could have caught a future edit that broke the
+  // retry itself (e.g. swallowing the wrong error, never re-invoking it).
+  it("retries the tool-cache refresh once after a failure, and gives up after a second", async () => {
+    let calls = 0;
+    const failThenSucceed: ConnectionsToolServerInput["refreshAppToolCache"] = async (
+      _db,
+      _config,
+      appSlug,
+    ) => {
+      calls++;
+      if (calls === 1) throw new Error("simulated transient Pipedream failure");
+      return { appSlug, toolCount: 3 };
+    };
+    const { client } = await startServerAs(alice, { refreshAppToolCache: failThenSucceed });
+    await client.callTool({ name: "connect_app", arguments: { appSlug: "notion" } });
+
+    // The retry has a real ~2s delay (server.ts's own hardcoded backoff) —
+    // polled rather than a fixed sleep for the same "don't cry wolf on a
+    // slow CI box" reasoning `handle-message.live.test.ts`'s `flushUntil`
+    // already documents.
+    const deadline = Date.now() + 10_000;
+    while (calls < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(calls).toBe(2);
+
+    // A third call would mean it kept retrying past the documented "one
+    // retry, then give up" contract — wait past where a third would have
+    // to land if the logic regressed to retry indefinitely.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(calls).toBe(2);
   });
 
   it("never DMs a group, even mid-flow, and rolls back the row if the DM fails", async () => {

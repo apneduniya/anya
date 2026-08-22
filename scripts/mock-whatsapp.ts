@@ -70,6 +70,7 @@ import { createRockyProxy, resolveDefaultProvider } from "../src/agent/rocky/ind
 import { checkClassifierReadiness } from "../src/agent/classifier-readiness.js";
 import { runSchedulerTick } from "../src/scheduler/tick.js";
 import { mintAccessToken } from "../src/tools/pipedream/client.js";
+import { refreshAppToolCache } from "../src/tools/pipedream/sync.js";
 import { createPipedreamAccountSource } from "../src/tools/pipedream/account-source.js";
 import { createMessageVolumeTracker } from "../src/agent/message-volume.js";
 import { createChatMessageQueue } from "../src/agent/message-queue.js";
@@ -295,7 +296,14 @@ async function main(): Promise<void> {
       }
     : null;
   const mcpAccountSource = pipedreamConfig
-    ? createPipedreamAccountSource(pipedreamConfig, mintAccessToken, config.nodeEnv, log)
+    ? createPipedreamAccountSource(
+        pipedreamConfig,
+        mintAccessToken,
+        refreshAppToolCache,
+        systemClock,
+        config.nodeEnv,
+        log,
+      )
     : null;
 
   const messageQueue = createChatMessageQueue();
@@ -384,6 +392,7 @@ async function main(): Promise<void> {
     usageWarnThresholdFraction: config.usage.warnThresholdFraction,
     multiBubbleEnabled: config.multiBubble.enabled,
     bubbleDelayMultiplier: config.multiBubble.delayMultiplier,
+    alwaysExtractEnabled: config.alwaysExtract.enabled,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);
