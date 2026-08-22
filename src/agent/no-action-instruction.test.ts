@@ -25,4 +25,14 @@ describe("buildNoActionInstruction", () => {
     const instruction = buildNoActionInstruction();
     expect(instruction.toLowerCase()).toContain("date or time");
   });
+
+  it("scopes silence away from an ordinary DM reply, so 'ok cool' doesn't get judged as nothing to do", () => {
+    // Round 6 of review: this instruction's own examples are entirely
+    // group-shaped, but it applies to every turn including DMs, where
+    // handle-message.ts's own design treats almost every message as
+    // deserving a real reply.
+    const instruction = buildNoActionInstruction().toLowerCase();
+    expect(instruction).toContain("private one-on-one");
+    expect(instruction).toContain("ok cool");
+  });
 });

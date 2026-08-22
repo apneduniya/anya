@@ -40,6 +40,20 @@
  * try to prevent or that the model needs to know about, since it's
  * deterministic code the model doesn't control either way.
  *
+ * **DM scope, added in review**: this instruction's own motivating examples
+ * (announcement, third-party status update) are entirely group-shaped, but
+ * it's spliced into every turn's prompt unconditionally, DMs included —
+ * and `handle-message.ts`'s own DM design explicitly treats almost every
+ * DM message as deserving a real reply ("being ignored by a bot you were
+ * just talking to reads as broken" is that file's own reasoning for the
+ * DM rate-cap sending a notice rather than going dark). Without a DM
+ * carve-out, an ordinary "ok cool" in a DM risks being judged "nothing to
+ * do" under this instruction's own framing, reproducing the exact
+ * "Anya went silent on me" failure the DM design was written to avoid —
+ * on the one surface this instruction's examples don't describe. Added a
+ * paragraph naming DMs explicitly rather than leaving the scope to be
+ * inferred from group-only examples.
+ *
  * Deliberately just this instruction, not also a text-pattern backstop like
  * `enforceExpressionBudget`'s hard caps: those backstop a *quantity* judgment
  * (how many stickers, how much emoji) that's cheap to check mechanically.
@@ -60,6 +74,12 @@ export function buildNoActionInstruction(): string {
     `something addressed to a specific person who isn't you. When that's what happened, the right ` +
     `move is to send literally nothing — leave your reply completely empty. That's a complete, ` +
     `correct answer, not a gap you need to fill with an explanation.\n\n` +
+    `This is about being pulled into something that was never really addressed to you in the first ` +
+    `place — a group conversation you got CC'd into, not a real back-and-forth. In a private one-on-one ` +
+    `chat, almost everything someone says to you IS addressed to you, even a short "ok cool" or "haha ` +
+    `yeah" — that's an ordinary reply worth a real (maybe brief) reply back, not a case of "nothing to ` +
+    `do." Reach for silence in a DM only for the rare case that's genuinely like the group scenario — ` +
+    `something clearly not meant for you at all, like a stray forwarded message.\n\n` +
     `Do NOT write a message explaining that there's nothing for you to do. Announcing your own ` +
     `conclusion that no action is needed is itself an unwanted message — it cost someone a ` +
     `notification for content with zero information in it. For example, if someone posts "Registrations ` +
