@@ -234,6 +234,20 @@ export async function startConnectionsToolServer(
       // the incident this exists to fix). Still no rollback and no further
       // retry on a second failure — `pnpm sync:pipedream-tools` remains the
       // real backstop for whatever this can't self-heal.
+      //
+      // Two disclosed, accepted inefficiencies, found in review, neither
+      // fixed here: this mints its own Pipedream token independently of the
+      // one `input.mintPipedreamToken` mints moments later for
+      // `createConnectToken` (two, sometimes three with the retry,
+      // concurrent client-credentials mints where one could in principle be
+      // shared); and this fires unconditionally even for a misspelled
+      // `appSlug` never validated against Pipedream's real catalog, wasting
+      // a mint+list round trip on a connection that will never work anyway.
+      // Both are pure cost/latency, never correctness, and both are now
+      // lower-stakes than when first found: `tools/pipedream/account-
+      // source.ts`'s own self-heal (added the same review round) means the
+      // real per-turn read path no longer depends on this call succeeding
+      // at all.
       void input
         .refreshAppToolCache(db, input.pipedream, appSlug, log)
         .catch(async (firstErr: unknown) => {
