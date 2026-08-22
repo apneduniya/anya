@@ -21,7 +21,12 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
-import { contacts, organizations, pipedreamConnections, pipedreamToolCache } from "../../db/schema.js";
+import {
+  contacts,
+  organizations,
+  pipedreamConnections,
+  pipedreamToolCache,
+} from "../../db/schema.js";
 import { createLogger } from "../../lib/logger.js";
 import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
@@ -65,7 +70,9 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await handle.db.delete(pipedreamToolCache).where(eq(pipedreamToolCache.appSlug, appSlug));
-  await handle.db.delete(pipedreamConnections).where(eq(pipedreamConnections.organizationId, organizationId));
+  await handle.db
+    .delete(pipedreamConnections)
+    .where(eq(pipedreamConnections.organizationId, organizationId));
   await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.close();
 });

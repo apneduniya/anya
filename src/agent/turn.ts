@@ -1654,7 +1654,8 @@ function describeExtraction(
     // outcome never reaches a reply at all), but rendering the right text
     // for it now, rather than always claiming "shared", closes a latent
     // trap for a future caller that combines the two.
-    const why = k.reason === "shared" ? "that one has been shared with others" : "of how it was recorded";
+    const why =
+      k.reason === "shared" ? "that one has been shared with others" : "of how it was recorded";
     parts.push(
       `(Noted "${k.newContent}", but I've kept "${k.keptContent}" too rather than replacing it, because ${why}. Tell me which should stand.)`,
     );

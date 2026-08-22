@@ -307,10 +307,7 @@ afterAll(async () => {
   await handle.db
     .delete(memories)
     .where(
-      inArray(memories.subjectJid, [
-        alwaysExtractAdmittedSenderJid,
-        alwaysExtractOutsideSenderJid,
-      ]),
+      inArray(memories.subjectJid, [alwaysExtractAdmittedSenderJid, alwaysExtractOutsideSenderJid]),
     );
   // Messages are written by `recordInboundMessage` on every handled message
   // and now by `recordOutboundMessage` on every reply, so this file leaves
