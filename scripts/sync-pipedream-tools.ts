@@ -15,14 +15,17 @@
  * apps (`notion`, stale since 2026-08-13; `test_app`, a live-test artifact),
  * neither of them anything a real person had connected.
  *
- * This script is the operator-facing half of the fix (`connect_app` in
- * `tools/connections/server.ts` is the other half — it now refreshes an
- * app's cache itself the moment a first connection to it is made, so a newly
- * connected app doesn't depend on anyone remembering to run this). This
- * script covers the two things that per-connect hook can't:
- *   - apps connected *before* that fix shipped (exactly today's incident),
- *   - keeping an already-cached app from silently going stale forever if
- *     Pipedream changes what it exposes for it.
+ * This script is one of three parts of the fix. `connect_app` in
+ * `tools/connections/server.ts` refreshes an app's cache itself (with one
+ * retry) the moment a first connection to it is made, so a newly connected
+ * app doesn't depend on anyone remembering to run this. `deploy/anya-
+ * pipedream-sync.service`/`.timer` runs this script itself every 6 hours on
+ * a provisioned VM (wired into `scripts/provision-vm.sh`), so an
+ * already-cached app doesn't silently go stale forever if Pipedream changes
+ * what it exposes. This script is what an operator runs by hand for the one
+ * thing neither of those covers: apps connected *before* either fix shipped
+ * (exactly today's incident) or a deployment not running the systemd timer
+ * (Docker/host-mode local dev, or before a VM has been re-provisioned).
  *
  * Re-runnable by construction, like `backfill:embeddings` — `refreshAppToolCache`
  * always replaces its target app's cache wholesale, so running this twice in a

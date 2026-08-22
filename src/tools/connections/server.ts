@@ -227,14 +227,30 @@ export async function startConnectionsToolServer(
       // nothing about the connect flow that already succeeded — it just
       // leaves this app's tools in the same unmounted state they'd have been
       // in before this existed, not a new failure mode.
-      void input.refreshAppToolCache(db, input.pipedream, appSlug, log).catch(
-        (err: unknown) => {
+      //
+      // One retry after a short delay (found in review: the original version
+      // was a single unretried attempt, and this exact call is the thing a
+      // transient Pipedream 5xx/rate-limit would silently defeat, reproducing
+      // the incident this exists to fix). Still no rollback and no further
+      // retry on a second failure — `pnpm sync:pipedream-tools` remains the
+      // real backstop for whatever this can't self-heal.
+      void input
+        .refreshAppToolCache(db, input.pipedream, appSlug, log)
+        .catch(async (firstErr: unknown) => {
+          log.warn(
+            { err: firstErr, appSlug, connectionId: connection.id },
+            "connections: connect_app's tool-cache refresh failed once — retrying after a short delay",
+          );
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          return input.refreshAppToolCache(db, input.pipedream, appSlug, log);
+        })
+        .catch((err: unknown) => {
           log.error(
             { err, appSlug, connectionId: connection.id },
-            "connections: connect_app's best-effort tool-cache refresh failed — continuing",
+            "connections: connect_app's tool-cache refresh failed twice — giving up; " +
+              "run `pnpm sync:pipedream-tools` to retry by hand",
           );
-        },
-      );
+        });
       try {
         const token = await input.mintPipedreamToken(input.pipedream);
         const connectToken = await input.createConnectToken(

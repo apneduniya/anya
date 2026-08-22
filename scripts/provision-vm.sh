@@ -351,7 +351,8 @@ sudo -u "$DEPLOY_USER" bash -c "cd '$INSTALL_DIR' && pnpm db:migrate"
 #    installed units from silently drifting from what's checked in.
 echo "==> Installing systemd units"
 for unit in anya.service anya-health-check.service anya-health-check.timer \
-            anya-watchdog.service anya-watchdog.timer; do
+            anya-watchdog.service anya-watchdog.timer \
+            anya-pipedream-sync.service anya-pipedream-sync.timer; do
   cp "$INSTALL_DIR/deploy/$unit" "/etc/systemd/system/$unit"
   sed -i "s|__INSTALL_DIR__|$INSTALL_DIR|g; s|__DEPLOY_USER__|$DEPLOY_USER|g" "/etc/systemd/system/$unit"
 done
@@ -483,7 +484,7 @@ fi
 #    effective) start limit — leaving `systemctl status` blaming the rate
 #    limiter for a missing login.
 echo "==> Enabling units"
-systemctl enable anya.service anya-health-check.timer anya-watchdog.timer
+systemctl enable anya.service anya-health-check.timer anya-watchdog.timer anya-pipedream-sync.timer
 
 #    A re-provision of a LIVE box has to restart, and nothing here used to.
 #    `git reset --hard` + `pnpm build` replace dist/index.js on disk, but the
@@ -500,13 +501,13 @@ systemctl enable anya.service anya-health-check.timer anya-watchdog.timer
 #    they have read the pairing instructions, rather than racing into a WhatsApp
 #    login nobody is watching.
 echo "==> Restarting any already-running units so the new build takes effect"
-systemctl try-restart anya.service anya-health-check.timer anya-watchdog.timer
+systemctl try-restart anya.service anya-health-check.timer anya-watchdog.timer anya-pipedream-sync.timer
 
 cat <<EOF
 
 ==> Provisioning complete.
 Next: cd "$INSTALL_DIR" && sudo -u $DEPLOY_USER pnpm run health-check
-Then: systemctl start anya.service anya-health-check.timer anya-watchdog.timer
+Then: systemctl start anya.service anya-health-check.timer anya-watchdog.timer anya-pipedream-sync.timer
       (already-running units were restarted above; this is for a first boot)
 Then: journalctl -u anya.service -f              (watch for the WhatsApp pairing code)
 

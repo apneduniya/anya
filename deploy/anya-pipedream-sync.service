@@ -1,0 +1,14 @@
+[Unit]
+# One-shot run of `pnpm sync:pipedream-tools`, triggered by
+# anya-pipedream-sync.timer. Not itself long-running (Type=oneshot) — the
+# timer decides the cadence. See scripts/sync-pipedream-tools.ts's own doc
+# comment: without this, an app connected before a fix ships (or one whose
+# Pipedream-exposed tools later change) stays permanently unmounted, exactly
+# the 2026-08-22 incident this exists to stop recurring.
+Description=Anya Pipedream tool-cache refresh (one-shot)
+
+[Service]
+Type=oneshot
+User=__DEPLOY_USER__
+WorkingDirectory=__INSTALL_DIR__
+ExecStart=/usr/bin/env pnpm sync:pipedream-tools

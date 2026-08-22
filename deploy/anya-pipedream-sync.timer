@@ -1,0 +1,18 @@
+[Unit]
+# Six hours, not five minutes like anya-health-check.timer — a stale
+# pipedream_tool_cache row is a real problem (it silently unmounts a real
+# app's tools), but it is not the kind of fast-moving failure a health check
+# exists to catch within minutes. connect_app's own best-effort refresh
+# (tools/connections/server.ts) already covers the common case of a brand
+# new connection; this timer's job is the slower-moving one: apps connected
+# before this existed, and cache staleness if Pipedream changes what an app
+# exposes.
+Description=Refresh Anya's Pipedream tool cache every 6 hours
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+Unit=anya-pipedream-sync.service
+
+[Install]
+WantedBy=timers.target

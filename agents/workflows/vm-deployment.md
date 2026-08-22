@@ -251,6 +251,17 @@ systemd units every run, which is safe (idempotent) but wasteful for a plain cod
    running bundle doesn't contain, the exact "which build is live" ambiguity that module exists to
    kill. The rebuild itself is cheap — ~1.5s install, well under a second to bundle.
 
+   **If the pulled diff adds a new `deploy/*.service`/`*.timer` file, this routine flow will not
+   install it** — step 1 above deliberately skips `provision-vm.sh` specifically because it
+   rewrites systemd units every run, which is exactly what a plain code update doesn't need. A new
+   unit is the one case that *is* a unit change: either re-run `provision-vm.sh` once (safe,
+   idempotent, but does the system-package/unit work this flow otherwise avoids), or copy the new
+   file(s) into `/etc/systemd/system/`, substitute `__INSTALL_DIR__`/`__DEPLOY_USER__` by hand, then
+   `systemctl daemon-reload && systemctl enable --now <the new unit>`. First hit by
+   `anya-pipedream-sync.service`/`.timer` (2026-08-22, alongside `scripts/sync-pipedream-tools.ts`)
+   — an existing box that only runs the routine update above will not pick that timer up on its
+   own.
+
 2. **Decide whether `anya.service` needs restarting — most changes don't.**
 
    `anya.service` runs the built `dist/index.js` as one long-lived process; restarting it is the
