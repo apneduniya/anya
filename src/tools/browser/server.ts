@@ -111,7 +111,7 @@ import { openWorkspaceStore } from "../../workspace/store.js";
 import type { Jid } from "../../transport/types.js";
 import { sliceWithContinuation } from "../../lib/text-slice.js";
 import { browserProfileDir, touchesReservedProfilePath } from "./profile.js";
-import type { BrowserContextHandle, BrowserContextRegistry } from "./context-registry.js";
+import type { BrowserContextRegistry } from "./context-registry.js";
 
 export const BROWSER_MCP_SERVER_NAME = "browser";
 
@@ -325,45 +325,41 @@ export async function startBrowserToolServer(
 
   // Backed by `input.contextRegistry` (2026-08-22) rather than a plain local
   // `context` variable — see `context-registry.ts`'s own header for the real
-  // per-turn-teardown bug this closes. `activeHandle` is this turn's own
-  // reference to whichever registry entry `ensureContext()` last acquired;
-  // its tab index is read/written through `getActiveTabIndex`/
-  // `setActiveTabIndex` below rather than a plain local, since the index
-  // itself now lives in the registry entry (persisted across turns) and not
-  // in this one call's own closure.
-  let activeHandle: BrowserContextHandle | null = null;
-
-  /** Which of `context.pages()` subsequent tool calls act on. Explicit
-   * rather than "always the first page," now that `new_tab`/`switch_tab`/
-   * `close_tab` make more than one page a real, addressable state instead
-   * of an edge case — a bare index into the live array rather than a page
-   * handle, since Playwright's own `pages()` order is stable across calls
-   * within one context. Delegates to `activeHandle` (which persists across
-   * turns via the registry) rather than a local variable of its own. */
+  // per-turn-teardown bug this closes.
+  //
+  // Deliberately **no** local cache of the acquired handle across calls
+  // within one turn (a first version had one, `activeHandle`, and it was a
+  // real bug caught in review: caching meant a context that died mid-turn —
+  // idle-reaped, or crashed and removed by the registry's own `"close"`
+  // listener — kept being used by every later call in that same turn
+  // instead of falling back to "Nothing is open yet," and the registry's own
+  // idle timer (which every `peek`/`acquire` call is supposed to refresh)
+  // only actually got touched once per turn instead of on every real call —
+  // a milder recurrence of the exact bug this file exists to fix. The
+  // registry's own `Map` lookup is cheap (in-process, no I/O), so there is
+  // no real cost to always re-consulting it below instead of trusting a
+  // local variable to still be accurate.
   function getActiveTabIndex(): number {
-    return activeHandle?.getActiveTabIndex() ?? 0;
+    return input.contextRegistry.peek(profileDir)?.getActiveTabIndex() ?? 0;
   }
   function setActiveTabIndex(index: number): void {
-    activeHandle?.setActiveTabIndex(index);
+    input.contextRegistry.peek(profileDir)?.setActiveTabIndex(index);
   }
 
   /** For read-tier tools (`read_page`, `list_tabs`, ...), which correctly
    * never auto-launch a browser — reading from nothing makes no sense — but
-   * must still see a context a *previous* turn left alive via the registry,
-   * not only one this turn's own `ensureContext()` already created. Caches
-   * the result into `activeHandle` too, so a later write-tier call in the
-   * same turn (`ensureContext()`) reuses it rather than re-querying the
-   * registry. */
+   * must still see a context a *previous* turn (or an earlier call in this
+   * same turn) left alive via the registry. Always re-consults the
+   * registry rather than trusting a cached result — see this function's
+   * neighbors' shared header comment above. */
   function existingContext(): BrowserContext | null {
-    if (!activeHandle) activeHandle = input.contextRegistry.peek(profileDir);
-    return activeHandle?.context ?? null;
+    return input.contextRegistry.peek(profileDir)?.context ?? null;
   }
 
   async function ensureContext(): Promise<
     | { readonly ok: true; readonly context: BrowserContext }
     | { readonly ok: false; readonly message: string }
   > {
-    if (activeHandle) return { ok: true, context: activeHandle.context };
     try {
       const acquired = await input.contextRegistry.acquire(profileDir, () =>
         chromium.launchPersistentContext(profileDir, { headless: true }),
@@ -379,7 +375,6 @@ export async function startBrowserToolServer(
             "Too many browser sessions are already open across other conversations right now — try again in a few minutes once one of them goes idle.",
         };
       }
-      activeHandle = acquired;
       return { ok: true, context: acquired.context };
     } catch (err: unknown) {
       log.error(
@@ -1322,11 +1317,9 @@ export async function startBrowserToolServer(
       // Evicts (and closes) the *registry's* entry — a real wipe must not
       // leave a live process still holding open the very state about to be
       // deleted from disk, even though it now, since 2026-08-22, outlives
-      // any one turn. `activeHandle` is this turn's own reference to it, so
-      // it's forgotten here too rather than left pointing at a context that
-      // no longer exists.
+      // any one turn. Nothing else to forget locally — every lookup in this
+      // file re-consults the registry rather than caching a reference.
       await input.contextRegistry.evict(profileDir);
-      activeHandle = null;
       await fs.rm(profileDir, { recursive: true, force: true });
       log.info(
         { senderJid: callerJid, scopeKind: scope.kind },
