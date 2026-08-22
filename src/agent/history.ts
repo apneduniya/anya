@@ -131,8 +131,6 @@ export async function loadRecentHistory(
       kind: messages.kind,
       body: messages.body,
       sentAt: messages.sentAt,
-      // Selected only for the window-cutoff comparison below, never for
-      // display or ordering — see that comparison's own note on why.
       createdAt: messages.createdAt,
       providerMessageId: messages.providerMessageId,
     })
@@ -156,7 +154,25 @@ export async function loadRecentHistory(
           )
         : eq(messages.chatId, chatId),
     )
-    .orderBy(desc(messages.sentAt))
+    // `createdAt`, not `sentAt` — found in review, correcting an
+    // inconsistency the previous round's own clock-skew fix left behind.
+    // That round moved the *window filter* below onto `createdAt` but left
+    // this `ORDER BY`/`LIMIT` on `sentAt`, which meant the two could
+    // disagree about which rows even reach the filter: a message delivered
+    // late (offline queue flush, a delayed device) has an old `sentAt` but
+    // a recent `createdAt`, and if enough *other* messages had a newer
+    // `sentAt` in the meantime, the `LIMIT` below would exclude it from the
+    // result set entirely before the createdAt-based filter ever saw it —
+    // reproducing the exact "recent message invisible to Anya" failure this
+    // feature exists to fix, via the opposite direction of clock skew.
+    // `createdAt` throughout is what `transport/repository.ts`'s own
+    // `loadLastOutboundRun`/`isContinuationOfAnyaReply` already do for the
+    // identical reason — this brings `orderBy` in line with the filter
+    // instead of introducing a second, disagreeing definition of "recent."
+    // In the overwhelmingly common case (no skew) this changes nothing
+    // observable: `sentAt` and `createdAt` are near-identical for a message
+    // recorded moments after it was sent.
+    .orderBy(desc(messages.createdAt))
     .limit(HISTORY_MAX_MESSAGES);
 
   // `rows` is newest-first. The first `HISTORY_MIN_MESSAGES` are kept
