@@ -450,12 +450,28 @@ Application layout — **built** vs *planned*:
   `src/workspace/` directory, which was the first idea and does close the same hole: `cwd` is also
   what Claude Code resolves project-scoped Agent Skills from, measured directly (`research-and-save`
   answers YES in this repo, NO anywhere else), and it is what loads `CLAUDE.md`→`AGENTS.md` at all.
-  **Still disclosed and unresolved, separately**: `permissions.ts` classifies `Bash`
-  unconditionally `"write"`, but no `pending_confirmations` row is ever raised for it — verified
-  directly, a real sandboxed command ran with no confirmation asked. The practical boundary that
-  *did* hold is the sandbox itself (the `/tmp` write above, and the model's own bypass attempt
-  refused outright), so this is a gap between the documented confirmation design and actual
-  behaviour rather than an open door, but it is not what the design claims;
+  **The paragraph that used to sit here said "still disclosed and unresolved, separately: no
+  `pending_confirmations` row is ever raised for a real sandboxed `Bash` command." Corrected
+  2026-08-22 — that observation was never a separate, still-open gap.** It is the exact symptom
+  that prompted the `checkClaudePermissionMode` investigation two paragraphs above, and that
+  investigation's own root cause — an unsafe ambient identity (`permissions.defaultMode`
+  auto/acceptEdits/bypassPermissions, or a populated `autoMode.environment`) making the CLI send
+  **zero** `control_request` frames for any tool at all — explains this observation completely: it
+  reproduced identically for an unrelated MCP test server with no sandbox involved, so the sandbox
+  was never the mechanism. Re-verified while correcting this: `vendor/rocky-proxy/claude-cli/src/
+  options.ts` forwards `providerOptions.settings` to the CLI as an opaque `--settings <json>`
+  string with no inspection anywhere in rocky-proxy's own code, so a sandbox setting could not have
+  influenced the permission decision even in principle — whatever happened was entirely inside the
+  closed-source `claude` binary, which is exactly where `checkClaudePermissionMode`'s fix applies.
+  `permissions.ts`'s own `decide()` correctly classifies `Bash` `"write"` unconditionally and would
+  raise a `pending_confirmations` row for it when actually invoked — verified by reading the code
+  path directly, not merely assumed. What was missing, and is added the same day as this
+  correction, is a live test for that positive path (`permissions.live.test.ts`'s existing Bash
+  coverage only exercised the *absent-from-`permittedTools`* denial, never a turn that actually
+  holds `use_shell`) — see that file for the new case. That test proves `permissions.ts` behaves
+  correctly *when the CLI invokes it*; it cannot and does not prove the CLI always does, which
+  remains `checkClaudePermissionMode`'s job and stays disclosed-incomplete by its own design (a
+  third auto-mode mechanism in a future CLI version would need a matching update there, not here).
   `permissions.ts` is the `PermissionHandler` backstop, layer 3, and the only place
   a write-classified tool call is ever allowed through — an approved confirmation only unlocks the
   exact call it was raised for, verified by comparing the confirmed call's arguments against

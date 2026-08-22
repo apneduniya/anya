@@ -63,6 +63,7 @@ const jids = {
   writeDenied: toJid("919876500034@s.whatsapp.net"),
   writeApproved: toJid("919876500035@s.whatsapp.net"),
   dryRun: toJid("919876500036@s.whatsapp.net"),
+  useShellHolder: toJid("919876500037@s.whatsapp.net"),
 } as const;
 
 /** Confirmations are scoped to the chat they were raised in, so the handler
@@ -451,6 +452,57 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
       const decision = await handler(toolRequest(builtin));
       expect(decision.behavior).toBe("deny");
     }
+  });
+
+  /**
+   * The positive path, missing until 2026-08-22: every other test naming
+   * `Bash` in this file covers it *absent* from `permittedTools` (denied
+   * because nothing permits it at all). None had exercised the shape a real
+   * `use_shell` turn actually produces — `Bash` present in `permittedTools`,
+   * which is exactly the state `AGENTS.md` once described a real sandboxed
+   * command reaching with no confirmation raised. That observation's root
+   * cause turned out to be a CLI-level bypass (`checkClaudePermissionMode`'s
+   * own finding — an unsafe ambient identity sends zero `control_request`
+   * frames for anything, sandbox or not) rather than anything in this file.
+   * This test is what that correction rests on: proof that `decide()`
+   * itself, when actually invoked, classifies `Bash` "write" and gates it
+   * exactly like any other write tool — not a claim that the CLI always
+   * invokes it, which stays `checkClaudePermissionMode`'s job.
+   */
+  it("classifies Bash as write and opens a real confirmation when the caller actually holds it", async () => {
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.useShellHolder,
+      chatId: testChat,
+      // The shape `turn.ts` produces for a `use_shell` turn: `Bash` present in
+      // `permittedTools`, and — this is the property under test — never in
+      // the SDK's separate pre-approved list, since `permissions.ts` has no
+      // visibility into that list at all; only `permittedTools` reaches here.
+      permittedTools: new Set(["Bash"]),
+      log,
+      dryRun: false,
+    });
+
+    const decision = await handler(toolRequest("Bash", { command: "uname -a" }));
+
+    expect(decision.behavior).toBe("deny");
+    if (decision.behavior === "deny") {
+      expect(decision.message).toContain("requires explicit confirmation");
+    }
+
+    const [row] = await handle.db
+      .select({
+        toolName: pendingConfirmations.toolName,
+        inputSnapshot: pendingConfirmations.inputSnapshot,
+      })
+      .from(pendingConfirmations)
+      .where(eq(pendingConfirmations.contactJid, jids.useShellHolder))
+      .orderBy(desc(pendingConfirmations.createdAt))
+      .limit(1);
+
+    expect(row?.toolName).toBe("Bash");
+    expect(row?.inputSnapshot).toEqual({ command: "uname -a" });
   });
 
   it("denies rather than throws when the database is unreachable", async () => {
