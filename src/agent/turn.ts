@@ -112,6 +112,7 @@ import {
   startBrowserToolServer,
 } from "../tools/browser/server.js";
 import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
+import type { BrowserContextRegistry } from "../tools/browser/context-registry.js";
 import { ambientWorkspaceScope } from "../workspace/scope.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
 import { refreshAppToolCache as refreshPipedreamAppToolCache } from "../tools/pipedream/sync.js";
@@ -218,6 +219,13 @@ export interface RunTurnDeps {
    * credential — so this is checked explicitly rather than inferred from
    * some other value being blank. */
   readonly browserEnabled: boolean;
+  /** One real instance, constructed once at boot (`src/index.ts`) and
+   * shared across every turn — never per turn. Keeps a scope's Chromium
+   * context alive *across* turns instead of relaunching it on every one;
+   * see `tools/browser/context-registry.ts`'s own header for the real,
+   * live-verified "the browser tab keeps closing" bug this closes
+   * (2026-08-22). */
+  readonly browserContextRegistry: BrowserContextRegistry;
   /** `config.model.claudeConfigDir` — `null` means no override (today's
    * behavior: inherit whatever `CLAUDE_CONFIG_DIR` the launching process
    * has). When set, passed explicitly via `SessionOptions.env` so it wins
@@ -978,6 +986,7 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         log: deps.log,
+        contextRegistry: deps.browserContextRegistry,
       });
     } catch (err: unknown) {
       deps.log.error(

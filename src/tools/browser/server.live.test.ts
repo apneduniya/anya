@@ -23,7 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../../config/index.js";
 import { connect, type DbHandle } from "../../db/index.js";
 import { createLogger } from "../../lib/logger.js";
@@ -32,6 +32,7 @@ import { toJid } from "../../transport/jid.js";
 import type { Jid } from "../../transport/types.js";
 import { browserProfileDir } from "./profile.js";
 import { startBrowserToolServer } from "./server.js";
+import { createBrowserContextRegistry, type BrowserContextRegistry } from "./context-registry.js";
 import { openWorkspaceStore } from "../../workspace/store.js";
 
 const testLog = createLogger({ level: "silent", pretty: false });
@@ -41,6 +42,12 @@ let handle: DbHandle;
 let baseDir: string;
 let cookiePage: { readonly url: string; close(): Promise<void> };
 let formPage: { readonly url: string; close(): Promise<void> };
+// One shared registry across every test in this file (2026-08-22) — matches
+// how `src/index.ts` constructs exactly one real instance for a whole
+// process, never one per turn/call. `closeAll()` in `afterAll` is this
+// file's own version of the graceful-shutdown hook `index.ts` calls on
+// SIGTERM, so no test leaks a real Chromium process past this file's run.
+let contextRegistry: BrowserContextRegistry;
 
 const owner = toJid("919876500181@s.whatsapp.net");
 const other = toJid("919876500182@s.whatsapp.net");
@@ -192,13 +199,35 @@ beforeAll(async () => {
   baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "anya-browser-server-live-"));
   cookiePage = await startCookiePage();
   formPage = await startFormPage();
+  contextRegistry = createBrowserContextRegistry({
+    clock: () => new Date(),
+    log: testLog,
+    // Long enough that nothing in this file's own run (seconds to low tens
+    // of seconds) ever idle-evicts mid-test; short reap interval so a test
+    // that deliberately evicts via `closeAll`/`evict` sees it take effect
+    // promptly rather than waiting on a production-scale timeout.
+    idleTimeoutMs: 5 * 60_000,
+    maxConcurrentContexts: 10,
+  });
 });
 
 afterAll(async () => {
   await cookiePage.close();
   await formPage.close();
+  await contextRegistry.closeAll();
   await handle.close();
   await fs.rm(baseDir, { recursive: true, force: true });
+});
+
+// Real test hygiene, not a production code path (see `evictAll`'s own doc
+// comment in `context-registry.ts`): this whole file's tests run in
+// milliseconds, far faster than the production-scale idle timeout above
+// would ever fire, so without this every test's Chromium context would
+// stay alive into the next one — accumulating into real
+// `launchPersistentContext` failures once enough piled up, found live
+// running this exact file before this hook existed.
+afterEach(async () => {
+  await contextRegistry.evictAll();
 });
 
 describe("startBrowserToolServer (live)", () => {
@@ -211,6 +240,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     expect(server).not.toBeNull();
     if (!server) throw new Error("expected a server");
@@ -241,6 +271,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
     const client = await connectClient(server.url);
@@ -329,6 +360,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
 
@@ -431,6 +463,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
 
@@ -512,6 +545,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!first) throw new Error("expected a server");
     const firstClient = await connectClient(first.url);
@@ -523,8 +557,15 @@ describe("startBrowserToolServer (live)", () => {
       expect(textOf(firstVisit)).toContain("first visit");
     } finally {
       await firstClient.close();
-      await first.close(); // closes the Chromium process — the profile directory remains
+      await first.close(); // only closes this call's MCP transport now (2026-08-22)
     }
+    // Force a genuinely fresh Chromium launch for `second`, rather than the
+    // registry transparently handing back the same live process `first`
+    // used — the whole point of this test is proving the *on-disk* profile
+    // persists, not that an in-memory process happened to still be around.
+    await contextRegistry.evict(
+      browserProfileDir(baseDir, { kind: "private", ownerJid: scopeOwner }),
+    );
 
     const second = await startBrowserToolServer({
       db: handle.db,
@@ -534,6 +575,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!second) throw new Error("expected a server");
     const secondClient = await connectClient(second.url);
@@ -549,6 +591,91 @@ describe("startBrowserToolServer (live)", () => {
     }
   }, 30_000);
 
+  it("keeps the SAME live tab open across two separate turns, with no re-navigate needed — the real 2026-08-22 bug", async () => {
+    // This is the actual production bug, reproduced directly: `evaluate_js`
+    // (or any write-classified browser action) needs a human's "yes" before
+    // it runs, and that "yes" necessarily arrives in a *separate* turn —
+    // `startBrowserToolServer` is called fresh per turn (ADR 0011 §1) and,
+    // before 2026-08-22, closed its Chromium context at the end of every
+    // one. So the tab `navigate` opened in the "confirm?" turn was already
+    // gone by the time the "yes" turn tried to act on it — confirmed
+    // directly against production `journalctl` (six distinct
+    // `chromium_headless_` process launches in one 15-minute DM). Without
+    // the registry, this test's own `secondTurnRead` below would fail with
+    // "Nothing is open yet — use navigate first," exactly like the real
+    // conversation did three times in a row.
+    const scopeOwner = toJid("919876500188@s.whatsapp.net");
+
+    // "Turn 1": navigate, then the handle closes — same as `turn.ts`'s own
+    // `browserServer?.close()` at the end of every real turn.
+    const firstTurn = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: scopeOwner,
+      asker: asker(scopeOwner),
+      turn: { kind: "dm", peerJid: scopeOwner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+      contextRegistry,
+    });
+    if (!firstTurn) throw new Error("expected a server");
+    const firstClient = await connectClient(firstTurn.url);
+    try {
+      const navigated = await firstClient.callTool({
+        name: "navigate",
+        arguments: { url: cookiePage.url },
+      });
+      expect(textOf(navigated)).toContain("first visit");
+    } finally {
+      await firstClient.close();
+      await firstTurn.close();
+    }
+
+    // "Turn 2": a genuinely separate `startBrowserToolServer` call — this
+    // one's own `activeHandle` starts `null`, exactly like a real second
+    // turn's fresh session. No `evict` in between, unlike the cookie test
+    // above: the whole point here is proving the context survives without
+    // one, since real turns never call `evict` either.
+    const secondTurn = await startBrowserToolServer({
+      db: handle.db,
+      callerJid: scopeOwner,
+      asker: asker(scopeOwner),
+      turn: { kind: "dm", peerJid: scopeOwner },
+      workspaceBaseDir: baseDir,
+      workspaceQuotaBytes: 50 * 1024 * 1024,
+      log: testLog,
+      contextRegistry,
+    });
+    if (!secondTurn) throw new Error("expected a server");
+    const secondClient = await connectClient(secondTurn.url);
+    try {
+      // A read-tier tool, deliberately never calling `navigate` again — this
+      // is exactly what a real "yes" turn does: act on the tab a prior turn
+      // already opened, not re-open it. Must find the SAME page still
+      // showing what it showed when `navigate` first loaded it ("first
+      // visit" — no reload happens here, so the cookie header a fresh
+      // request would now carry is irrelevant), not "nothing is open."
+      const secondTurnRead = await secondClient.callTool({
+        name: "read_page",
+        arguments: {},
+      });
+      expect(textOf(secondTurnRead)).not.toContain("Nothing is open");
+      expect(textOf(secondTurnRead)).toContain("first visit");
+
+      // A write-tier tool acting on that same still-open tab, with no
+      // navigate in between either — the literal shape of the real bug
+      // (`evaluate_js` needing the tab `navigate` opened two turns ago).
+      const evaluated = await secondClient.callTool({
+        name: "evaluate_js",
+        arguments: { code: "document.title" },
+      });
+      expect(textOf(evaluated)).not.toContain("Nothing is open");
+    } finally {
+      await secondClient.close();
+      await secondTurn.close();
+    }
+  }, 30_000);
+
   it("keeps two different scopes' browser profiles fully separate", async () => {
     const scopeA = toJid("919876500184@s.whatsapp.net");
     const scopeB = toJid("919876500185@s.whatsapp.net");
@@ -561,6 +688,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!serverA) throw new Error("expected a server");
     try {
@@ -586,6 +714,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!serverB) throw new Error("expected a server");
     try {
@@ -616,6 +745,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!first) throw new Error("expected a server");
     const firstClient = await connectClient(first.url);
@@ -654,6 +784,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!second) throw new Error("expected a server");
     const secondClient = await connectClient(second.url);
@@ -678,6 +809,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     expect(server).toBeNull();
   });
@@ -691,6 +823,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     expect(server).not.toBeNull();
     await server?.close();
@@ -714,6 +847,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
     const client = await connectClient(server.url);
@@ -814,6 +948,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
     const client = await connectClient(server.url);
@@ -856,6 +991,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
     const client = await connectClient(server.url);
@@ -899,6 +1035,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
     const client = await connectClient(server.url);
@@ -939,6 +1076,7 @@ describe("startBrowserToolServer (live)", () => {
       workspaceBaseDir: baseDir,
       workspaceQuotaBytes: 50 * 1024 * 1024,
       log: testLog,
+      contextRegistry,
     });
     if (!server) throw new Error("expected a server");
     const client = await connectClient(server.url);
