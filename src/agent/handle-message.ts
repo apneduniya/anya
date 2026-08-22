@@ -148,12 +148,14 @@ export interface MessageHandlerDeps {
    * on the chapter, not on this file. */
   readonly maxDmTurnsPerWindow: number;
   readonly dryRun: boolean;
+  readonly writeAllowlist: RunTurnDeps["writeAllowlist"];
   /** `null` when R2 isn't configured (`attachments/r2.ts`'s `isR2Configured`)
    * — the feature simply doesn't activate, same posture as `notion` above. */
   readonly attachmentStore: AttachmentStore | null;
   readonly workspaceBaseDir: RunTurnDeps["workspaceBaseDir"];
   readonly workspaceQuotaBytes: RunTurnDeps["workspaceQuotaBytes"];
   readonly browserEnabled: RunTurnDeps["browserEnabled"];
+  readonly browserContextRegistry: RunTurnDeps["browserContextRegistry"];
   readonly claudeConfigDir: RunTurnDeps["claudeConfigDir"];
   readonly checkClaudePermissionMode?: RunTurnDeps["checkClaudePermissionMode"];
   readonly whatsappSessionDir: RunTurnDeps["whatsappSessionDir"];
@@ -919,11 +921,13 @@ export async function processTurnForBatch(
         provider: deps.provider,
         confirmationClassifier: deps.confirmationClassifier,
         dryRun: deps.dryRun,
+        writeAllowlist: deps.writeAllowlist,
         whatsapp: deps.transport,
         attachmentStore: deps.attachmentStore,
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         browserEnabled: deps.browserEnabled,
+        browserContextRegistry: deps.browserContextRegistry,
         claudeConfigDir: deps.claudeConfigDir,
         checkClaudePermissionMode: deps.checkClaudePermissionMode,
         whatsappSessionDir: deps.whatsappSessionDir,

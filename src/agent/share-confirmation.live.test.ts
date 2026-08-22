@@ -18,8 +18,26 @@
  *  3. `share` is attempted again → **allowed**, and the approval is consumed.
  *  4. The tool actually runs, over a real MCP client against the real server,
  *     and the grant is now readable by the person it was shared with.
- *  5. A second attempt with no fresh approval is **denied again** — one yes
- *     unlocks exactly one call.
+ *  5. **Updated 2026-08-22, plan 0008 §5/§7** — a third, byte-identical
+ *     attempt now **allows** too, not denies. This used to assert "one yes
+ *     unlocks exactly one call," which was true before PR #66
+ *     (auto-approve-an-identical-repeat) shipped and applies to every write
+ *     tool, `share` included — an already-shipped, explicit operator
+ *     decision confirmed again on this exact question: the repeat-approval
+ *     mechanism (an identical repeat of an already-approved action skips
+ *     re-asking) stays universal, precisely because the motivating case for
+ *     it in the first place was a `tools/connections/` scope-widening flow
+ *     ("the browser stuff connecting with my Gmail"). What's still asserted,
+ *     and is the part of "one yes, one call" that actually matters for
+ *     safety: the *underlying* effect stays idempotent even under a real
+ *     second execution — `insertGrant`'s own guarded-conditional-insert
+ *     design (`scope/grants.ts`) reports `created: false` and the grant
+ *     count stays at 1, not 2, so an auto-allowed repeat share never
+ *     produces a duplicate grant row. A genuinely *different* action (a
+ *     different target, a different reason) still requires a fresh, real
+ *     human yes — unaffected by any of this, and covered by
+ *     `permissions.live.test.ts`'s own "asks fresh... when a *different*
+ *     action follows" test.
  *
  * **What is real and what is not, stated plainly.** Real: Postgres, the
  * permission handler, `pending_confirmations`, the Haiku classifier (a live API
@@ -87,12 +105,25 @@ const SHARE_TOOL = qualifyMcpTool(MEMORY_MCP_SERVER_NAME, "share");
 const now = new Date();
 const clock = () => now;
 
-function shareRequest(): PermissionRequest {
+/**
+ * `memoryId` is a required parameter, not a fixed literal, and this matters
+ * beyond realism: `permissions.ts`'s repeat-approval scan (PR #66) keys on
+ * `(contactJid, chatId, toolName)` — not on which `it()` block a call came
+ * from — so two tests sharing one sender/chat identity but calling this
+ * with a bare `input: {}` would see each other's confirmation history and
+ * silently cross-contaminate (found live, 2026-08-22, exactly this way:
+ * the second test in this file started auto-allowing off the first test's
+ * own already-approved row). Threading the real, per-test `memoryId`
+ * through makes each test's `inputSnapshot` genuinely distinct, the same
+ * way a real model's tool call would differ by argument, not just by which
+ * test constructed it.
+ */
+function shareRequest(memoryId: string): PermissionRequest {
   return {
     id: `req-${randomUUID().slice(0, 8)}`,
     kind: "tool",
     toolName: SHARE_TOOL,
-    input: {},
+    input: { memoryId },
     description:
       "share the note about the December summit venue contact with the Design Guild group",
   };
@@ -110,6 +141,23 @@ function handler() {
     permittedTools: new Set([SHARE_TOOL]),
     log,
     dryRun: false,
+    // `share` is never a write-allowlist candidate — the rule set has
+    // exactly one entry, keyed on `(WORKSPACE_MCP_SERVER_NAME, "write_file")`,
+    // so a `share` request fails the server check before any per-tool logic
+    // even runs (plan 0008 §4's own header — memory-sharing changes stay
+    // human-only by explicit operator decision). Enabled here as defense in
+    // depth, not as this test's actual coverage of that guarantee —
+    // **correction, 2026-08-22, adversarial review**: an earlier version of
+    // this comment overstated what setting this to `true` proves. It cannot
+    // add regression coverage beyond the server-name keying itself (this
+    // test would pass identically with the flag left at its real default,
+    // `false`); the real assertion that a genuinely new `share` still has to
+    // ask a human is what step 1 below actually tests, independent of this
+    // flag. `permissions.live.test.ts`'s own "never auto-allows a memory
+    // tool" test is where the write-allowlist/memory boundary is actually
+    // exercised.
+    writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+    workspaceAmbientScope: null,
   });
 }
 
@@ -229,7 +277,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     if (!row) throw new Error("fixture memory insert returned no row");
 
     // ---- 1. First attempt: denied, and a question is opened. ----------------
-    const first = await handler()(shareRequest());
+    const first = await handler()(shareRequest(row.id));
     expect(first.behavior).toBe("deny");
     // The denial message is what the model is told, so it has to actually
     // instruct it to ask rather than to retry or to give up.
@@ -258,7 +306,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     expect(confirmationResult?.classification).toBe("approved");
 
     // ---- 3. Second attempt: allowed, and the approval is consumed. ----------
-    const second = await handler()(shareRequest());
+    const second = await handler()(shareRequest(row.id));
     expect(second.behavior).toBe("allow");
 
     // ---- 4. The tool runs for real, and the effect lands. -------------------
@@ -297,9 +345,35 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     );
     expect(recall.rows.map((r) => r.id)).toContain(row.id);
 
-    // ---- 5. One yes, one call. ---------------------------------------------
-    const third = await handler()(shareRequest());
-    expect(third.behavior).toBe("deny");
+    // ---- 5. A byte-identical repeat auto-allows (PR #66, confirmed for
+    // share specifically 2026-08-22, plan 0008 §7) — but the underlying
+    // effect stays idempotent, which is the safety property that actually
+    // matters here. -----------------------------------------------------
+    const third = await handler()(shareRequest(row.id));
+    expect(third.behavior).toBe("allow");
+
+    const secondRealCall = await client.callTool({
+      name: "share",
+      arguments: {
+        memoryId: row.id,
+        targets: [{ kind: "group", label: "Design Guild" }],
+        reason: "walked by hand in share-confirmation.live.test",
+      },
+    });
+    // Real, observed server text for the idempotent case — not "Done" (the
+    // first-share text), since `insertGrant` correctly reports `created:
+    // false` and the tool says so rather than claiming to have done
+    // something it didn't.
+    expect(textOf(secondRealCall)).toContain("already shared");
+    // No duplicate grant — `insertGrant`'s own guarded-conditional-insert
+    // design means a repeat share of the same target is a safe no-op, not a
+    // second row.
+    expect(await grantCount(row.id)).toBe(1);
+
+    // A genuinely *different* action (a different reason, still the same
+    // target) is a different question and is covered by
+    // `permissions.live.test.ts`'s own "asks fresh... when a *different*
+    // action follows" test — not repeated here.
   });
 
   it("treats a real human no as declined, and shares nothing", async () => {
@@ -319,7 +393,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
       .returning({ id: memories.id });
     if (!row) throw new Error("fixture memory insert returned no row");
 
-    expect((await handler()(shareRequest())).behavior).toBe("deny");
+    expect((await handler()(shareRequest(row.id))).behavior).toBe("deny");
 
     // Phrased as a person would actually decline — not the word "no" on its
     // own, which would test a string comparison rather than the classifier.
@@ -334,7 +408,7 @@ describe("the write-confirmation gate, walked end to end for share", () => {
     );
     expect(confirmationResult?.classification).toBe("declined");
 
-    const after = await handler()(shareRequest());
+    const after = await handler()(shareRequest(row.id));
     expect(after.behavior).toBe("deny");
     expect(await grantCount(row.id)).toBe(0);
   });

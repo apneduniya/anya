@@ -18,6 +18,7 @@ import { createLogger } from "../lib/logger.js";
 import { toJid } from "../transport/jid.js";
 import { createFakeRockySession } from "./fake/index.js";
 import { runTurn, type RunTurnDeps } from "./turn.js";
+import { createBrowserContextRegistry } from "../tools/browser/context-registry.js";
 import type { AgentTurnInput } from "./types.js";
 
 const config = loadConfig();
@@ -30,6 +31,17 @@ const jids = {
 } as const;
 
 const log = createLogger({ level: "silent", pretty: false });
+
+// One shared instance, not one per `baseDeps()` call — `browserEnabled:
+// false` below means it's never actually acquired against, but each
+// construction still spins up its own (unref'd, harmless, but pointless)
+// idle-reap interval. Found in code review of the fix this backs.
+const browserContextRegistry = createBrowserContextRegistry({
+  clock: () => new Date(),
+  log,
+  idleTimeoutMs: 20 * 60_000,
+  maxConcurrentContexts: 5,
+});
 
 function baseDeps(
   sessionFactory: RunTurnDeps["sessionFactory"],
@@ -56,6 +68,10 @@ function baseDeps(
       model: "claude-haiku-4-5-20251001",
     },
     dryRun: false,
+    // Not under test here — this file's own live test suite is
+    // `permissions.live.test.ts`. Disabled means every scenario here
+    // behaves exactly as before this feature existed.
+    writeAllowlist: { enabled: false, workspacePathPrefixes: [] },
     // Not under test here — no scenario in this file grants
     // ask_chat_history with a real send in mind.
     whatsapp: null,
@@ -69,8 +85,10 @@ function baseDeps(
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     // Not under test here — this file's own live test suite is
-    // `tools/browser/server.live.test.ts`.
+    // `tools/browser/server.live.test.ts`. `browserEnabled: false` means
+    // this registry is constructed but never actually acquires a context.
     browserEnabled: false,
+    browserContextRegistry,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
     // Not under test here — this file's own live test suite is
@@ -149,6 +167,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await browserContextRegistry.closeAll();
   await handle.db.delete(organizations).where(eq(organizations.id, organizationId));
   await handle.close();
 });
