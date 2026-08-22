@@ -84,16 +84,30 @@ try {
     log.info("no active pipedream_connections found — nothing to sync.");
   }
 
+  // Concurrent, not one-at-a-time — found in review: the sibling self-heal
+  // logic this script's own header references (`tools/pipedream/account-
+  // source.ts`) refreshes its distinct apps with `Promise.all`, and a
+  // sequential loop here paid wall-clock time proportional to the number of
+  // connected apps for no correctness benefit, same fix as that file's own
+  // review round.
+  const results = await Promise.allSettled(
+    appSlugs.map((appSlug) =>
+      refreshAppToolCache(handle.db, systemClock, config.pipedream, appSlug, log),
+    ),
+  );
   let failed = 0;
-  for (const appSlug of appSlugs) {
-    try {
-      const result = await refreshAppToolCache(handle.db, systemClock, config.pipedream, appSlug, log);
-      log.info(result, "sync-pipedream-tools: refreshed");
-    } catch (err: unknown) {
+  results.forEach((result, i) => {
+    const appSlug = appSlugs[i];
+    if (result.status === "fulfilled") {
+      log.info(result.value, "sync-pipedream-tools: refreshed");
+    } else {
       failed += 1;
-      log.error({ err, appSlug }, "sync-pipedream-tools: failed to refresh this app — continuing");
+      log.error(
+        { err: result.reason, appSlug },
+        "sync-pipedream-tools: failed to refresh this app — continuing",
+      );
     }
-  }
+  });
 
   if (failed > 0) process.exitCode = 1;
 } finally {
