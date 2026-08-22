@@ -255,6 +255,11 @@ export async function runAutomationTurn(
       // than an interactive turn's and shouldn't inherit its config by
       // accident.
       writeAllowlist: { enabled: false, workspacePathPrefixes: [] },
+      // No workspace tool is ever mounted for a firing at all, so there is
+      // no real ambient scope to compute — `null` is safe regardless (it's
+      // also disabled above, and `write-allowlist.ts` treats `null` as "not
+      // private" either way).
+      workspaceAmbientScope: null,
     });
 
     // See `turn.ts`'s own `sessionEnv` doc comment for the full incident —

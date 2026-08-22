@@ -331,3 +331,63 @@ not just typechecked — see the scenario table this PR's own description carrie
   the real `memoryId` through `shareRequest()` so each test's `inputSnapshot` is genuinely distinct,
   the same way two different real tool calls would differ by argument rather than by which test
   constructed them.
+
+## 9. Adversarial review, same day, before this could be considered settled — two real gaps found
+
+Requested explicitly after shipping: an end-to-end code review of everything in §8, by a fresh
+subagent given the diff with no prior context, instructed to be skeptical rather than confirm the
+design. It found two genuine, verified security gaps in the write-allowlist — both reachable with
+no crafted input, just an ordinary group-chat interaction, and neither considered when §8 was
+written. Both closed the same day, before either could ever have mattered in practice (the feature
+ships **disabled by default**, so nothing in production was ever actually exposed).
+
+- **Ambient-scope blindness (the more severe of the two).** `isWriteFileWithoutScope` only ever
+  refused a match when the call's own `scope` *argument* was present — it never asked what an
+  *omitted* one defaults to. `tools/workspace/server.ts`'s `write_file` defaults to the turn's
+  ambient workspace (`workspace/scope.ts`'s `ambientWorkspaceScope`), which resolves to the group's
+  own **shared** workspace for any turn that started in a group chat. So the ordinary, simplest form
+  of the call — `write_file({path: "scratch/x.md", content})`, no `scope` argument, nothing
+  adversarial — auto-allowed a write into a workspace every member of that group can read, directly
+  contradicting this mechanism's own stated "your own disposable scratch space" framing. Fixed by
+  threading the turn's ambient `ResourceScope` into `checkWriteAllowlist` (`turn.ts`'s
+  `workspaceAmbientScope`, computed unconditionally and passed through `PermissionHandlerDeps` the
+  same way `browserAmbientScope` already is for `classifyBrowserTool`'s analogous need) and
+  requiring it to be `"private"` before any other check runs. A group turn now never matches this
+  rule, full stop, regardless of the call's own arguments.
+- **Un-canonicalized prefix matching.** `path.startsWith(prefix)` ran on the *raw*, unresolved
+  string — `"scratch/../notes.md"` literally starts with `"scratch/"` as characters, so it matched,
+  while actually resolving to a file *outside* `scratch/` (though still inside the scope's workspace
+  root, so `workspace/paths.ts`'s own root-containment check — a different, wider boundary — would
+  not have caught it either). §4.4 scenario 7's own claim that traversal was safely handled
+  elsewhere was checking the wrong boundary. Fixed by normalizing the path
+  (`path.posix.normalize`) and rejecting anything that still escapes upward after normalizing,
+  before the prefix check ever runs.
+
+A third, lower-severity finding — an operator-configured prefix without a trailing `/` (e.g.
+`ANYA_WRITE_ALLOWLIST_WORKSPACE_PREFIXES=scratch`, a plausible typo) would also match an unrelated
+file merely sharing the string, like `scratch-secrets.md` — was fixed defensively in two places:
+`config/index.ts`'s own transform now appends a trailing `/` if missing, and `write-allowlist.ts`'s
+`normalizePrefix` does the same independently, so the module's own contract doesn't silently depend
+on every caller having gone through config.
+
+The review also caught a test-honesty issue, not a functional bug: `share-confirmation.live.test.ts`
+set `writeAllowlist: {enabled: true}` on its handler with a comment claiming this was "proof" `share`
+is never a candidate — it structurally cannot be, since the rule set is keyed on
+`(WORKSPACE_MCP_SERVER_NAME, "write_file")` and a `share` request fails that check regardless of the
+flag's value. The test would have passed identically at the real default (`false`). Comment
+corrected to state this honestly as defense-in-depth, not as the test's actual coverage of that
+guarantee — `permissions.live.test.ts`'s dedicated "never auto-allows a memory tool" test is where
+that boundary is actually exercised.
+
+Also closed the same day: the unit-test coverage §4.5 promised but never shipped.
+`src/agent/write-allowlist.test.ts` (new, 15 cases, no database) now covers both regressions above
+directly, plus every other rule-matching edge case (server/tool keying, absolute paths, non-string
+input, the trailing-slash defensive normalization) — `permissions.live.test.ts` also gained two new
+live regression tests (group-ambient-scope, path-traversal) plus a positive nested-path test proving
+the traversal fix isn't over-broad.
+
+Verified after fixing: full unit suite (836/836, up from 821 — the new file), `permissions.live.test.ts`
+(25/25, up from 22), `share-confirmation.live.test.ts` (2/2), `turn.live.test.ts` (12/12),
+`scheduler/tick.live.test.ts` (5/5), `handle-message.live.test.ts` (32/33 — the one failure is the
+same pre-existing, already-documented flaky test, confirmed unrelated). Typecheck, lint, and format
+clean; production build succeeds.

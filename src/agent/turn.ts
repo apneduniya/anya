@@ -1082,6 +1082,13 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
   // risk the two drifting (e.g. one reading `turnScope` before a later
   // reassignment this file doesn't have yet, but might).
   const browserAmbientScope = browserServer ? ambientWorkspaceScope(turnScope) : null;
+  // Unconditional, unlike `browserAmbientScope` above — the workspace server
+  // mounts independently of the browser feature, and `write-allowlist.ts`'s
+  // `write_file` rule needs to know this turn's ambient scope regardless of
+  // whether a browser tool server happens to exist this turn (added
+  // 2026-08-22, adversarial review — see that file's own header for the gap
+  // this closes).
+  const workspaceAmbientScope = ambientWorkspaceScope(turnScope);
   // Plan 0005 Phase 4 — `Bash` is re-enabled (removed from `disallowedTools`)
   // only for a turn holding `use_shell`, and only ever with a real,
   // enabled sandbox attached; see `exec-sandbox.ts`'s own header for why
@@ -1319,6 +1326,7 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     dryRun: deps.dryRun,
     browserAmbientScope,
     writeAllowlist: deps.writeAllowlist,
+    workspaceAmbientScope,
   });
 
   // Merged rather than two separate `env` writers: `SessionOptions.env` is

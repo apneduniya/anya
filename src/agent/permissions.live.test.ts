@@ -86,6 +86,9 @@ const jids = {
   allowlistNeverMemory: toJid("919876500042@s.whatsapp.net"),
   allowlistRuleThrows: toJid("919876500043@s.whatsapp.net"),
   allowlistDryRun: toJid("919876500044@s.whatsapp.net"),
+  allowlistGroupAmbient: toJid("919876500045@s.whatsapp.net"),
+  allowlistTraversal: toJid("919876500046@s.whatsapp.net"),
+  allowlistNestedPath: toJid("919876500047@s.whatsapp.net"),
 } as const;
 
 /** Confirmations are scoped to the chat they were raised in, so the handler
@@ -172,6 +175,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const decision = await handler({
       id: "req",
@@ -192,6 +196,7 @@ describe("buildPermissionHandler", () => {
       log, // nothing allowed
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const decision = await handler(toolRequest(readToolName()));
     expect(decision.behavior).toBe("deny");
@@ -208,6 +213,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const decision = await handler(toolRequest(readToolName()));
     expect(decision.behavior).toBe("allow");
@@ -226,6 +232,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const decision = await handler(toolRequest(writeToolName(), { title: "New task" }));
     expect(decision.behavior).toBe("deny");
@@ -266,6 +273,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const first = await handler(toolRequest(writeToolName()));
     expect(first.behavior).toBe("allow");
@@ -327,6 +335,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const first = await handler(toolRequest(writeToolName(), { title: "Task A" }));
     expect(first.behavior).toBe("allow");
@@ -364,6 +373,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const first = await handler(toolRequest(writeToolName(), { title: "Task A" }));
     expect(first.behavior).toBe("allow");
@@ -418,6 +428,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
 
     // A different `memoryId` from what was actually reviewed — the exact
@@ -493,6 +504,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
 
     const decision = await handler(
@@ -543,6 +555,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
 
     const decision = await handler(
@@ -566,6 +579,7 @@ describe("buildPermissionHandler", () => {
       log,
       dryRun: true,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const before = await handle.db
       .select()
@@ -599,6 +613,7 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     for (const builtin of ["Bash", "Write", "Edit", "Read"]) {
       const decision = await handler(toolRequest(builtin));
@@ -635,6 +650,7 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
 
     const decision = await handler(toolRequest("Bash", { command: "uname -a" }));
@@ -681,6 +697,7 @@ describe("the handler fails closed (layer 3 is the only thing below it)", () => 
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
     const decision = await handler(toolRequest(writeToolName()));
     expect(decision.behavior).toBe("deny");
@@ -701,6 +718,7 @@ describe("the confirmation row is readable after the fact", () => {
       log,
       dryRun: false,
       writeAllowlist: DISABLED_WRITE_ALLOWLIST,
+      workspaceAmbientScope: null,
     });
 
     await handler({
@@ -757,6 +775,7 @@ describe("write-allowlist (plan 0008 §4)", () => {
       log,
       dryRun: false,
       writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistMatch },
     });
 
     const decision = await handler(
@@ -786,6 +805,9 @@ describe("write-allowlist (plan 0008 §4)", () => {
       log,
       dryRun: false,
       writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      // Private, so the path mismatch is the only thing under test here —
+      // not conflated with the (also-denying) ambient-scope check.
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistWrongPath },
     });
 
     // The real production decline this rule is deliberately narrow enough
@@ -815,6 +837,9 @@ describe("write-allowlist (plan 0008 §4)", () => {
       log,
       dryRun: false,
       writeAllowlist: { enabled: false, workspacePathPrefixes: ["scratch/"] },
+      // Private — isolates the flag itself as the reason for denial, not the
+      // (also-denying) ambient-scope check.
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistDisabled },
     });
 
     // Same path that would match if enabled — proves the flag itself gates
@@ -835,6 +860,10 @@ describe("write-allowlist (plan 0008 §4)", () => {
       log,
       dryRun: false,
       writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      // Private — isolates the call's own explicit `scope` argument as the
+      // reason for denial, distinct from the ambient-scope check exercised
+      // by the group-chat test below.
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistSharedScope },
     });
 
     // An allowed path, but a targeted `scope` — this file's own header names
@@ -867,6 +896,7 @@ describe("write-allowlist (plan 0008 §4)", () => {
       log,
       dryRun: false,
       writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      workspaceAmbientScope: null,
     });
 
     const decision = await handler(
@@ -894,6 +924,8 @@ describe("write-allowlist (plan 0008 §4)", () => {
       log,
       dryRun: false,
       writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      // Private — isolates the malformed `path` as the reason for denial.
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistRuleThrows },
     });
 
     const decision = await handler(
@@ -916,6 +948,9 @@ describe("write-allowlist (plan 0008 §4)", () => {
       log,
       dryRun: true,
       writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      // Private — proves dry-run wins even when every *other* gate would
+      // otherwise have allowed this call.
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistDryRun },
     });
 
     const decision = await handler(
@@ -928,5 +963,103 @@ describe("write-allowlist (plan 0008 §4)", () => {
       where: eq(pendingConfirmations.contactJid, jids.allowlistDryRun),
     });
     expect(rows).toHaveLength(0);
+  });
+
+  // The two tests below reproduce real, verified gaps found in adversarial
+  // review the same day this shipped — see `write-allowlist.ts`'s own
+  // header for the full writeup. Both are reachable with no crafted input,
+  // just an ordinary call, once the (opt-in) feature is enabled.
+
+  it("never auto-allows in a group chat's ambient shared workspace, even with an allowed path and no explicit scope argument", async () => {
+    // The bug this reproduces: `write_file` with no `scope` argument
+    // defaults to the turn's *ambient* workspace (`workspace/scope.ts`'s
+    // `ambientWorkspaceScope`), which is the group's own *shared* one for
+    // any turn that started in a group chat. The original implementation
+    // only ever checked whether the call's own `scope` argument was
+    // present — it never asked what an *omitted* one actually defaults to
+    // — so this exact call used to auto-allow into a workspace every group
+    // member can read.
+    const groupJid = toJid("120363000000000999@g.us");
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.allowlistGroupAmbient,
+      chatId: testChat,
+      permittedTools: new Set([writeFileToolName]),
+      log,
+      dryRun: false,
+      writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      workspaceAmbientScope: { kind: "group", groupJid },
+    });
+
+    // No `scope` argument at all — the ordinary, simplest form of the call.
+    const decision = await handler(
+      toolRequest(writeFileToolName, { path: "scratch/notes.md", content: "hello" }),
+    );
+    expect(decision.behavior).toBe("deny");
+
+    const rows = await handle.db.query.pendingConfirmations.findMany({
+      where: eq(pendingConfirmations.contactJid, jids.allowlistGroupAmbient),
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.resolvedAs).toBeNull(); // a real, still-open ask — never auto-allowed
+  });
+
+  it("never auto-allows a path that traverses out of the allowed prefix via .. segments, even though it starts with the prefix as a raw string", async () => {
+    // The bug this reproduces: the original matcher checked
+    // `path.startsWith(prefix)` on the *raw*, unresolved string.
+    // "scratch/../notes.md" literally starts with "scratch/" as
+    // characters, but resolves to a file *outside* scratch/ (though still
+    // inside the workspace root, so the workspace store's own root-
+    // containment check would not have caught this either — it guards a
+    // different, wider boundary than this rule's own narrower one).
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.allowlistTraversal,
+      chatId: testChat,
+      permittedTools: new Set([writeFileToolName]),
+      log,
+      dryRun: false,
+      writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistTraversal },
+    });
+
+    const decision = await handler(
+      toolRequest(writeFileToolName, { path: "scratch/../notes.md", content: "hello" }),
+    );
+    expect(decision.behavior).toBe("deny");
+
+    const rows = await handle.db.query.pendingConfirmations.findMany({
+      where: eq(pendingConfirmations.contactJid, jids.allowlistTraversal),
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.resolvedAs).toBeNull();
+  });
+
+  it("still auto-allows a legitimate nested path inside the allowed prefix — the fix isn't over-broad", async () => {
+    // The traversal fix normalizes the path before matching; this proves
+    // that normalization doesn't accidentally reject ordinary, non-
+    // adversarial nested paths that happen to contain a harmless "./" or a
+    // "dir/../dir/file" that never actually leaves the prefix.
+    const handler = buildPermissionHandler({
+      db: handle.db,
+      clock: fixedClock(new Date()),
+      senderJid: jids.allowlistNestedPath,
+      chatId: testChat,
+      permittedTools: new Set([writeFileToolName]),
+      log,
+      dryRun: false,
+      writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+      workspaceAmbientScope: { kind: "private", ownerJid: jids.allowlistNestedPath },
+    });
+
+    const decision = await handler(
+      toolRequest(writeFileToolName, {
+        path: "scratch/sub/../notes.md",
+        content: "hello",
+      }),
+    );
+    expect(decision.behavior).toBe("allow");
   });
 });
