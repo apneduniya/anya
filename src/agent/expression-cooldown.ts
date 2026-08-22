@@ -90,8 +90,8 @@ const MAX_EMOJI_PER_REPLY = 2;
 
 /** Enough of Anya's own past messages to evaluate the widest cooldown window
  * above (`TELEPATHY_GAG_COOLDOWN_MESSAGES`) — kept as its own small, targeted
- * query rather than reusing `history.ts`'s mixed-sender `HISTORY_MESSAGE_LIMIT`
- * window, because a busy chat full of other people's messages would otherwise
+ * query rather than reusing `history.ts`'s mixed-sender history window,
+ * because a busy chat full of other people's messages would otherwise
  * silently push Anya's own recent sends out of a shared window long before
  * their cooldown actually expired. Degrading to "cooldown looks expired" once
  * a lookback genuinely can't see far enough back is the safe failure

@@ -14,7 +14,12 @@ import { contacts, messages } from "../db/schema.js";
 import { recordInboundMessage } from "../transport/repository.js";
 import { toJid } from "../transport/jid.js";
 import type { InboundMessage } from "../transport/types.js";
-import { HISTORY_MESSAGE_LIMIT, loadRecentHistory } from "./history.js";
+import {
+  HISTORY_MAX_MESSAGES,
+  HISTORY_MIN_MESSAGES,
+  HISTORY_WINDOW_MINUTES,
+  loadRecentHistory,
+} from "./history.js";
 
 const config = loadConfig();
 let handle: DbHandle;
@@ -119,25 +124,69 @@ describe("loadRecentHistory (live)", () => {
     expect(history.some((m) => m.body === "this is the triggering message")).toBe(false);
   });
 
-  it("caps at HISTORY_MESSAGE_LIMIT even when more messages exist", async () => {
+  it("keeps only HISTORY_MIN_MESSAGES when everything is outside the window", async () => {
+    // All HISTORY_MIN_MESSAGES + 5 messages sent 2 * HISTORY_WINDOW_MINUTES
+    // ago — a quiet-then-abandoned chat. Nothing past the baseline should
+    // survive: this is the "unchanged from the old flat limit" case.
     const denseChatId = toJid("120363500000000001@g.us");
-    for (let i = 0; i < HISTORY_MESSAGE_LIMIT + 5; i++) {
+    const base = new Date("2026-01-01T00:00:00Z");
+    for (let i = 0; i < HISTORY_MIN_MESSAGES + 5; i++) {
+      const sentAt = new Date(base.getTime() + i * 1000);
       await recordInboundMessage(
         handle.db,
-        () => new Date(Date.now() + i * 1000),
-        baseMessage({
-          id: `dense-${i}`,
-          chatId: denseChatId,
-          text: `message ${i}`,
-          sentAt: new Date(Date.now() + i * 1000),
-        }),
+        () => sentAt,
+        baseMessage({ id: `dense-${i}`, chatId: denseChatId, text: `message ${i}`, sentAt }),
         "zaileys",
       );
     }
 
-    const history = await loadRecentHistory(handle.db, denseChatId, null);
-    expect(history.length).toBe(HISTORY_MESSAGE_LIMIT);
+    const now = new Date(base.getTime() + 2 * HISTORY_WINDOW_MINUTES * 60_000);
+    const history = await loadRecentHistory(handle.db, denseChatId, null, now);
+    expect(history.length).toBe(HISTORY_MIN_MESSAGES);
     await handle.db.delete(messages).where(eq(messages.chatId, denseChatId));
+  });
+
+  it("keeps additional messages beyond the baseline when they're inside the window", async () => {
+    // HISTORY_MIN_MESSAGES + 5 messages, all sent within the last minute —
+    // a genuinely busy chat. All of them should survive, since they're all
+    // inside HISTORY_WINDOW_MINUTES even past the first HISTORY_MIN_MESSAGES.
+    const busyChatId = toJid("120363500000000004@g.us");
+    const base = new Date("2026-01-01T00:00:00Z");
+    const count = HISTORY_MIN_MESSAGES + 5;
+    for (let i = 0; i < count; i++) {
+      const sentAt = new Date(base.getTime() + i * 1000);
+      await recordInboundMessage(
+        handle.db,
+        () => sentAt,
+        baseMessage({ id: `busy-${i}`, chatId: busyChatId, text: `message ${i}`, sentAt }),
+        "zaileys",
+      );
+    }
+
+    const now = new Date(base.getTime() + count * 1000);
+    const history = await loadRecentHistory(handle.db, busyChatId, null, now);
+    expect(history.length).toBe(count);
+    await handle.db.delete(messages).where(eq(messages.chatId, busyChatId));
+  });
+
+  it("never returns more than HISTORY_MAX_MESSAGES even when the whole window is busy", async () => {
+    const packedChatId = toJid("120363500000000005@g.us");
+    const base = new Date("2026-01-01T00:00:00Z");
+    const count = HISTORY_MAX_MESSAGES + 10;
+    for (let i = 0; i < count; i++) {
+      const sentAt = new Date(base.getTime() + i * 1000);
+      await recordInboundMessage(
+        handle.db,
+        () => sentAt,
+        baseMessage({ id: `packed-${i}`, chatId: packedChatId, text: `message ${i}`, sentAt }),
+        "zaileys",
+      );
+    }
+
+    const now = new Date(base.getTime() + count * 1000);
+    const history = await loadRecentHistory(handle.db, packedChatId, null, now);
+    expect(history.length).toBe(HISTORY_MAX_MESSAGES);
+    await handle.db.delete(messages).where(eq(messages.chatId, packedChatId));
   });
 
   it("returns an empty array for a chat with no recorded messages", async () => {
