@@ -289,10 +289,22 @@ export async function captureAttachment(
  * session (`usage/cap.ts`) — found missing in review: without this, an org
  * already blocked over its monthly cap would have every triggered turn
  * correctly stop spending while this path kept calling the real classifier
- * on every admitted, untriggered message regardless, quietly breaking the
- * cap's "blocked means no more spend" guarantee the moment this feature is
- * on. Fails open on its own check failure, same posture as `runTurn`'s.
+ * on every admitted, untriggered message regardless. Fails open on its own
+ * check failure, same posture as `runTurn`'s.
  *
+ * **Narrower than "restores the guarantee," corrected in review**: this
+ * stops *new* extraction spend once the org is already blocked, which is
+ * real and worth having — but it doesn't make the guarantee whole. Neither
+ * this call nor `runTurn`'s own pre-existing extraction call ever records
+ * its own OpenAI classifier spend into `usage_records` at all (a disclosed,
+ * scoped, org-wide gap this PR did not introduce — usage/cap.ts's own doc
+ * comment already names cheap-model classifiers as "not yet wired into"
+ * usage tracking). So extraction's real cost has never counted *toward*
+ * the cap crossing the blocked threshold in the first place, for either
+ * caller; this check only ever stops piling more of it on top once
+ * something else's spend already tripped the cap.
+ *
+ * Passes `allowSupersede: false` — this path structurally cannot produce a
  * Passes `allowSupersede: false` — this path structurally cannot produce a
  * reply, so there is no message to carry `describeExtraction`'s supersede
  * notice through even in principle. Silently overwriting a stored fact with
