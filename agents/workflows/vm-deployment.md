@@ -280,6 +280,15 @@ systemd units every run, which is safe (idempotent) but wasteful for a plain cod
    silently in front of real people is not, and "probably didn't need one" is not a diagnosis
    anyone wants to reconstruct after the fact.
 
+   "Touches a hot-path file" and "changes observable behavior" are not the same question — check
+   whether the new code is actually wired to a caller before treating a restart as risky. Confirmed
+   by example, 2026-08-21: `resolveQuoteTarget` (outbound reply-quotes, #58) lives in
+   `transport/quote-target.ts` and is exercised by its own tests, but has zero call sites in
+   `agent/` or `handle-message.ts` — the "should she quote" decision was never wired up. A restart
+   that deploys it changes nothing anyone in the group would notice, even though the diff touches
+   `transport/zaileys/index.ts`, squarely in the hot-path list above. Grep for the new function/type
+   outside its own module and tests before assuming a hot-path touch means a live behavior change.
+
    If another session or person might also be touching this box, say so before restarting — a
    restart is a real, if brief, outage for whoever is mid-conversation with Anya at that moment,
    and "I'm not in your files" is a different claim from "go ahead and restart production."
