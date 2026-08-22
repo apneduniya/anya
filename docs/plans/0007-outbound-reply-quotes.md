@@ -203,34 +203,50 @@ addressable). Step 4 — wiring `builder.reply(key)` — is where the plan's unv
 (§2's hash-id claim, §3's runtime claim) turned into a genuinely broken send path. §8 below is the
 real state and the real next steps.
 
-## 8. Status (2026-08-21) — two independent adversarial reviews, PR not merged
+## 8. Status (2026-08-22) — rebuilt against every blocking finding; forged authorship remains
 
 Stages 1–3 were built, all gates green (781, then 797 tests), and reviewed twice. **Verdict both
 times: do not merge.** The gates were real and did not matter, because nothing in the test suite
-ever called `send()` with a populated `replyTo` — see §2's corrected contract-test bullet. This is
-the recorded lesson, not just the recorded bug: a green suite proves the code you tested, and nothing
-tells you what you didn't.
+ever called `send()` with a populated `replyTo` — see §2's corrected contract-test bullet. That gap
+is now closed — see below — and it is the recorded lesson worth keeping regardless: a green suite
+proves the code you tested, and nothing tells you what you didn't.
 
-**Shipped and holding up:**
-- The inbound half (stage 1) — rendering a resolved reply-quote into the model prompt — is sound in
-  design (placement, escaping intent, fail-open-safe accessor resolution) but scenarios 19 and 20
-  are real exposure on it: it is the first thing to render a forged or under-escaped quote as fact.
-- `TransportCapabilities.replyQuotes`/`reactions` flags (stage 2) — fine, no behaviour attached to
-  them was ever exercised.
-- `resolveQuoteTarget`'s row-classification logic (unaddressable states: null id, retracted,
-  `@lid` author) — logic is fine; scenario 22 shows the retraction *signal* it depends on is
-  incomplete, not that the logic using it is wrong.
+**Fixed, 2026-08-22 (`5b3e91e`):**
+- **Scenario 1 / §2** — added `messages.quote_key`, a real WhatsApp message key persisted at
+  ingestion (reusing `readReceiptKey`'s own extraction, which already computed this for read
+  receipts and was simply never persisted). Outbound rows get one too, from `SendResult`.
+- **Scenario 15 / §3** — `toQuotedMessage` (replacing `toWaMessageKey`) always hydrates a minimal
+  `{conversation: text}` stub alongside the key, which is what `generateWAMessageFromContent`
+  actually needed to not throw — not a reconstructed `WAMessage`, just a valid content-type key.
+- **Scenario 21 / §5.2** — `fromMe` is now a first-class `QuoteTarget` field, not inferred from
+  `authorJid === null`. The `selfJid` capture is removed entirely: confirmed dead code by reading
+  baileys' `messages-send.js` directly — `userJid` there is `authState.creds.me.id`, read fresh
+  off the live connection, never supplied by a caller.
+- **Scenario 20** — `quoted()` now also neutralises five unicode bracket lookalikes and this
+  codebase's own privileged `"IMPORTANT —"` marker, verified against a script (benign uses of the
+  bare word are untouched) before the tests were written.
+- **Scenario 22** — `handle-delete.ts` now calls `markRetracted` for a human's own
+  delete-for-everyone, reusing the admin-delete guard already computed there rather than
+  re-deriving it.
+- **The missing contract-test assertion** — `transport.contract.ts` gained one assertion, gated on
+  `replyQuotes` + an optional `quoteTarget`: call `send()` with a populated `replyTo`, assert no
+  throw. Wired into `mock.test.ts` (fabricated target — correct there, nothing validates it against
+  a real message) and `zaileys.contract.live.test.ts` (a target built from a message actually sent
+  during that same live run). Verified empirically to be a real assertion, not a no-op: flipping the
+  mock's capability to `false` skips it correctly; injecting a real failure into `send()` fails it.
 
-**Broken, blocking merge:**
-- Scenario 1 / §2: inbound `providerMessageId` cannot address a real message (one-way hash).
-- Scenario 15 / §3: every quoted send throws pre-network (bare-key `reply()` crashes in baileys).
-- Scenario 21 / §5.2: `fromMe` wrong for every DM; `selfJid` threading is dead code for groups.
-- Scenario 19: latent forged-authorship path, live the moment `ANYA_CONTINUATION_ENABLED=true`.
-- No contract-suite assertion exists that would have caught any of the above mechanically.
+**Still open — scenario 19, forged authorship.** zaileys resolves an inbound reply-quote from the
+wire (`contextInfo.participant`/`quotedMessage`) whenever its own message store misses, which is the
+common case on this deployment (`createClient` configures no store). Both `isFromMe` and the quoted
+text are then attacker-controlled. Not exploitable today — `ANYA_CONTINUATION_ENABLED` defaults off,
+so `createReplyToAnyaRule` (the trigger this would forge) is not in the pipeline — but stage 1
+(already merged before this fix) is the first thing to *render* a forged quote to the model as fact
+the moment that switch flips. Deferred deliberately, not overlooked: the fix belongs in
+`extractRepliedToAccessor` (`normalise.ts`), correlating the inbound `contextInfo.stanzaId` against
+this codebase's own `messages.quote_key` — now that it exists — to resolve genuine authorship
+instead of trusting the wire. That is a transport-layer function gaining a DB dependency it does not
+have today, which is an architecture decision, not a mechanical fix, and did not belong rushed into
+the same PR as the send-path rebuild above.
 
-**Next**, per §5.5: decide how a real inbound message id gets persisted (schema change, or a real
-zaileys store), fix `fromMe` to be first-class rather than inferred, harden the escaping in
-`buildRepliedToLine` against scenario 20 and forged authorship (scenario 19) together, and only
-then add the one contract-test assertion this whole class of bug needed from the start. The 5.1
-policy (when she quotes) is unaffected by any of this and can land independently once the send
-path is real.
+The 5.1 policy (when she quotes) is unaffected by any of this and can land independently once
+scenario 19 is resolved or explicitly accepted as a residual risk.
