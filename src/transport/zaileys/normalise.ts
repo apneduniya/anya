@@ -343,6 +343,19 @@ export function toMentionedJids(mentions: readonly string[]): Jid[] {
  * `replied()` genuinely resolving to `null` — a schema mismatch here isn't a
  * reason to throw out of a lazily-invoked accessor deep in trigger
  * evaluation.
+ *
+ * **`quoteKey`, added 2026-08-23 (plan 0007 scenario 19).** `resolved` is
+ * itself `MessageContext`-shaped — it exposes the same `.message(): WAMessage`
+ * method an ordinary inbound context does — so `extractReadReceiptKey` (below)
+ * already knows how to pull a real, vendor-neutral key out of it; reused
+ * as-is rather than duplicating that extraction. This is the quoted
+ * message's own key, present whether zaileys resolved it from a genuine
+ * store hit or reconstructed it from the wire's `contextInfo.stanzaId` —
+ * either way it is the id the sender is *claiming* to quote, which is
+ * exactly what a caller needs to check that claim against
+ * `messages.quoteKey` before trusting `isFromMe`/`text` below (see
+ * `RepliedToMessage`'s own header note and
+ * `transport/repository.ts`'s `resolveGenuineReplyAuthorship`).
  */
 export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -357,6 +370,7 @@ export function extractRepliedToAccessor(raw: unknown): RepliedToAccessor | null
     return {
       isFromMe: parsed.data.isFromMe,
       text: parsed.data.text.length > 0 ? parsed.data.text : null,
+      quoteKey: extractReadReceiptKey(resolved),
     };
   };
 }

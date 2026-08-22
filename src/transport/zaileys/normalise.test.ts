@@ -270,9 +270,14 @@ describe("toInboundMessage", () => {
       NO_SELF_IDENTITY,
     );
     expect(message?.repliedTo).not.toBeNull();
+    // `quoteKey: null` — this fixture's resolved context has no callable
+    // `.message()`, so there is no real key to extract (see
+    // `extractRepliedToAccessor`'s own dedicated describe block below for
+    // the case where one is present).
     await expect(message?.repliedTo?.()).resolves.toEqual({
       isFromMe: true,
       text: "Anya's earlier reply",
+      quoteKey: null,
     });
   });
 });
@@ -313,9 +318,12 @@ describe("extractRepliedToAccessor", () => {
     const accessor = extractRepliedToAccessor({
       replied: async () => ({ isFromMe: false, text: "the original message" }),
     });
+    // `quoteKey: null` — no callable `.message()` on this resolved shape, so
+    // there is nothing for `extractReadReceiptKey` to pull a real key from.
     await expect(accessor?.()).resolves.toEqual({
       isFromMe: false,
       text: "the original message",
+      quoteKey: null,
     });
   });
 
@@ -326,6 +334,7 @@ describe("extractRepliedToAccessor", () => {
     await expect(accessor?.()).resolves.toEqual({
       isFromMe: false,
       text: null,
+      quoteKey: null,
     });
   });
 
@@ -334,6 +343,39 @@ describe("extractRepliedToAccessor", () => {
       replied: async () => ({ isFromMe: "not-a-boolean" }),
     });
     await expect(accessor?.()).resolves.toBeNull();
+  });
+
+  /**
+   * Plan 0007 scenario 19: this is the real key a caller needs to correlate
+   * against `messages.quoteKey` before trusting `isFromMe`/`text` above —
+   * see `transport/repository.ts`'s `resolveGenuineReplyAuthorship`.
+   * `resolved` here is `MessageContext`-shaped, same as an ordinary inbound
+   * one, so `extractReadReceiptKey` (already covered by its own describe
+   * block) is reused as-is rather than duplicated.
+   */
+  it("populates quoteKey from the resolved context's own real message key", async () => {
+    const accessor = extractRepliedToAccessor({
+      replied: async () => ({
+        isFromMe: false,
+        text: "the original message",
+        message: () => ({
+          key: {
+            remoteJid: "999@g.us",
+            id: "real-wa-id",
+            participant: "919000000000@s.whatsapp.net",
+          },
+        }),
+      }),
+    });
+    await expect(accessor?.()).resolves.toEqual({
+      isFromMe: false,
+      text: "the original message",
+      quoteKey: {
+        remoteJid: "999@g.us",
+        id: "real-wa-id",
+        participant: "919000000000@s.whatsapp.net",
+      },
+    });
   });
 });
 

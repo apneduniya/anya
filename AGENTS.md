@@ -228,6 +228,31 @@ Application layout — **built** vs *planned*:
   explicitly-scoped-out Phase 2 (resolving *other* people's `@lid` mentions to names, for
   readability — a separate, larger feature, deliberately not bundled with this fix) are
   `docs/plans/0009-lid-mention-and-identity-resolution.md`.
+
+  **Fixed 2026-08-23, plan 0007 (`docs/plans/0007-outbound-reply-quotes.md`) scenario 19, a real
+  forgery path left open when the outbound reply-quote send path shipped**: `InboundMessage
+  .repliedTo`'s resolved `isFromMe`/`text` are the resolving transport's own claim, and on a
+  message-store miss (the common case here — `createClient` configures none) zaileys resolves both
+  straight from the quoting message's own wire `contextInfo`, which its sender fully controls — a
+  sender could forge "Anya said X" with no @mention and no command. `normalise.ts`'s
+  `extractRepliedToAccessor` stays a pure transport function (no DB) but now also extracts
+  `quoteKey` — the *quoted* message's own real key, reusing `extractReadReceiptKey` as-is against
+  the resolved context (`MessageContext`-shaped like any other). The actual verification is one
+  layer up: `transport/repository.ts`'s new `resolveGenuineReplyAuthorship(db, chatId, quoteKey)`
+  correlates that key against `messages.quoteKey` — ground truth this codebase itself recorded —
+  and returns `null` (never a fallback to the wire) when nothing matches. Two consumers needed it:
+  `agent/triggers.ts`'s `createReplyToAnyaRule` (the trigger decision — an unverified claim never
+  fires the rule) and `agent/turn.ts`'s render path (`buildTurnPrompt`/`buildRepliedToLine`, which
+  states a self-quote as fact to the model *regardless of which trigger fired* — the actual risk
+  the plan's own §8 flagged, since fixing only the rule would have left this wide open the moment
+  any other trigger fired on a message that also carried a forged self-quote). An unconfirmed claim
+  degrades to "someone else's message" — text kept, since it's still a real quote of *something*
+  and already passes through `quoted()`'s escaping — never dropped, never trusted as Anya's own.
+  `transport/mock/index.ts`'s accessor grew a matching `quoteKey` so the fix stays exercisable via
+  `pnpm mock:whatsapp`. Live-verified against real Postgres (`turn.live.test.ts`'s "reply-quote
+  authorship verification (plan 0007 scenario 19)"): a forged self-quote with no matching row
+  renders as someone else's message; a genuine one renders using the row's own recorded text, not
+  whatever copy the wire carried.
 - **`src/identity/`** - `trigger.ts` (the trigger gate: `isMentioned || isCommand`, zaileys computes
   both from the raw signal, no string-matching here); `capabilities.ts` (the fixed `CapabilityKey`
   catalog + `resolveCapabilities`, a DB read unioning a contact's non-revoked grants, org-wide and

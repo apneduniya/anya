@@ -15,8 +15,11 @@
 import type { Config } from "../config/index.js";
 import { isTriggered } from "../identity/trigger.js";
 import type { Db } from "../db/index.js";
-import { isContinuationOfAnyaReply } from "../transport/repository.js";
-import type { InboundMessage, Jid } from "../transport/types.js";
+import {
+  isContinuationOfAnyaReply,
+  resolveGenuineReplyAuthorship,
+} from "../transport/repository.js";
+import type { InboundMessage, InboundMessageKey, Jid } from "../transport/types.js";
 import type { Clock } from "../lib/time.js";
 import type { Logger } from "../lib/logger.js";
 import { createChatCooldown, type ChatCooldown } from "./cooldown.js";
@@ -319,12 +322,37 @@ export function createSameSenderContinuationRule(deps: {
  * against) or when the classifier itself doesn't trigger (whether from
  * cooldown or a low score) — same "doesn't apply, let the next rule try"
  * convention every other soft rule in this file follows.
+ *
+ * **Verifies authorship against `messages`, never trusts `replied.isFromMe`
+ * directly — plan 0007 scenario 19, fixed 2026-08-23.** `repliedTo()`'s
+ * `isFromMe`/`text` are the resolving transport's own claim, and on a
+ * message-store miss (the common case here) that claim comes straight from
+ * the quoting message's wire payload, which its sender fully controls — see
+ * `RepliedToMessage`'s header note. This is exactly the authentication this
+ * rule relies on for its trigger, so it goes through
+ * `resolveGenuineReplyAuthorship` (`transport/repository.ts`) instead, which
+ * answers from this codebase's own recorded `messages` row for the quoted
+ * message's real key. No matching row (an unrecorded target, a `quoteKey`
+ * the adapter couldn't produce, or a genuinely fabricated one) resolves to
+ * `null` — treated the same as "not a reply to Anya," never as "fall back
+ * to the wire's claim."
  */
 export function createReplyToAnyaRule(deps: {
+  db: Db;
   gate: ReplyDirectednessGate;
   clock: Clock;
   log: Logger;
+  /** Overridable for tests only — defaults to the real, Postgres-backed
+   * `resolveGenuineReplyAuthorship`. Same seam `checkContinuation` above
+   * already uses for the identical reason. */
+  resolveGenuineAuthorship?: (
+    db: Db,
+    chatId: Jid,
+    quoteKey: InboundMessageKey,
+  ) => Promise<{ isFromMe: boolean; text: string | null } | null>;
 }): TriggerRule {
+  const resolveGenuineAuthorship = deps.resolveGenuineAuthorship ?? resolveGenuineReplyAuthorship;
+
   return async (ctx) => {
     const { message } = ctx;
     if (message.repliedTo === null || message.text === null) return null;
@@ -347,12 +375,15 @@ export function createReplyToAnyaRule(deps: {
     }
 
     const replied = await message.repliedTo();
-    if (replied === null || !replied.isFromMe) return null;
-    if (replied.text === null) return null;
+    if (replied === null || replied.quoteKey === null) return null;
+
+    const genuine = await resolveGenuineAuthorship(deps.db, message.chatId, replied.quoteKey);
+    if (genuine === null || !genuine.isFromMe) return null;
+    if (genuine.text === null) return null;
 
     const evaluation = await deps.gate.evaluate(deps.clock, deps.log, message.chatId, {
       replyText: message.text,
-      anyaMessageText: replied.text,
+      anyaMessageText: genuine.text,
     });
     deps.log.debug(
       {
@@ -542,7 +573,7 @@ export async function buildGroupTriggerSetup(
         thresholdScore: config.continuation.replyToAnyaThreshold,
         cooldown,
       });
-      rules.push(createReplyToAnyaRule({ gate, clock: deps.clock, log: deps.log }));
+      rules.push(createReplyToAnyaRule({ db: deps.db, gate, clock: deps.clock, log: deps.log }));
     }
   }
 

@@ -193,7 +193,11 @@ describe("createMockTransport (mock-specific driver surface)", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(received).toEqual([
-      { isFromMe: true, text: "3 tasks are open: venue, speakers, swag." },
+      {
+        isFromMe: true,
+        text: "3 tasks are open: venue, speakers, swag.",
+        quoteKey: { remoteJid: groupJid, id: expect.any(String), participant: null },
+      },
     ]);
   });
 
@@ -218,7 +222,13 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(received).toEqual([{ isFromMe: false, text: "Rahul, that's still wrong" }]);
+    expect(received).toEqual([
+      {
+        isFromMe: false,
+        text: "Rahul, that's still wrong",
+        quoteKey: { remoteJid: groupJid, id: expect.any(String), participant: null },
+      },
+    ]);
   });
 
   it("resolves repliedTo to null when no replyTo was given at all", async () => {
@@ -288,6 +298,12 @@ describe("createMockTransport (mock-specific driver surface)", () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(received).toEqual([{ isFromMe: false, text: "in the other group" }]);
+    expect(received).toEqual([
+      {
+        isFromMe: false,
+        text: "in the other group",
+        quoteKey: { remoteJid: otherGroupJid, id: expect.any(String), participant: null },
+      },
+    ]);
   });
 });

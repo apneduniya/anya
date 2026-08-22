@@ -152,18 +152,38 @@ export interface InboundAttachment {
 
 /**
  * The quoted message a reply resolves to, once fetched — see
- * `RepliedToAccessor`'s own doc comment for why this is lazy. `isFromMe` is
- * the load-bearing field: it's what lets `agent/triggers.ts`'s
- * `createReplyToAnyaRule` tell "this replies to Anya's own message" from
- * "this replies to some other human's message" without needing to correlate
- * zaileys' own unstable, locally-reproduced message-id hash
- * (`transport/zaileys/unique-id.ts`) against anything — the resolved quoted
- * context already carries its own authorship.
+ * `RepliedToAccessor`'s own doc comment for why this is lazy.
+ *
+ * **`isFromMe`/`text` are the vendor's own claim, not verified truth —
+ * corrected 2026-08-23, plan 0007 scenario 19.** The previous version of
+ * this comment said the opposite ("the resolved quoted context already
+ * carries its own authorship"), which was true only on a store hit; when
+ * zaileys' own message store misses (the common case here — `createClient`
+ * configures none), it resolves `isFromMe`/`text` straight from the wire's
+ * `contextInfo.participant`/`quotedMessage`, both entirely attacker-
+ * controlled. A sender can forge "Anya said X" with no @mention and no
+ * command. `quoteKey` below is what makes that checkable: it is the quoted
+ * message's own real, vendor-neutral key (same shape as
+ * `InboundMessage.readReceiptKey`), and `transport/repository.ts`'s
+ * `resolveGenuineReplyAuthorship` correlates it against this codebase's own
+ * `messages.quoteKey` column to answer authorship from what was actually
+ * recorded, never from the wire's claim. `agent/triggers.ts`'s
+ * `createReplyToAnyaRule` is the one caller that treats this as a security
+ * decision and is the one required to go through that correlation —
+ * `isFromMe`/`text` here must not be trusted directly for that purpose.
  */
 export interface RepliedToMessage {
   readonly isFromMe: boolean;
   /** `null` when the quoted message had no text (an image, a poll, ...). */
   readonly text: string | null;
+  /**
+   * The quoted message's own real key — `null` when the adapter couldn't
+   * produce one (a capability gap, or a resolved quote with no addressable
+   * key at all). Feed this to `resolveGenuineReplyAuthorship` before trusting
+   * `isFromMe`/`text` above for anything security-relevant; see this
+   * interface's own header note.
+   */
+  readonly quoteKey: InboundMessageKey | null;
 }
 
 /**

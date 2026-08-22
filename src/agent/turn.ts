@@ -25,6 +25,7 @@ import { computeTranscriptionCostUsd } from "../usage/pricing.js";
 import { WHISPER_1_RATE_PER_MINUTE_USD } from "../voice/index.js";
 import type { Transcriber } from "../voice/index.js";
 import { updateMessageBody } from "../transport/index.js";
+import { resolveGenuineReplyAuthorship } from "../transport/repository.js";
 import { loadGroupMemberships, loadHeldRoleTierIds } from "../identity/index.js";
 import { deriveTurnScope } from "../scope/index.js";
 import {
@@ -1305,7 +1306,30 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
   let repliedTo: RepliedToMessage | null = null;
   if (input.repliedTo !== null) {
     try {
-      repliedTo = await input.repliedTo();
+      const resolved = await input.repliedTo();
+      // Plan 0007 scenario 19: `resolved.isFromMe` is the resolving
+      // transport's own unverified claim, and this is the *render* path the
+      // plan flagged as the actual risk — `buildTurnPrompt`/
+      // `buildRepliedToLine` states "one of Anya's own earlier messages" as
+      // fact to the model, regardless of which trigger rule fired. A quote
+      // that merely claims to be from someone else carries no such
+      // authority claim and is passed through as-is (its text is already
+      // rendered through `quoted()`'s untrusted-data escaping); a claimed
+      // self-quote is verified against `messages` first, exactly like
+      // `agent/triggers.ts`'s `createReplyToAnyaRule` — an unconfirmed claim
+      // degrades to "someone else's message," never to trusting the wire.
+      repliedTo =
+        resolved === null || !resolved.isFromMe
+          ? resolved
+          : await (async () => {
+              const genuine =
+                resolved.quoteKey === null
+                  ? null
+                  : await resolveGenuineReplyAuthorship(deps.db, input.chatId, resolved.quoteKey);
+              return genuine !== null && genuine.isFromMe
+                ? { isFromMe: true, text: genuine.text, quoteKey: resolved.quoteKey }
+                : { ...resolved, isFromMe: false };
+            })();
     } catch (err: unknown) {
       deps.log.warn(
         { err, chatId: input.chatId },
