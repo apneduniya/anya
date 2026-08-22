@@ -685,6 +685,16 @@ export function createZaileysTransport(
       try {
         const metadata = await client.group.metadata(groupJid);
         let unresolvedLidCount = 0;
+        // Plan 0009 Phase 2's own open question, not a permanent product
+        // need on its own: does `lidToPn`'s local mapping cache ever
+        // actually resolve anything for this account, now, at this scale —
+        // separate from `unresolvedLidCount` below, which only ever counted
+        // failures and would stay silent even if this succeeded constantly.
+        // Kept alongside that counter rather than replacing it, since a
+        // resolved-count answers a different question ("is this mechanism
+        // worth building on") than an unresolved-count does ("how big is
+        // the remaining gap").
+        let resolvedViaLidToPnCount = 0;
         const participants = await Promise.all(
           metadata.participants.map(async (p): Promise<GroupParticipant> => {
             // WhatsApp presents a participant this account hasn't directly
@@ -723,6 +733,7 @@ export function createZaileysTransport(
                 const resolved = await client.lidToPn(p.id);
                 if (resolved) {
                   jid = resolved;
+                  resolvedViaLidToPnCount += 1;
                 } else {
                   // WhatsApp genuinely has no mapping yet for this account
                   // (this account has never exchanged messages with that
@@ -752,6 +763,12 @@ export function createZaileysTransport(
               totalParticipants: participants.length,
             },
             "zaileys: some group participants could not be resolved from a @lid pseudonym to a real phone-number JID — recorded as-is, so they won't match anything scoped by phone JID until WhatsApp teaches this account their mapping",
+          );
+        }
+        if (resolvedViaLidToPnCount > 0) {
+          log.info(
+            { groupJid, resolvedViaLidToPnCount, totalParticipants: participants.length },
+            "zaileys: lidToPn's local mapping cache resolved a @lid participant that group.metadata()'s own phoneNumber field did not — plan 0009 Phase 2 measurement",
           );
         }
         return participants;
