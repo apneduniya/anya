@@ -141,15 +141,23 @@ function handler() {
     permittedTools: new Set([SHARE_TOOL]),
     log,
     dryRun: false,
-    // `share` is never a write-allowlist candidate, even with the feature
-    // enabled (plan 0008 §4's own header — memory-sharing changes stay
-    // human-only by explicit operator decision) — enabled here anyway, on
-    // purpose, so this file's own real assertion (a genuinely new share
-    // still has to ask a human the first time, step 1 below) is proof of
-    // that, not just proof of a disabled flag. This is a different axis
-    // from the repeat-approval mechanism exercised in step 5 — that one
-    // stays universal, share included (plan 0008 §7).
+    // `share` is never a write-allowlist candidate — the rule set has
+    // exactly one entry, keyed on `(WORKSPACE_MCP_SERVER_NAME, "write_file")`,
+    // so a `share` request fails the server check before any per-tool logic
+    // even runs (plan 0008 §4's own header — memory-sharing changes stay
+    // human-only by explicit operator decision). Enabled here as defense in
+    // depth, not as this test's actual coverage of that guarantee —
+    // **correction, 2026-08-22, adversarial review**: an earlier version of
+    // this comment overstated what setting this to `true` proves. It cannot
+    // add regression coverage beyond the server-name keying itself (this
+    // test would pass identically with the flag left at its real default,
+    // `false`); the real assertion that a genuinely new `share` still has to
+    // ask a human is what step 1 below actually tests, independent of this
+    // flag. `permissions.live.test.ts`'s own "never auto-allows a memory
+    // tool" test is where the write-allowlist/memory boundary is actually
+    // exercised.
     writeAllowlist: { enabled: true, workspacePathPrefixes: ["scratch/"] },
+    workspaceAmbientScope: null,
   });
 }
 

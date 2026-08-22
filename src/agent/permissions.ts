@@ -95,6 +95,18 @@ export interface PermissionHandlerDeps {
   /** `config.writeAllowlist` — see `write-allowlist.ts`'s own header for
    * what this can and cannot ever pre-approve. */
   readonly writeAllowlist: WriteAllowlistConfig;
+  /**
+   * This turn's ambient workspace scope (`workspace/scope.ts`'s
+   * `ambientWorkspaceScope`) — **added 2026-08-22, adversarial review**,
+   * closing a real gap: `write-allowlist.ts`'s `write_file` rule needs this
+   * to tell "this call's default target is my own private workspace" from
+   * "this call's default target is a group's shared one," since the rule
+   * only ever inspected the call's own (optional) `scope` *argument* and
+   * had no way to see what an *omitted* one actually defaults to. `null`
+   * when it couldn't be computed — treated as "not private," same fail-
+   * toward-asking-a-human posture as everything else in this handler.
+   */
+  readonly workspaceAmbientScope: ResourceScope | null;
 }
 
 /**
@@ -398,6 +410,7 @@ async function decide(
       serverName,
       bareToolName,
       request.input,
+      deps.workspaceAmbientScope,
     );
     if (allowlistReason !== null) {
       await recordAutoApprovedConfirmation(deps.db, deps.clock, {

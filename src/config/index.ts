@@ -567,7 +567,19 @@ const schema = z.object({
       .transform((v) =>
         v.split(",")
           .map((s) => s.trim())
-          .filter((s) => s.length > 0),
+          .filter((s) => s.length > 0)
+          // Every prefix ends in `/`, appended if the operator omitted it —
+          // found in adversarial review, 2026-08-22: `ANYA_WRITE_ALLOWLIST_
+          // WORKSPACE_PREFIXES=scratch` (a plausible typo; nothing in the
+          // variable's own name implies the trailing slash matters) would
+          // otherwise also match `scratch-secrets.md` or any other file
+          // merely sharing the string, not the directory, once matched via
+          // plain `path.startsWith`. `write-allowlist.ts`'s own
+          // `normalizePrefix` does this too, defensively, so this holds
+          // even for a caller that doesn't go through config — but fixing
+          // it here as well means the value logged/compared anywhere else
+          // in this codebase is the same, already-correct string.
+          .map((s) => (s.endsWith("/") ? s : `${s}/`)),
       ),
   }),
 

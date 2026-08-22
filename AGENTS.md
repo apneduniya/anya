@@ -652,6 +652,37 @@ Application layout — **built** vs *planned*:
   calls would differ by argument rather than by which test constructed them. Full reasoning,
   evidence, and the rejected-tier writeup: `docs/plans/0008-confirmation-decision-tiers.md`.
 
+  **Adversarial review, same day, before any of the above could be considered settled** — a fresh
+  subagent given the diff cold, instructed to find real bugs rather than confirm the design, found
+  two genuine security gaps in the write-allowlist, both reachable with an ordinary group-chat call
+  and neither considered when it shipped (the feature ships **disabled by default**, so nothing in
+  production was ever actually exposed either way). First, and more severe:
+  `isWriteFileWithoutScope` only ever checked whether the call's own `scope` *argument* was present
+  — never what an *omitted* one defaults to — and `tools/workspace/server.ts`'s `write_file` defaults
+  to the turn's ambient workspace, which is the group's own **shared** one for any turn that started
+  in a group chat. So the plainest possible call, no `scope` argument at all, auto-allowed a write
+  into a workspace every group member can read — directly contradicting the mechanism's own "your
+  own disposable scratch space" framing. Fixed by threading the turn's ambient `ResourceScope` into
+  `checkWriteAllowlist` (`turn.ts`'s `workspaceAmbientScope`, computed unconditionally and passed
+  through the same way `browserAmbientScope` already is for `classifyBrowserTool`'s analogous need)
+  and requiring it to be `"private"` before anything else runs. Second: `path.startsWith(prefix)` ran
+  on the *raw* string, so `"scratch/../notes.md"` matched (it starts with `"scratch/"` as characters)
+  while actually resolving outside `scratch/` — still inside the workspace root, so
+  `workspace/paths.ts`'s own root-containment check (a wider, different boundary) wouldn't have
+  caught it either. Fixed by normalizing the path (`path.posix.normalize`) and rejecting anything
+  that still escapes upward, before the prefix check runs. A third, lower-severity finding — an
+  operator-configured prefix missing its trailing `/` would also match an unrelated file merely
+  sharing the string (`scratch-secrets.md`) — is now closed in two places, `config/index.ts`'s own
+  transform and `write-allowlist.ts`'s own `normalizePrefix`, so the module's contract doesn't
+  silently depend on every caller having gone through config. The same review also caught a
+  test-honesty issue, not a functional bug: `share-confirmation.live.test.ts` claimed
+  `writeAllowlist: {enabled: true}` "proved" `share` could never match, when the rule set's own
+  server-name keying makes that true regardless of the flag — comment corrected to say so, rather
+  than overstate what the test covers. `src/agent/write-allowlist.test.ts` (new, 15 cases, no
+  database) closes the unit-test coverage plan 0008 §4.5 had promised and never shipped, directly
+  exercising both regressions above. Full writeup: `docs/plans/0008-confirmation-decision-tiers.md`
+  §9.
+
   `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the
