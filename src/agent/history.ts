@@ -131,6 +131,9 @@ export async function loadRecentHistory(
       kind: messages.kind,
       body: messages.body,
       sentAt: messages.sentAt,
+      // Selected only for the window-cutoff comparison below, never for
+      // display or ordering — see that comparison's own note on why.
+      createdAt: messages.createdAt,
       providerMessageId: messages.providerMessageId,
     })
     .from(messages)
@@ -165,7 +168,18 @@ export async function loadRecentHistory(
   // `HISTORY_WINDOW_MINUTES` gets to look back further than 10 messages
   // would reach, a quiet one doesn't pay for a window it didn't fill.
   const cutoff = new Date(now.getTime() - HISTORY_WINDOW_MINUTES * 60_000);
-  const kept = rows.filter((row, i) => i < HISTORY_MIN_MESSAGES || row.sentAt >= cutoff);
+  // `createdAt` (this server's own insertion time), not `sentAt` (the
+  // vendor-reported, sender-device-clock-dependent timestamp) — found in
+  // review. `transport/repository.ts`'s `loadLastOutboundRun`/
+  // `isContinuationOfAnyaReply` already avoid `sentAt` for absolute-time
+  // reasoning for the identical reason: a delayed delivery or a sender's
+  // skewed device clock could put a genuinely-recent message's `sentAt`
+  // outside this window, silently reproducing the "message scrolled out
+  // of context" failure this feature exists to fix, via clock skew rather
+  // than raw message volume. Ordering above still uses `sentAt` (display
+  // order — a separate concern, and this codebase's existing convention
+  // for it, unchanged here).
+  const kept = rows.filter((row, i) => i < HISTORY_MIN_MESSAGES || row.createdAt >= cutoff);
 
   return kept.reverse();
 }

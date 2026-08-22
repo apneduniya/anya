@@ -125,9 +125,23 @@ describe("loadRecentHistory (live)", () => {
   });
 
   it("keeps only HISTORY_MIN_MESSAGES when everything is outside the window", async () => {
-    // All HISTORY_MIN_MESSAGES + 5 messages sent 2 * HISTORY_WINDOW_MINUTES
-    // ago — a quiet-then-abandoned chat. Nothing past the baseline should
-    // survive: this is the "unchanged from the old flat limit" case.
+    // All HISTORY_MIN_MESSAGES + 5 messages, a quiet-then-abandoned chat.
+    // Nothing past the baseline should survive: this is the "unchanged from
+    // the old flat limit" case.
+    //
+    // `sentAt` is faked to a fixed past date (only `ORDER BY` and display
+    // ever read it), but the window cutoff itself compares against
+    // `created_at` — a real, DB-side `now()` default (`db/schema.ts`) that
+    // cannot be backdated by this test's injected clock the way `sentAt`
+    // can. Found in review, the hard way: the original version of this test
+    // faked `now` to `base + 2 * WINDOW` (i.e. relative to the year-2026
+    // `base`), which meant the *real* `created_at` (whenever this test
+    // actually runs) always evaluated as "inside the window" no matter what
+    // — silently making this assertion pass for the wrong reason, then
+    // outright fail once the cutoff switched from `sentAt` to `created_at`.
+    // Fixed by making `now` relative to real wall-clock time instead, which
+    // is the one thing actually controllable here without waiting for real
+    // elapsed time.
     const denseChatId = toJid("120363500000000001@g.us");
     const base = new Date("2026-01-01T00:00:00Z");
     for (let i = 0; i < HISTORY_MIN_MESSAGES + 5; i++) {
@@ -140,16 +154,19 @@ describe("loadRecentHistory (live)", () => {
       );
     }
 
-    const now = new Date(base.getTime() + 2 * HISTORY_WINDOW_MINUTES * 60_000);
+    const now = new Date(Date.now() + 2 * HISTORY_WINDOW_MINUTES * 60_000);
     const history = await loadRecentHistory(handle.db, denseChatId, null, now);
     expect(history.length).toBe(HISTORY_MIN_MESSAGES);
     await handle.db.delete(messages).where(eq(messages.chatId, denseChatId));
   });
 
   it("keeps additional messages beyond the baseline when they're inside the window", async () => {
-    // HISTORY_MIN_MESSAGES + 5 messages, all sent within the last minute —
-    // a genuinely busy chat. All of them should survive, since they're all
+    // HISTORY_MIN_MESSAGES + 5 messages, all recorded moments ago — a
+    // genuinely busy chat. All of them should survive, since they're all
     // inside HISTORY_WINDOW_MINUTES even past the first HISTORY_MIN_MESSAGES.
+    // `now` is real current time, read *after* seeding (see the previous
+    // test's own note on why `created_at` can't be backdated) — every
+    // row's real insertion time is then trivially within the window.
     const busyChatId = toJid("120363500000000004@g.us");
     const base = new Date("2026-01-01T00:00:00Z");
     const count = HISTORY_MIN_MESSAGES + 5;
@@ -163,13 +180,13 @@ describe("loadRecentHistory (live)", () => {
       );
     }
 
-    const now = new Date(base.getTime() + count * 1000);
-    const history = await loadRecentHistory(handle.db, busyChatId, null, now);
+    const history = await loadRecentHistory(handle.db, busyChatId, null, new Date());
     expect(history.length).toBe(count);
     await handle.db.delete(messages).where(eq(messages.chatId, busyChatId));
   });
 
   it("never returns more than HISTORY_MAX_MESSAGES even when the whole window is busy", async () => {
+    // Same "now is real, read after seeding" reasoning as the previous test.
     const packedChatId = toJid("120363500000000005@g.us");
     const base = new Date("2026-01-01T00:00:00Z");
     const count = HISTORY_MAX_MESSAGES + 10;
@@ -183,8 +200,7 @@ describe("loadRecentHistory (live)", () => {
       );
     }
 
-    const now = new Date(base.getTime() + count * 1000);
-    const history = await loadRecentHistory(handle.db, packedChatId, null, now);
+    const history = await loadRecentHistory(handle.db, packedChatId, null, new Date());
     expect(history.length).toBe(HISTORY_MAX_MESSAGES);
     await handle.db.delete(messages).where(eq(messages.chatId, packedChatId));
   });
