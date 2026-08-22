@@ -176,6 +176,9 @@ function baseDeps(
     // multi-bubble tests override this explicitly with an injected clock.
     bubbleDelayMultiplier: 0,
     scheduleWaker: null,
+    // Off by default here too, matching the real config default — the
+    // dedicated always-extract tests override this explicitly.
+    alwaysExtractEnabled: false,
     ...overrides,
   };
   return deps;

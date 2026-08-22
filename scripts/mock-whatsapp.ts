@@ -384,6 +384,7 @@ async function main(): Promise<void> {
     usageWarnThresholdFraction: config.usage.warnThresholdFraction,
     multiBubbleEnabled: config.multiBubble.enabled,
     bubbleDelayMultiplier: config.multiBubble.delayMultiplier,
+    alwaysExtractEnabled: config.alwaysExtract.enabled,
   };
   transport.onMessage((message) => {
     handleIncomingMessage(messageHandlerDeps, message);

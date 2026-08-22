@@ -41,6 +41,8 @@ import { chunkMessage } from "./chunk-message.js";
 import type { Embedder } from "../embeddings/index.js";
 import type { PipedreamConfig } from "../tools/pipedream/index.js";
 import { checkWatchTriggers } from "../tools/automations/repository.js";
+import { extractMemoriesFromTurn } from "../memory/extract.js";
+import { deriveTurnScope } from "../scope/index.js";
 
 /**
  * Length-proportional, clamped pacing between successive bubble/chunk sends
@@ -160,6 +162,14 @@ export interface MessageHandlerDeps {
   readonly usageWarnThresholdFraction: RunTurnDeps["usageWarnThresholdFraction"];
   readonly transcriber: RunTurnDeps["transcriber"];
   readonly multiBubbleEnabled: RunTurnDeps["multiBubbleEnabled"];
+  /** `config.alwaysExtract.enabled` — off by default. When on, every recorded
+   * inbound message (not just the one that triggers a turn) is passed
+   * through `memory/extract.ts`'s classifier, closing the gap where a
+   * time-bound fact stated in a message that never triggers Anya (no
+   * mention, no name-keyword, relevance/continuation off or missed) was
+   * simply never considered for extraction at all — see `handleIncoming-
+   * Message`'s own call site for the full reasoning. */
+  readonly alwaysExtractEnabled: boolean;
   /** Passed straight through to `runTurn` — see `RunTurnDeps.scheduleWaker`'s
    * own doc comment. Also used directly by this file: a matched `watch`
    * trigger (`checkWatchTriggers`, below) wakes the scheduler immediately,
@@ -224,6 +234,80 @@ export async function captureAttachment(
 }
 
 /**
+ * `config.alwaysExtract.enabled` (`ANYA_ALWAYS_EXTRACT_ENABLED`, off by
+ * default) — runs `memory/extract.ts`'s classifier against *every* recorded
+ * inbound message, not just the one that ends up triggering a turn. Without
+ * this, a message that never triggers Anya at all is never even considered
+ * for extraction (`turn.ts`'s own call site only ever sees the triggering
+ * message's text) — confirmed as a real gap 2026-08-22: a stated meeting
+ * time and a ticket-launch time were only captured because those particular
+ * messages happened to also trigger a turn, and nothing guarantees that in
+ * general.
+ *
+ * Fire-and-forget, not awaited by the caller — this runs inside the
+ * per-chat `messageQueue` task, and awaiting a classifier call here would
+ * add real, standing latency to every message in every chat when this
+ * feature is on, serialized the same way processing the next message in
+ * this chat already is. Matches `memory/extract.ts`'s own "not latency-
+ * sensitive, never risk the actual reply" posture — there is no reply to
+ * protect here, but there is message-queue throughput, and the same
+ * reasoning applies: a failure here changes nothing about the message that
+ * was already recorded, it just means this one message wasn't considered
+ * for extraction.
+ *
+ * Deliberately independent of `deps.organization`/batching state: this call
+ * may run for a message that later *also* gets extracted again as part of a
+ * triggered turn (`turn.ts`'s own extraction call, on the batch's merged
+ * text) — a disclosed, accepted overlap, not a bug worth engineering around.
+ * `memory/extract.ts`'s own supersede logic already treats a duplicate
+ * self-report as an ordinary contradiction-or-new-fact case; the cost is at
+ * most one extra classifier call on a message that would have been
+ * extracted anyway, never a wrong or corrupted record.
+ */
+function alwaysExtract(
+  deps: Pick<
+    MessageHandlerDeps,
+    "db" | "log" | "embedder" | "confirmationClassifier" | "organization" | "configuredGroups" | "alwaysExtractEnabled"
+  >,
+  message: InboundMessage,
+  sourceMessageId: string | null,
+): void {
+  if (!deps.alwaysExtractEnabled) return;
+  if (sourceMessageId === null) return;
+  if (deps.organization === null) return;
+  if (message.text === null || message.text.trim().length === 0) return;
+
+  const turn = deriveTurnScope({
+    isGroup: message.isGroup,
+    chatId: message.chatId,
+    configuredGroupJids: deps.configuredGroups.has(message.chatId)
+      ? new Set([message.chatId])
+      : new Set(),
+  });
+
+  void extractMemoriesFromTurn(
+    deps.db,
+    deps.confirmationClassifier,
+    { log: deps.log, embedder: deps.embedder },
+    {
+      senderJid: message.senderJid,
+      isGroup: message.isGroup,
+      chatId: message.chatId,
+      sourceMessageId,
+      messageText: message.text,
+      observedAt: message.sentAt,
+      turn,
+      organizationId: deps.organization.id,
+    },
+  ).catch((err: unknown) => {
+    deps.log.error(
+      { err, chatId: message.chatId },
+      "always-extract: extraction failed for this message — continuing",
+    );
+  });
+}
+
+/**
  * Fire-and-forget by design, matching how `transport.onMessage`'s handler is
  * called today — errors are logged, never thrown back at the transport's
  * event emitter.
@@ -258,6 +342,7 @@ export function handleIncomingMessage(deps: MessageHandlerDeps, message: Inbound
       });
 
       await captureAttachment(deps, message, sourceMessageId);
+      alwaysExtract(deps, message, sourceMessageId);
 
       // `message-batch.ts` decides whether this bubble joins a pending batch
       // (nothing to do right now — its eventual flush arrives later via

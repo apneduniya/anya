@@ -563,6 +563,7 @@ async function start({
     multiBubbleEnabled: config.multiBubble.enabled,
     bubbleDelayMultiplier: config.multiBubble.delayMultiplier,
     scheduleWaker,
+    alwaysExtractEnabled: config.alwaysExtract.enabled,
   };
 
   transport.onMessage((message) => {
