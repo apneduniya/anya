@@ -33,6 +33,7 @@ import { z } from "zod";
 import type { Db } from "../../db/index.js";
 import { resolveGroupTargetByLabel } from "../../identity/roles-repository.js";
 import type { Logger } from "../../lib/logger.js";
+import { systemClock } from "../../lib/time.js";
 import type { ResourceScope } from "../../scope/types.js";
 import { serializeScope } from "../../scope/types.js";
 import type { Jid } from "../../transport/types.js";
@@ -49,6 +50,7 @@ import {
   setConnectionScope,
 } from "../pipedream/repository.js";
 import { canWidenConnectionScope, isShareableConnectionScope } from "../pipedream/scope.js";
+import { refreshAppToolCache } from "../pipedream/sync.js";
 
 export const CONNECTIONS_MCP_SERVER_NAME = "connections";
 
@@ -203,6 +205,25 @@ export async function startConnectionsToolServer(
         appSlug,
         connectorJid: callerJid,
       });
+      // Best-effort, fire-and-forget, never awaited or allowed to roll back
+      // the connection: real production incident, 2026-08-22 — two Gmail
+      // connections existed for over a day with every one of their tools
+      // permanently unmounted, because `pipedream_tool_cache` had no row for
+      // `gmail` and nothing had ever called `refreshAppToolCache` for it (no
+      // script, no scheduled job, nothing run on connect). This closes the
+      // gap at its source instead of relying on an operator remembering to
+      // run `pnpm sync:pipedream-tools` after the fact. A failure here changes
+      // nothing about the connect flow that already succeeded — it just
+      // leaves this app's tools in the same unmounted state they'd have been
+      // in before this existed, not a new failure mode.
+      void refreshAppToolCache(db, systemClock, input.pipedream, appSlug, log).catch(
+        (err: unknown) => {
+          log.error(
+            { err, appSlug, connectionId: connection.id },
+            "connections: connect_app's best-effort tool-cache refresh failed — continuing",
+          );
+        },
+      );
       try {
         const token = await input.mintPipedreamToken(input.pipedream);
         const connectToken = await input.createConnectToken(
