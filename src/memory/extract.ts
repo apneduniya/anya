@@ -466,6 +466,7 @@ export async function extractMemoriesFromTurn(
           keptId: targetId,
           keptContent: byId.get(targetId)?.content ?? "",
           newContent: candidate.content,
+          reason: isShared ? "shared" : "no-reply-path",
         });
         deps.log.info(
           { memoryId: targetId, senderJid: input.senderJid, isShared },
@@ -567,6 +568,19 @@ export interface KeptContradiction {
   readonly keptId: string;
   readonly keptContent: string;
   readonly newContent: string;
+  /**
+   * Why this wasn't superseded — `"shared"` (the original reason, a row
+   * with active grants) or `"no-reply-path"` (`allowSupersede: false`,
+   * `handle-message.ts`'s `alwaysExtract` — no reply exists to surface a
+   * supersede notice through at all). Added in review after `kept` gained
+   * a second cause: `describeExtraction` (`agent/turn.ts`) previously had
+   * only one hardcoded explanation ("because that one has been shared with
+   * others"), which would have been actively wrong for this reason had
+   * anything ever rendered it — currently nothing does, since
+   * `alwaysExtract`'s outcome is never surfaced through a reply, but this
+   * closes the latent trap for the next caller that does both at once.
+   */
+  readonly reason: "shared" | "no-reply-path";
 }
 
 export interface ExtractionOutcome {

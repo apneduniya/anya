@@ -301,6 +301,33 @@ export async function captureAttachment(
  * applies that same "keep both rather than silently destroy one" posture
  * here, for every row, not just shared ones.
  *
+ * **The real trade this makes, named rather than assumed away** (found in
+ * review): a genuine self-correction stated across two untriggered messages
+ * ("meeting's at 10pm" / "actually 11pm") now produces two permanently
+ * *kept*, contradicting rows through this path alone, rather than the
+ * second correcting the first — worse for recall quality than hard
+ * supersession, in exchange for never silently destroying a row a
+ * misclassification shouldn't have touched. Not literally unreconcilable:
+ * `recall` surfaces every row for a subject regardless of kept/superseded
+ * state, so a person asking "what do you know about the meeting" sees both
+ * and can say which is right; and a *later triggered* message restating
+ * the fact goes through `runTurn`'s own extraction (`allowSupersede`
+ * defaults `true` there), which is shown both rows as candidates and can
+ * still properly supersede one. So the contradiction is temporary and
+ * discoverable, not permanent and hidden — but it is a real, live
+ * contradiction sitting in the record until one of those two things
+ * happens, not an edge case that resolves itself.
+ *
+ * **Not a gap, raised in review and rejected as one**: a message in a
+ * WhatsApp group Anya sits in but that was never added to `chapter_groups`
+ * (including during discovery mode, before an operator has seeded one at
+ * all) is never considered for extraction, same as it's never considered
+ * for anything else. That is the admission gate working as designed, not
+ * a coverage hole in this feature specifically — extending extraction to
+ * reach past it would silently reopen the exact admission-bypass bug this
+ * file's own history above already fixed once. Memory only ever comes from
+ * an admitted source; that is the whole point of gating this here at all.
+ *
  * **Disclosed gap, found in review, not closed here**: a voice note is
  * skipped just like any other `message.text === null` case below, but for a
  * different reason than an image or sticker — a voice note's transcript
@@ -474,6 +501,19 @@ export function handleIncomingMessage(deps: MessageHandlerDeps, message: Inbound
  *
  * Both are the same mistake: `1 message = 1 turn` stopped being true when
  * batching shipped, and these two call sites were not updated with it.
+ *
+ * **Maintenance note, found in review**: `alwaysExtract` is called at two
+ * separate early-return sites below (the DM rate-cap pause, and the
+ * `!triggered && !awaitingReply` branch) — both past the admission gate,
+ * both in a branch that will not go on to call `runTurn`. This is the
+ * *third* time this function's early-return shape has needed the exact
+ * same fix applied at more than one site (see the batching note above for
+ * the first two). If a future change adds another early return anywhere
+ * between the admission gate and the eventual `runTurn` call — a new rate
+ * limit, a new gate — it must call `alwaysExtract` first too, or the
+ * untriggered-message extraction path silently regresses to the exact
+ * coverage gap this feature exists to close, for whatever new condition
+ * was just added.
  */
 export async function processTurnForBatch(
   deps: MessageHandlerDeps,

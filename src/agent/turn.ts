@@ -1275,6 +1275,7 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
       log: deps.log,
     },
     deps.clock(),
+    deps.log,
   );
   // Resolved here, not inside buildTurnPrompt, which stays synchronous and pure
   // so it is testable without a transport. A throwing accessor must not lose the
@@ -1647,8 +1648,15 @@ function describeExtraction(
     );
   }
   for (const k of outcome.kept) {
+    // `reason` distinguishes why this wasn't superseded — see
+    // `KeptContradiction`'s own doc comment. `"no-reply-path"` is not
+    // actually reachable through this function today (`alwaysExtract`'s
+    // outcome never reaches a reply at all), but rendering the right text
+    // for it now, rather than always claiming "shared", closes a latent
+    // trap for a future caller that combines the two.
+    const why = k.reason === "shared" ? "that one has been shared with others" : "of how it was recorded";
     parts.push(
-      `(Noted "${k.newContent}", but I've kept "${k.keptContent}" too rather than replacing it, because that one has been shared with others. Tell me which should stand.)`,
+      `(Noted "${k.newContent}", but I've kept "${k.keptContent}" too rather than replacing it, because ${why}. Tell me which should stand.)`,
     );
   }
 
