@@ -382,15 +382,32 @@ Proposed shape, reusing the exact fallback chain already proven for `group_parti
 
 ## 8. Implementation status
 
-**Phase 1: shipped 2026-08-22.** `transport/zaileys/index.ts` captures `selfJid`/`selfLid` at
-connect time (with the `pnToLid` fallback per §5.2); `normalise.ts`'s `toInboundMessage` computes
-`isMentioned` via the corrected, normalized-set check from §5.4. 7 new unit tests cover scenarios
-1-5 of the matrix directly (`normalise.test.ts`'s new `describe` block); all 78 pre-existing tests
-in that file pass unmodified via the new parameter's default value. Full suite: 843/843 unit tests
-pass, typecheck clean, lint clean, format clean. See `AGENTS.md`'s `src/transport/` entry for the
-full writeup. Scenario 6 (reply-quote-to-Anya) was independently confirmed live per §2.4's update,
-not by this code change (no code there needed to change). Not yet deployed to production as of this
-writing — see this plan's own PR/deploy trail for when it ships.
+**Phase 1: shipped and deployed to production 2026-08-22.** `transport/zaileys/index.ts` captures
+`selfJid`/`selfLid` at connect time (with the `pnToLid` fallback per §5.2); `normalise.ts`'s
+`toInboundMessage` computes `isMentioned` via the corrected, normalized-set check from §5.4, with
+`selfIdentity` a **required** parameter, not defaulted — an adversarial review pass before merge
+caught that a default would silently cover a future production call site forgetting it, reopening
+the exact bug with no type error. 8 new unit tests cover the scenario matrix directly
+(`normalise.test.ts`'s new `describe` block, including a real-shape regression added post-deploy,
+see below); all 78 pre-existing tests in that file were updated to pass an explicit
+`NO_SELF_IDENTITY` constant rather than relying on a default. Full suite: 842/842 unit tests pass,
+typecheck clean, lint clean, format clean. PR #71, merged and deployed same day. See `AGENTS.md`'s
+`src/transport/` entry for the full writeup. Scenario 6 (reply-quote-to-Anya) was independently
+confirmed live per §2.4's update, not by this code change (no code there needed to change).
+
+**Post-deploy correction, same day.** The very first production connect after deploy logged
+`selfLid: "196001486884935:2@lid"` — baileys' own `me.lid`, for *this* account's own connecting
+device, carries a device suffix. This directly contradicts §5.4's pre-deploy sample (446
+`senderLid` values, every `group_participants` lid row, 2000 sampled mentions — zero colons found),
+now understood to describe *other* people's lid values specifically, not `me.lid` from a live
+connect event. The fix itself was unaffected — `normalizeJidLike` was written generically (strips a
+device suffix off any all-digits local part, not scoped to one domain) precisely because the
+pre-deploy sample was known to be incomplete evidence, not a guarantee, and it handles the real
+suffixed value correctly (confirmed directly: `normalizeJidLike("196001486884935:2@lid") ===
+normalizeJidLike("196001486884935@lid")`) — but the code comment claiming "zero @lid values ever
+carry one" was now a false statement in shipped code, corrected the same day, with a new regression
+test (`normalise.test.ts` scenario 6) locking in the real observed shape rather than only the
+hypothetical one that had been verified pre-deploy.
 
 **Phase 2: not started, by design (Q1's answer).** §6's overlap measurement (23/23 mention-lids in
 a 500-row production sample resolved via `group_participants` alone) is worth preserving for

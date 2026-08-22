@@ -421,14 +421,23 @@ export function extractReadReceiptKey(raw: unknown): InboundMessageKey | null {
  * normalization, the same one `isTagMe`'s own comparison already relies on
  * for the phone-JID case.
  *
- * **Verified, not assumed, that a `@lid` value can carry a device suffix at
- * all** (plan 0009, adversarial review): queried 446 real `senderLid` values
- * and every `@lid` row in `group_participants` and a 2000-message mention
- * sample from production — zero carried a `:`. The regex below only strips
- * a suffix off an all-digits local part, which covers both address spaces
- * identically; if a lid ever *did* carry one, this still handles it, so
- * this note records the verification, not a limitation being carried
- * forward unfixed.
+ * **A `@lid` value can carry a device suffix — confirmed live, not merely
+ * possible in theory.** Pre-deploy, a 446-row `senderLid` sample plus every
+ * `@lid` row in `group_participants` plus a 2000-message mention sample all
+ * came back with zero colons, which read as "lids don't carry one." **Wrong,
+ * or at least incomplete**: the very first production connect after this
+ * fix shipped logged `selfLid: "196001486884935:2@lid"` — baileys' own
+ * `me.lid`, for *this* account's own connecting device, does carry one.
+ * The three things sampled pre-deploy (other people's `senderLid`, resolved
+ * `group_participants` rows, and mentions) are apparently normalized
+ * upstream somewhere before this codebase ever sees them; `me.lid` from a
+ * live connect event is not. The regex below was written generically
+ * (strips a suffix off any all-digits local part, regardless of domain) for
+ * exactly this reason — not knowing in advance which forms would need it is
+ * why it isn't scoped to `@s.whatsapp.net` only, and it turned out to
+ * matter for the lid side after all. Confirmed correct against the real
+ * value: `normalizeJidLike("196001486884935:2@lid") ===
+ * normalizeJidLike("196001486884935@lid")`.
  */
 function normalizeJidLike(raw: string): string {
   return raw.replace(/^(\d+):\d+(@.+)$/, "$1$2");

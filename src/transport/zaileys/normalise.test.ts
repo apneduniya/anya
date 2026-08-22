@@ -152,6 +152,23 @@ describe("toInboundMessage", () => {
         toInboundMessage(fixture({ isTagMe: true, mentions: [] }), {}, noLid)?.isMentioned,
       ).toBe(true);
     });
+
+    it("scenario 6 — the real observed production shape: baileys' own me.lid carries a device suffix, an ordinary mention doesn't", () => {
+      // Confirmed live, the first production connect after this fix shipped:
+      // selfLid arrived as "196001486884935:2@lid", not the bare form this
+      // describe block's own SELF_LID constant uses. A pre-deploy sample of
+      // *other* people's senderLid/group_participants/mention values never
+      // showed a suffix — this is specifically about our own connecting
+      // device's own lid, which is why it needed its own regression case
+      // rather than being assumed covered by scenario 1.
+      const suffixedSelfIdentity = { jid: SELF_JID, lid: "196001486884935:2@lid" };
+      const message = toInboundMessage(
+        fixture({ isTagMe: false, mentions: ["196001486884935@lid"] }),
+        {},
+        suffixedSelfIdentity,
+      );
+      expect(message?.isMentioned).toBe(true);
+    });
   });
 
   it("maps isPrefix to isCommand without making any decision from it", () => {
