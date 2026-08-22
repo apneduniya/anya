@@ -143,7 +143,11 @@ export interface MockTransport extends WhatsAppTransport {
     /** The message this send quoted, or `null`. Recorded so a test can assert
      * that a quote was *requested*, which is the only half a mock can honestly
      * verify — whether WhatsApp renders it is not this adapter's to claim. */
-    replyToProviderMessageId: string | null;
+    /** The id of the message this send quoted, or `null`. Recorded so a
+     * test can assert a quote was *requested* — the only half a mock can
+     * honestly verify; whether a real transport renders it correctly is not
+     * this adapter's to claim. */
+    replyToId: string | null;
   }[];
   readonly sentStickers: readonly { chatId: Jid; source: Buffer }[];
   readonly sentAttachments: readonly {
@@ -187,7 +191,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
   const stateHandlers = new Set<(state: ConnectionState) => void>();
   const receivedMessages: ReceivedMessageRecord[] = [];
   const replyableMessages: ReplyableMessageRecord[] = [];
-  const sent: { chatId: Jid; text: string; replyToProviderMessageId: string | null }[] = [];
+  const sent: { chatId: Jid; text: string; replyToId: string | null }[] = [];
   const sentStickers: { chatId: Jid; source: Buffer }[] = [];
   const deletedMessages: { chatId: Jid; providerMessageId: string }[] = [];
   const sentAttachments: {
@@ -244,7 +248,7 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
       sent.push({
         chatId,
         text,
-        replyToProviderMessageId: options?.replyTo?.providerMessageId ?? null,
+        replyToId: options?.replyTo?.id ?? null,
       });
       const providerMessageId = randomUUID();
       replyableMessages.push({

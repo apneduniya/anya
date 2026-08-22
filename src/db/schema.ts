@@ -460,6 +460,40 @@ export const messages = pgTable(
     sentAt: ts("sent_at").notNull(),
     /** WhatsApp-provided message id. Nullable — see header note on the unique index. */
     providerMessageId: text("provider_message_id"),
+    /**
+     * The real WhatsApp message key needed to quote or react to this row —
+     * `{ remoteJid, id, participant }`, baileys' `WAMessageKey` shape. NOT the
+     * same value as `providerMessageId` above, and that distinction is the
+     * point (found in review, 2026-08-21): for an inbound row,
+     * `providerMessageId` is `transport/zaileys/unique-id.ts`'s one-way
+     * FNV-1a hash, kept because it is a stable, collision-resistant dedup key
+     * this codebase can compute the same way twice — but it is deliberately
+     * NOT the real WhatsApp id, and cannot be reversed back into one
+     * (`transport/types.ts`'s own `readReceiptKey` doc comment says as much,
+     * as the reason that field exists separately). `quoteKey` is that real
+     * key, captured once at ingestion from `raw.message().key` — the same
+     * extraction `extractReadReceiptKey` already performs for read receipts —
+     * because it cannot be recovered later: the live vendor event object it
+     * comes from does not survive past the turn that received it.
+     *
+     * NULL for a row where no key was captured — a kind the vendor doesn't
+     * attach one to, or a row that predates this column. `resolveQuoteTarget`
+     * (transport/quote-target.ts) treats NULL the same as every other
+     * unaddressable state: send unquoted, never throw.
+     *
+     * Populated for outbound rows too (`recordOutboundMessage`), computed
+     * directly from `chatId` + the real id `SendResult` returns — no
+     * `participant`, since Anya is always the author and baileys resolves
+     * `fromMe: true` to its own live connected identity regardless of what
+     * `participant` says (verified against `messages-send.js`'s
+     * `generateWAMessageFromContent`; the `selfJid`-threading this codebase
+     * built for that case earlier was dead code for exactly this reason).
+     */
+    quoteKey: jsonb("quote_key").$type<{
+      remoteJid: string;
+      id: string;
+      participant: string | null;
+    } | null>(),
     /** Which transport adapter produced this row, e.g. "zaileys" — auditable on adapter swap. */
     sourceVendor: text("source_vendor").notNull(),
     /** Metadata only (flags, ids, device info) — text/body stripped before insert. */
