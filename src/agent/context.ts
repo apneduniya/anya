@@ -153,6 +153,16 @@ export async function assembleContext(
   // is a proxy for "the query's own LIMIT is what stopped this, not the
   // window filter" — not proof more messages existed, but the only signal
   // available without a second, unlimited count query on every turn.
+  //
+  // Raised independently twice in review: gating this behind `rerank?.log`
+  // works only because `turn.ts`'s one real caller always constructs a
+  // non-null `rerank`. Left as-is rather than adding a dedicated logger
+  // parameter — this function's own already-long parameter list is the
+  // reason `rerank` itself was bundled instead of split out, and a signal
+  // that degrades gracefully to "silent" for a hypothetical future caller
+  // that omits `rerank` is a smaller risk than growing that list again for
+  // a diagnostic. Revisit if `rerank` ever becomes conditionally skippable
+  // for a real reason, not a hypothetical one.
   if (history.length === HISTORY_MAX_MESSAGES) {
     rerank?.log.debug(
       { chatId, historyRowCount: history.length },
@@ -539,7 +549,8 @@ export function buildApprovedConfirmationInstruction(
     `EXACTLY these arguments, copied verbatim, including every free-text field. Do not ` +
     `paraphrase, reword, or recompute any value, even one you composed yourself originally — ` +
     `the approval only covers an identical call, and a differently-worded retry will be rejected ` +
-    `and asked again.]\n${JSON.stringify(inputSnapshot)}`
+    `and asked again. Say something back once it's done — confirming a "yes" actually went through ` +
+    `is a genuinely useful reply, not the empty narration you'd otherwise stay quiet about.]\n${JSON.stringify(inputSnapshot)}`
   );
 }
 
