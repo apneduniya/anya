@@ -186,9 +186,31 @@ export function createPipedreamAccountSource(
         );
         if (activeConnections.length > 0) {
           token = await mintToken(config);
-          connections = await Promise.all(
-            activeConnections.map(async (connection) => {
-              let cached = await loadCachedTools(db, connection.appSlug);
+
+          // Load every connection's cached tools first, then self-heal any
+          // *distinct app* that came back empty — once per app, not once
+          // per connection. Found in review: refreshing per-connection let
+          // two connections to the *same* app (the exact "two Gmail
+          // connections" scenario this whole PR exists to fix) fire two
+          // concurrent `refreshAppToolCache` calls, each a delete-then-
+          // insert transaction against the same `(app_slug, tool_name)`
+          // unique index — the second to commit threw a unique-constraint
+          // violation, which the original version caught, logged, and gave
+          // up on without ever re-reading the cache that its *sibling* had
+          // just successfully written moments earlier.
+          const initialByAppSlug = new Map<string, readonly { toolName: string; annotations: PipedreamToolAnnotations | null }[]>();
+          for (const connection of activeConnections) {
+            if (!initialByAppSlug.has(connection.appSlug)) {
+              initialByAppSlug.set(connection.appSlug, await loadCachedTools(db, connection.appSlug));
+            }
+          }
+          const emptyAppSlugs = [...initialByAppSlug.entries()]
+            .filter(([, tools]) => tools.length === 0)
+            .map(([appSlug]) => appSlug);
+
+          const healedByAppSlug = new Map<string, readonly { toolName: string; annotations: PipedreamToolAnnotations | null }[]>();
+          await Promise.all(
+            emptyAppSlugs.map(async (appSlug) => {
               // Self-heal on an empty cache, found in review: without this,
               // a connection's tools stay permanently unmounted for as long
               // as it takes one of three *out-of-band* mechanisms
@@ -199,21 +221,44 @@ export function createPipedreamAccountSource(
               // one path every connection's tools are actually resolved
               // through, so healing here removes the *need* for the other
               // three to be perfect, rather than adding a fourth thing that
-              // also has to remember to run. One attempt, best-effort — a
-              // genuinely persistent failure (a real Pipedream outage, an
-              // app that legitimately exposes zero tools) still degrades to
-              // this connection mounting nothing, same as before.
-              if (cached.length === 0) {
-                try {
-                  await refreshAppToolCache(db, clock, config, connection.appSlug, log);
-                  cached = await loadCachedTools(db, connection.appSlug);
-                } catch (refreshErr: unknown) {
-                  log.warn(
-                    { err: refreshErr, appSlug: connection.appSlug },
-                    "pipedream account source: self-heal refresh failed for an empty tool cache — continuing with none",
-                  );
-                }
+              // also has to remember to run.
+              //
+              // Timeout, found in review: without one, a genuine Pipedream
+              // outage — the exact case `resolveSessionTools`'s own
+              // existing contract ("must degrade this turn to no
+              // third-party tools, never fail the whole turn") is meant to
+              // survive — would instead hang every turn for every
+              // connection with an empty cache on a live network call. 4s
+              // is generous for a token mint plus one `tools/list` call
+              // against a healthy endpoint, and short enough that a hung
+              // one doesn't meaningfully delay the reply.
+              try {
+                await Promise.race([
+                  refreshAppToolCache(db, clock, config, appSlug, log),
+                  new Promise((_resolve, reject) =>
+                    setTimeout(() => reject(new Error("self-heal refresh timed out after 4s")), 4000),
+                  ),
+                ]);
+              } catch (refreshErr: unknown) {
+                log.warn(
+                  { err: refreshErr, appSlug },
+                  "pipedream account source: self-heal refresh failed or timed out for an empty tool cache",
+                );
               }
+              // Re-read regardless of whether the refresh above itself
+              // succeeded — a unique-constraint failure from a *sibling*
+              // connection's concurrent refresh of the same app means the
+              // data is genuinely there now, just not written by this call.
+              healedByAppSlug.set(appSlug, await loadCachedTools(db, appSlug));
+            }),
+          );
+
+          connections = await Promise.all(
+            activeConnections.map(async (connection) => {
+              const cached =
+                healedByAppSlug.get(connection.appSlug) ??
+                initialByAppSlug.get(connection.appSlug) ??
+                [];
               return {
                 connectionId: connection.id,
                 appSlug: connection.appSlug,
