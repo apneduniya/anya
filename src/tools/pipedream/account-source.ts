@@ -163,6 +163,15 @@ export function createPipedreamAccountSource(
   nodeEnv: string,
   log: Logger,
 ): McpAccountSource {
+  // Scoped to this one constructed instance (created once, at boot, per
+  // deployment) rather than module-global — persists for the process's
+  // whole lifetime, same reasoning `message-volume.ts`'s in-memory
+  // cooldown state already documents for the identical tradeoff (resets
+  // on restart, not shared across instances — disclosed, not a hard
+  // guarantee). See the self-heal loop below for why this exists.
+  const lastHealAttemptAt = new Map<string, number>();
+  const HEAL_COOLDOWN_MS = 5 * 60_000;
+
   return {
     async resolveSessionTools(
       db: Db,
@@ -187,10 +196,14 @@ export function createPipedreamAccountSource(
         if (activeConnections.length > 0) {
           token = await mintToken(config);
 
-          // Load every connection's cached tools first, then self-heal any
-          // *distinct app* that came back empty — once per app, not once
-          // per connection. Found in review: refreshing per-connection let
-          // two connections to the *same* app (the exact "two Gmail
+          // Load every *distinct app's* cached tools first (concurrently —
+          // found in review: an earlier version of this loaded them one at
+          // a time, a real latency regression on this hot per-turn path for
+          // any org with several distinct connected apps, for no benefit
+          // the self-heal logic below actually needed), then self-heal
+          // whichever came back empty — once per app, not once per
+          // connection. Found in review: refreshing per-connection let two
+          // connections to the *same* app (the exact "two Gmail
           // connections" scenario this whole PR exists to fix) fire two
           // concurrent `refreshAppToolCache` calls, each a delete-then-
           // insert transaction against the same `(app_slug, tool_name)`
@@ -198,17 +211,27 @@ export function createPipedreamAccountSource(
           // violation, which the original version caught, logged, and gave
           // up on without ever re-reading the cache that its *sibling* had
           // just successfully written moments earlier.
-          const initialByAppSlug = new Map<string, readonly { toolName: string; annotations: PipedreamToolAnnotations | null }[]>();
-          for (const connection of activeConnections) {
-            if (!initialByAppSlug.has(connection.appSlug)) {
-              initialByAppSlug.set(connection.appSlug, await loadCachedTools(db, connection.appSlug));
-            }
-          }
-          const emptyAppSlugs = [...initialByAppSlug.entries()]
-            .filter(([, tools]) => tools.length === 0)
-            .map(([appSlug]) => appSlug);
+          //
+          // One map, updated in place after healing (found in review: an
+          // earlier version kept a second, parallel map for healed results
+          // plus a `??` fallback chain to read either — behaviourally
+          // identical to writing the result back into this one map, with
+          // less state for a future reader to reason about).
+          const distinctAppSlugs = [...new Set(activeConnections.map((c) => c.appSlug))];
+          const toolsByAppSlug = new Map<
+            string,
+            readonly { toolName: string; annotations: PipedreamToolAnnotations | null }[]
+          >(
+            await Promise.all(
+              distinctAppSlugs.map(
+                async (appSlug) => [appSlug, await loadCachedTools(db, appSlug)] as const,
+              ),
+            ),
+          );
+          const emptyAppSlugs = distinctAppSlugs.filter(
+            (appSlug) => toolsByAppSlug.get(appSlug)?.length === 0,
+          );
 
-          const healedByAppSlug = new Map<string, readonly { toolName: string; annotations: PipedreamToolAnnotations | null }[]>();
           await Promise.all(
             emptyAppSlugs.map(async (appSlug) => {
               // Self-heal on an empty cache, found in review: without this,
@@ -223,6 +246,25 @@ export function createPipedreamAccountSource(
               // three to be perfect, rather than adding a fourth thing that
               // also has to remember to run.
               //
+              // Cooldown, found in review: without one, an app that is
+              // *legitimately* stuck empty (a misspelled `appSlug` nothing
+              // validates against Pipedream's real catalog, an app that
+              // genuinely exposes zero tools, or a real outage lasting
+              // longer than one turn) would retry a full mint-token-plus-
+              // `tools/list` round trip on *every single future turn*,
+              // forever — a standing per-turn cost with no way to stop
+              // short of an operator manually revoking the connection.
+              const lastAttempt = lastHealAttemptAt.get(appSlug);
+              const now = clock().getTime();
+              if (lastAttempt !== undefined && now - lastAttempt < HEAL_COOLDOWN_MS) {
+                log.debug(
+                  { appSlug, msSinceLastAttempt: now - lastAttempt },
+                  "pipedream account source: self-heal skipped — still within cooldown from a recent attempt",
+                );
+                return;
+              }
+              lastHealAttemptAt.set(appSlug, now);
+
               // Timeout, found in review: without one, a genuine Pipedream
               // outage — the exact case `resolveSessionTools`'s own
               // existing contract ("must degrade this turn to no
@@ -231,7 +273,11 @@ export function createPipedreamAccountSource(
               // connection with an empty cache on a live network call. 4s
               // is generous for a token mint plus one `tools/list` call
               // against a healthy endpoint, and short enough that a hung
-              // one doesn't meaningfully delay the reply.
+              // one doesn't meaningfully delay the reply. Disclosed,
+              // accepted gap: `Promise.race` doesn't cancel the loser, so a
+              // refresh that eventually completes after the timeout still
+              // commits its write in the background — harmless (the next
+              // turn's re-read simply finds it), just not truly cancelled.
               try {
                 await Promise.race([
                   refreshAppToolCache(db, clock, config, appSlug, log),
@@ -247,18 +293,29 @@ export function createPipedreamAccountSource(
               }
               // Re-read regardless of whether the refresh above itself
               // succeeded — a unique-constraint failure from a *sibling*
-              // connection's concurrent refresh of the same app means the
-              // data is genuinely there now, just not written by this call.
-              healedByAppSlug.set(appSlug, await loadCachedTools(db, appSlug));
+              // connection's (or a concurrent *turn's*, in a different
+              // chat's queue — message-queue.ts only serializes within one
+              // chat) concurrent refresh of the same app means the data is
+              // genuinely there now, just not written by this call. This
+              // closes the cross-turn case in practice (the loser's
+              // transaction only fails *after* the winner's has committed,
+              // so this re-read sees it), but not in the strictest possible
+              // sense — a losing re-read that lands in the microsecond
+              // window before the winner's commit finalizes is still
+              // theoretically possible. Disclosed rather than closed with a
+              // real distributed lock (this codebase's own leader-election
+              // already uses `pg_try_advisory_lock` for a comparable
+              // problem, `src/db/index.ts`) — the window this leaves is
+              // vanishingly small compared to the "however long it takes an
+              // out-of-band mechanism to run" window this feature exists to
+              // close, and worth revisiting only if ever actually observed.
+              toolsByAppSlug.set(appSlug, await loadCachedTools(db, appSlug));
             }),
           );
 
           connections = await Promise.all(
             activeConnections.map(async (connection) => {
-              const cached =
-                healedByAppSlug.get(connection.appSlug) ??
-                initialByAppSlug.get(connection.appSlug) ??
-                [];
+              const cached = toolsByAppSlug.get(connection.appSlug) ?? [];
               return {
                 connectionId: connection.id,
                 appSlug: connection.appSlug,
