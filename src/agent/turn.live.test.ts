@@ -68,6 +68,10 @@ function baseDeps(
       model: "claude-haiku-4-5-20251001",
     },
     dryRun: false,
+    // Not under test here — this file's own live test suite is
+    // `permissions.live.test.ts`. Disabled means every scenario here
+    // behaves exactly as before this feature existed.
+    writeAllowlist: { enabled: false, workspacePathPrefixes: [] },
     // Not under test here — no scenario in this file grants
     // ask_chat_history with a real send in mind.
     whatsapp: null,

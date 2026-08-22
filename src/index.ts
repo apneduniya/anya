@@ -570,6 +570,7 @@ async function start({
     dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
     maxDmTurnsPerWindow: 60,
     dryRun: config.safety.dryRun,
+    writeAllowlist: config.writeAllowlist,
     attachmentStore,
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,

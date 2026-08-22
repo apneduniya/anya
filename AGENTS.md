@@ -600,6 +600,58 @@ Application layout — **built** vs *planned*:
   `permissions.live.test.ts`'s pre-existing mismatch test caught this the moment it was written,
   failing until the new state was added.
 
+  **Added 2026-08-22, plan 0008 ("follow OpenClaw on confirmation decisions")**, two pieces shipped
+  together. First, closing a real provenance gap in the auto-approve-a-repeat feature above:
+  `recordAutoApprovedConfirmation` used to stamp its row `"consumed"` too, indistinguishable from a
+  human's own live yes on that exact row — this codebase's own claim for this table ("on whose
+  say-so" a write happened stays answerable by reading `resolved_as` alone) wasn't actually true for
+  those rows. `confirmationResolutionEnum` gained `"auto_allowed"` (migration `0029`) for exactly
+  this case; `permissions.ts`'s repeat-check now treats `"consumed"` and `"auto_allowed"` as equally
+  strong proof an action already ran, so a third, fourth, ... identical repeat keeps auto-allowing
+  off the second call's own audit row rather than silently breaking the moment the label changed.
+  Second, `src/agent/write-allowlist.ts` — deterministic pre-approval for a write-classified call,
+  decided by an operator ahead of time, no model anywhere in the trust path (the other tier
+  investigated, an LLM auto-reviewer modelled on OpenClaw's own `auto` exec mode, turned out to have
+  no safe member: walked against every self-authored server's own gating rationale, `Bash` and
+  `evaluate_js` are this codebase's two tools that already, deliberately, refuse exactly this kind of
+  safety classification — and they're also OpenClaw's *entire* `auto`-mode domain, so adopting it
+  here would apply everywhere OpenClaw's reviewer doesn't and nowhere it does; a real production
+  query also found a genuine `write_file` decline-then-different-content-approval an auto-reviewer
+  would plausibly have overridden). Exactly one rule exists: `write_file` auto-allows under an
+  operator-configured path prefix (`ANYA_WRITE_ALLOWLIST_WORKSPACE_PREFIXES`, default `scratch/`),
+  and — a refinement added during implementation, not in the original plan — never when the same
+  call also targets a different, shared workspace `scope`, since that reaches more than one person
+  and this mechanism is scoped to "your own disposable scratch space" only. `forget` was considered
+  and dropped before implementation: the gate it would soften exists specifically to catch the model
+  misreading "forget it" as "erase that," and recency lowers the *blast radius* of a wrong auto-allow,
+  not the *rate* of that actual misfire. **`share`, `grant_role`/`revoke_role`/`add_or_update_member`,
+  and every `tools/connections/` tool are never candidates for this mechanism, full stop — explicit
+  operator decision, 2026-08-22**: scope, capability, and memory-sharing changes are this codebase's
+  stated USP and its security boundary, "that should be handled by human only (either via DM or
+  group — whatever we have selected)." Building this against `share`'s own end-to-end live test
+  surfaced a real question worth recording rather than silently resolving either way: does "human
+  only" also mean PR #66's already-shipped repeat-approval should stop applying to `share`/roles/
+  connections? Asked directly rather than assumed, because the test's own failure showed this
+  wasn't hypothetical — a byte-identical third `share` call was already auto-allowing in the shipped
+  code. Answer, confirmed explicitly: **keep repeat-approval as-is, universal**. Every *distinct*
+  share/role/connection action still needs a real human yes, in the DM or group it's asked in; an
+  exact repeat of one already approved still skips re-asking, matching the operator's own original
+  motivating case for that mechanism in the first place ("the browser stuff connecting with my
+  Gmail" — a `tools/connections/` scope-widening flow). "Handled by human only" means no *novel*
+  action for these tools is ever approved by anything other than a real human reply — not that an
+  already-explicitly-requested mechanism gets quietly narrowed by inference. That same investigation
+  also surfaced a genuine, pre-existing test bug, unrelated to this plan's own changes:
+  `share-confirmation.live.test.ts`'s "shares exactly once" test predated PR #66 and was never
+  updated for it, and separately, its two tests shared one sender/chat identity with a bare
+  `input: {}` on every call, so the second test's first attempt was silently reading the first
+  test's already-approved history as its own — real cross-test contamination that repeat-approval
+  gave something to match against for the first time. Fixed by updating the test's own assertion to
+  the confirmed-correct behavior (allow, with the underlying `insertGrant` staying idempotent —
+  `created: false`, no duplicate grant) and by threading each test's real `memoryId` through its
+  request builder so `inputSnapshot` is genuinely distinct per test, the way two different real tool
+  calls would differ by argument rather than by which test constructed them. Full reasoning,
+  evidence, and the rejected-tier writeup: `docs/plans/0008-confirmation-decision-tiers.md`.
+
   `confirmation.ts` is the
   `pending_confirmations` state machine plus the cheap-model (Haiku) classifier deciding
   approved/declined/unclear against a human's reply (ADR 0011 §5) — every row is scoped to the

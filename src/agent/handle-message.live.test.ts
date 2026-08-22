@@ -160,6 +160,10 @@ function baseDeps(
     dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
     maxDmTurnsPerWindow: 60,
     dryRun: false,
+    // Not under test here — this file's own live test suite is
+    // `permissions.live.test.ts`. Disabled means every scenario here
+    // behaves exactly as before this feature existed.
+    writeAllowlist: { enabled: false, workspacePathPrefixes: [] },
     // Not under test here — every fixture message is `kind: "text"`,
     // `attachment: null`, so `captureAttachment` no-ops regardless.
     attachmentStore: null,

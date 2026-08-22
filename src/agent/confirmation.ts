@@ -13,6 +13,8 @@
  *                          ──[expiresAt passed]─────────> "expired"
  *   "approved" ──[PermissionHandler uses it to unlock one tool call]──> "consumed"
  *   "approved" ──[the actual call's arguments don't match what was reviewed]──> "mismatched"
+ *   (no prior row) ──[an identical repeat, or a write-allowlist match]──> "auto_allowed"
+ *     (its own fresh row, inserted directly — see `recordAutoApprovedConfirmation`)
  *
  * `turn.ts` drives the top half of this (classification, before a session
  * is constructed, against the human's new chat message). `permissions.ts`
@@ -35,15 +37,22 @@
  * `loadRecentResolvedConfirmations`/`recordAutoApprovedConfirmation` close
  * that: `permissions.ts` now scans a contact's own recent resolved history
  * for this exact chat and tool, and if the most recent *matching* one
- * (by the same `inputsMatch` comparison) was `"consumed"`, allows the repeat
- * immediately rather than asking again — operator decision, explicitly for
- * every sender, not just a trusted tier: "if I've already said yes, then it
- * makes no sense to tell you yes again and again." A `"declined"` or
- * `"expired"` match in that same scan stops the search and asks fresh
- * instead of auto-approving — a "no" (or a question that was never actually
- * answered) must not be silently overridden by an older "yes" to the same
- * thing, and the very next identical request after a decline gets asked
- * again, "until I don't say no" in the operator's own words.
+ * (by the same `inputsMatch` comparison) was `"consumed"` **or**
+ * `"auto_allowed"`, allows the repeat immediately rather than asking again —
+ * operator decision, explicitly for every sender, not just a trusted tier:
+ * "if I've already said yes, then it makes no sense to tell you yes again
+ * and again." Both prior states count, deliberately: the *second* identical
+ * call auto-allows off a human's real `"consumed"` yes, and its own audit
+ * row is written as `"auto_allowed"` (see below) — so the *third*, *fourth*,
+ * and every later identical repeat must still recognise that row as proof
+ * the action already ran, or the chain would silently stop working the
+ * moment the audit label changed rather than the human's actual decision. A
+ * `"declined"` or `"expired"` match in that same scan stops the search and
+ * asks fresh instead of auto-approving — a "no" (or a question that was
+ * never actually answered) must not be silently overridden by an older
+ * "yes" to the same thing, and the very next identical request after a
+ * decline gets asked again, "until I don't say no" in the operator's own
+ * words.
  *
  * Building this surfaced a real bug in the *existing* mismatch-handling
  * path, caught by the live test suite rather than assumed: a confirmed
@@ -55,6 +64,17 @@
  * terminal state (`confirmationResolutionEnum`, `db/schema.ts`) so a later
  * call using the *original*, correctly-reviewed arguments still has to ask
  * fresh, exactly as before this feature existed.
+ *
+ * **Added 2026-08-22, plan 0008 §5**: `recordAutoApprovedConfirmation`
+ * originally stamped its row `"consumed"` too — the same collapse mismatch
+ * handling had, one state over. A `"consumed"` row is supposed to mean "a
+ * human said yes and this call used that yes"; a repeat that skipped asking
+ * entirely is a different fact, worth keeping distinguishable in the audit
+ * trail (AGENTS.md's own claim for this table: "on whose say-so" a write
+ * happened should be answerable by reading `resolved_as` alone). Now
+ * `"auto_allowed"` — see `confirmationResolutionEnum`'s own doc comment for
+ * the full reasoning, including why `write-allowlist.ts`'s deterministic
+ * pre-approval writes the same terminal state for the same reason.
  */
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -90,7 +110,14 @@ export interface PendingConfirmation {
   /** `null` while still awaiting a reply. Present (and required) on anything
    * `loadRecentResolvedConfirmations` returns — that function exists
    * entirely to let `permissions.ts` read this field for a past row. */
-  readonly resolvedAs: "approved" | "declined" | "expired" | "consumed" | "mismatched" | null;
+  readonly resolvedAs:
+    | "approved"
+    | "declined"
+    | "expired"
+    | "consumed"
+    | "mismatched"
+    | "auto_allowed"
+    | null;
 }
 
 /**
@@ -186,22 +213,29 @@ export async function loadRecentResolvedConfirmations(
 }
 
 /**
- * Records a repeat of an already-approved action as a `pending_confirmations`
- * row that starts, and stays, in its terminal `"consumed"` state — never a
- * live "awaiting reply" row. Two things this deliberately does NOT do, both
- * on purpose:
+ * Records a call this codebase let through without asking a human *this
+ * time*, as a `pending_confirmations` row that starts, and stays, in its
+ * terminal `"auto_allowed"` state — never a live "awaiting reply" row. Two
+ * things this deliberately does NOT do, both on purpose:
  *
  * - It does not go through `createPendingConfirmation`, whose insert also
  *   supersedes (expires) any other still-open row for this contact in this
- *   chat. An auto-approved repeat of one action must never silently cancel
- *   an unrelated question this same contact is mid-way through answering.
+ *   chat. An auto-allowed call must never silently cancel an unrelated
+ *   question this same contact is mid-way through answering.
  * - It does not touch `resolveConfirmation`'s guarded update at all — there
- *   is no prior row to transition, this repeat gets its own fresh one.
+ *   is no prior row to transition, this call gets its own fresh one.
  *
  * Exists purely for the audit trail every other real write already gets
  * (ADR 0011 §5) — so "what did she actually do, and on whose say-so" stays
  * answerable by reading `pending_confirmations`, even for a call that never
- * itself paused to ask.
+ * itself paused to ask. Two distinct callers use this today, both writing
+ * the same terminal state for the same reason (plan 0008 §5's own doc
+ * comment on `confirmationResolutionEnum`): `permissions.ts`'s repeat-check
+ * (an identical action a human already approved before) and
+ * `write-allowlist.ts`'s deterministic match (a class of action an operator
+ * pre-approved ahead of time). `resolvedAs` doesn't distinguish the two —
+ * each caller composes its own `description` text so the row's audit trail
+ * still says which mechanism actually allowed it.
  */
 export async function recordAutoApprovedConfirmation(
   db: Db,
@@ -223,7 +257,7 @@ export async function recordAutoApprovedConfirmation(
     inputSnapshot: args.inputSnapshot,
     expiresAt: new Date(now.getTime() + CONFIRMATION_WINDOW_MS),
     resolvedAt: now,
-    resolvedAs: "consumed",
+    resolvedAs: "auto_allowed",
   });
 }
 
@@ -236,7 +270,14 @@ function toPendingConfirmation(row: {
   expiresAt: Date;
   createdAt: Date;
   inputSnapshot: unknown;
-  resolvedAs: "approved" | "declined" | "expired" | "consumed" | "mismatched" | null;
+  resolvedAs:
+    | "approved"
+    | "declined"
+    | "expired"
+    | "consumed"
+    | "mismatched"
+    | "auto_allowed"
+    | null;
 }): PendingConfirmation {
   return {
     id: row.id,

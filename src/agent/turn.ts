@@ -35,6 +35,7 @@ import {
 } from "./context.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
+import type { WriteAllowlistConfig } from "./write-allowlist.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { classifyRecallTool } from "../tools/recall/tool-classification.js";
@@ -183,6 +184,10 @@ export interface RunTurnDeps {
     readonly model: string;
   };
   readonly dryRun: boolean;
+  /** `config.writeAllowlist` — see `write-allowlist.ts`'s own header for
+   * what this can and cannot ever pre-approve (never `share`/roles/
+   * connections). */
+  readonly writeAllowlist: WriteAllowlistConfig;
   /** What `tools/archive/server.ts`'s `send_attachment` tool and
    * `tools/connections/server.ts`'s `connect_app` tool actually send
    * through — narrowed the same way `agent/handle-message.ts`'s own
@@ -1313,6 +1318,7 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     log: deps.log,
     dryRun: deps.dryRun,
     browserAmbientScope,
+    writeAllowlist: deps.writeAllowlist,
   });
 
   // Merged rather than two separate `env` writers: `SessionOptions.env` is
