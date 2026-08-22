@@ -15,6 +15,7 @@ import {
   contacts,
   domains,
   groupParticipants,
+  memories,
   messages,
   organizations,
   pendingConfirmations,
@@ -50,6 +51,13 @@ let organizationId: string;
 
 const groupJid = toJid("120363000000000000@g.us");
 const outsideGroupJid = toJid("120363999999999999@g.us");
+// Dedicated senders for the always-extract tests, rather than the shared
+// `senderJid` below — those tests assert on real `memories` rows by
+// `subjectJid`, and a dedicated sender keeps that cleanup (afterAll) from
+// ever needing to reason about whether some other test also wrote a row for
+// the same person.
+const alwaysExtractAdmittedSenderJid = toJid("919876500097@s.whatsapp.net");
+const alwaysExtractOutsideSenderJid = toJid("919876500098@s.whatsapp.net");
 const senderJid = toJid("919876500051@s.whatsapp.net");
 const log = createLogger({ level: "silent", pretty: false });
 
@@ -231,13 +239,19 @@ function groupMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
  * an empty array and report "expected 1, got 0".
  */
 async function flushUntil(
-  predicate: () => boolean,
+  // `() => boolean | Promise<boolean>` — widened for the always-extract
+  // tests below, whose predicate checks real DB state. A bare `() =>
+  // boolean` signature would still "typecheck" against an async predicate
+  // via structural mismatch caught by the compiler, but worth stating
+  // explicitly: `if (predicate())` on an un-awaited Promise is always
+  // truthy, so this must `await` the result rather than just call it.
+  predicate: () => boolean | Promise<boolean>,
   what: string,
   timeoutMs = 20_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`flushUntil timed out after ${timeoutMs}ms waiting for: ${what}`);
@@ -284,6 +298,20 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // Real memory rows the always-extract tests may have created. Deleted
+  // *before* the messages delete below — found the hard way, running this
+  // suite live: `memories.source_message_id` has a real FK to `messages`,
+  // so deleting messages first (the original order this was added in) threw
+  // `memories_source_message_id_messages_id_fk` and skipped every cleanup
+  // step after it, including `handle.close()`.
+  await handle.db
+    .delete(memories)
+    .where(
+      inArray(memories.subjectJid, [
+        alwaysExtractAdmittedSenderJid,
+        alwaysExtractOutsideSenderJid,
+      ]),
+    );
   // Messages are written by `recordInboundMessage` on every handled message
   // and now by `recordOutboundMessage` on every reply, so this file leaves
   // rows behind in two chats. They were never cleaned up — which both grew
@@ -333,6 +361,81 @@ describe("handleIncomingMessage", () => {
     await flushQuiet();
 
     expect(transport.sentMessages).toEqual([]);
+  });
+
+  // Real regression coverage for `alwaysExtract` (found missing in review —
+  // the feature previously shipped with zero behavioral tests, including for
+  // the admission-gate bypass these two cases exist to catch). Real OpenAI
+  // credentials, same posture as `memory/extract.live.test.ts` — extraction
+  // genuinely calls the classifier, not a fake.
+  describe("alwaysExtract (ANYA_ALWAYS_EXTRACT_ENABLED)", () => {
+    const extractionClassifier = {
+      apiKey: config.model.openaiApiKey,
+      model: config.model.cheap,
+    };
+
+    it("never extracts for a message that never passes the admission gate, even with the feature on", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory } = createFakeRockySession({ events: [] });
+
+      // `outsideGroupJid` is not a configured group and this is not a DM —
+      // `processTurnForBatch` returns at the admission gate itself, before
+      // `alwaysExtract` is ever reached. A clear, unambiguous self-report so
+      // a false pass (a row appearing anyway) is unambiguous too.
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          alwaysExtractEnabled: true,
+          confirmationClassifier: extractionClassifier,
+        }),
+        groupMessage({
+          chatId: outsideGroupJid,
+          senderJid: alwaysExtractOutsideSenderJid,
+          text: "I am the sponsor-booth lead for this year's event.",
+          isMentioned: false,
+          isCommand: false,
+        }),
+      );
+      await flushQuiet();
+
+      const rows = await handle.db
+        .select()
+        .from(memories)
+        .where(eq(memories.subjectJid, alwaysExtractOutsideSenderJid));
+      expect(rows).toEqual([]);
+      expect(transport.sentMessages).toEqual([]);
+    });
+
+    it("extracts a self-report from an admitted but untriggered message, and still sends no reply", async () => {
+      const transport = createFakeTransport();
+      await transport.start();
+      const { factory } = createFakeRockySession({ events: [] });
+
+      handleIncomingMessage(
+        baseDeps(transport, factory, {
+          alwaysExtractEnabled: true,
+          confirmationClassifier: extractionClassifier,
+        }),
+        groupMessage({
+          senderJid: alwaysExtractAdmittedSenderJid,
+          text: "I am the sponsor-booth lead for this year's event.",
+          isMentioned: false,
+          isCommand: false,
+        }),
+      );
+
+      await flushUntil(async () => {
+        const rows = await handle.db
+          .select()
+          .from(memories)
+          .where(eq(memories.subjectJid, alwaysExtractAdmittedSenderJid));
+        return rows.length > 0;
+      }, "a memory row for the admitted, untriggered sender");
+
+      // Still an untriggered message — the feature being on must not turn
+      // it into a reply. Extraction is silent by design (memory.md).
+      expect(transport.sentMessages).toEqual([]);
+    });
   });
 
   it("runs a full turn for a triggered message and sends the reply back through transport.send", async () => {

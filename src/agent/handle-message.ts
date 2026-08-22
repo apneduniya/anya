@@ -235,57 +235,70 @@ export async function captureAttachment(
 
 /**
  * `config.alwaysExtract.enabled` (`ANYA_ALWAYS_EXTRACT_ENABLED`, off by
- * default) — runs `memory/extract.ts`'s classifier against *every* recorded
- * inbound message, not just the one that ends up triggering a turn. Without
- * this, a message that never triggers Anya at all is never even considered
- * for extraction (`turn.ts`'s own call site only ever sees the triggering
- * message's text) — confirmed as a real gap 2026-08-22: a stated meeting
- * time and a ticket-launch time were only captured because those particular
- * messages happened to also trigger a turn, and nothing guarantees that in
- * general.
+ * default) — runs `memory/extract.ts`'s classifier against a message that
+ * was admitted (passed `processTurnForBatch`'s trigger-gate/access checks)
+ * but never went on to open a real turn. Without this, that shape of
+ * message is never even considered for extraction (`turn.ts`'s own call
+ * site only ever sees a message that *did* trigger) — confirmed as a real
+ * gap 2026-08-22: a stated meeting time and a ticket-launch time were only
+ * captured because those particular messages happened to also trigger a
+ * turn, and nothing guarantees that in general.
  *
- * Fire-and-forget, not awaited by the caller — this runs inside the
- * per-chat `messageQueue` task, and awaiting a classifier call here would
- * add real, standing latency to every message in every chat when this
- * feature is on, serialized the same way processing the next message in
- * this chat already is. Matches `memory/extract.ts`'s own "not latency-
- * sensitive, never risk the actual reply" posture — there is no reply to
- * protect here, but there is message-queue throughput, and the same
- * reasoning applies: a failure here changes nothing about the message that
- * was already recorded, it just means this one message wasn't considered
- * for extraction.
+ * **Must only ever be called from the one call site inside
+ * `processTurnForBatch`, after the admission gate, in the `!triggered &&
+ * !awaitingReply` branch** — see that call site's own comment. Two real
+ * bugs, found in review, in the version of this function that used to run
+ * from `handleIncomingMessage` at record time instead:
  *
- * Deliberately independent of `deps.organization`/batching state: this call
- * may run for a message that later *also* gets extracted again as part of a
- * triggered turn (`turn.ts`'s own extraction call, on the batch's merged
- * text) — a disclosed, accepted overlap, not a bug worth engineering around.
- * `memory/extract.ts`'s own supersede logic already treats a duplicate
- * self-report as an ordinary contradiction-or-new-fact case; the cost is at
- * most one extra classifier call on a message that would have been
- * extracted anyway, never a wrong or corrupted record.
+ * 1. **Admission bypass.** Record time is *before* `processTurnForBatch`'s
+ *    admission gate (configured group / organiser DM / creator / known
+ *    member DM) ever runs. The only check the old call site had was
+ *    `deps.organization !== null` — true for almost every real deployment —
+ *    so a complete stranger DMing Anya's number, or a message in a group
+ *    Anya sits in that was never configured as a chapter group, could be
+ *    stored as an org-scoped memory purely because organization existed.
+ *    `configured`/admission gate outputs were never consulted at all; they
+ *    only ever gated later *visibility*, never whether extraction ran.
+ * 2. **Extraction race.** Fired unawaited from `handleIncomingMessage`, so
+ *    nothing serialized it against `runTurn`'s own (awaited) extraction call
+ *    for the same message when that message *also* triggered a turn — both
+ *    could read the same `getOwnRecord` "currently believed" snapshot before
+ *    either wrote, and a rapid same-sender correction ("meeting's at 10pm" /
+ *    "actually 11pm") could land as two independent, non-superseding rows
+ *    instead of the second correcting the first.
+ *
+ * The new call site fixes both: it only ever runs past the admission gate,
+ * and only in the branch that will *not* call `runTurn` — so this and
+ * `runTurn`'s own extraction are mutually exclusive for any given message,
+ * never concurrent, and the two bugs above cannot recur by construction
+ * rather than by disclosed-and-accepted risk.
+ *
+ * Awaited by its caller (not fire-and-forget) for the same reason
+ * `message-queue.ts` serializes turn processing per chat at all: the next
+ * queued message in this chat must not start before this one's write has
+ * landed, or the exact race above reappears one level up.
  *
  * **Disclosed gap, found in review, not closed here**: a voice note is
  * skipped just like any other `message.text === null` case below, but for a
  * different reason than an image or sticker — a voice note's transcript
  * exists, it's just not resolved *yet*. `turn.ts`'s `resolveVoiceNote`
  * transcribes lazily, only once a turn has already been triggered, so at
- * this call site (record time, before any trigger decision) `message.text`
- * is still `null` even for a voice note that states exactly the kind of
- * time-bound fact this feature exists to catch. Closing this would mean
- * transcribing every voice note in every chat regardless of whether it ever
- * triggers Anya — a real, standing Whisper-API cost this feature's own
- * opt-in default doesn't currently account for — so it's left open rather
- * than silently expanding this feature's cost profile without a decision to
- * do that.
+ * this call site `message.text` is still `null` even for a voice note that
+ * states exactly the kind of time-bound fact this feature exists to catch.
+ * Closing this would mean transcribing every voice note in every admitted
+ * chat regardless of whether it ever triggers Anya — a real, standing
+ * Whisper-API cost this feature's own opt-in default doesn't currently
+ * account for — so it's left open rather than silently expanding this
+ * feature's cost profile without a decision to do that.
  */
-function alwaysExtract(
+async function alwaysExtract(
   deps: Pick<
     MessageHandlerDeps,
     "db" | "log" | "embedder" | "confirmationClassifier" | "organization" | "configuredGroups" | "alwaysExtractEnabled"
   >,
   message: InboundMessage,
   sourceMessageId: string | null,
-): void {
+): Promise<void> {
   if (!deps.alwaysExtractEnabled) return;
   if (sourceMessageId === null) return;
   if (deps.organization === null) return;
@@ -299,7 +312,7 @@ function alwaysExtract(
       : new Set(),
   });
 
-  void extractMemoriesFromTurn(
+  await extractMemoriesFromTurn(
     deps.db,
     deps.confirmationClassifier,
     { log: deps.log, embedder: deps.embedder },
@@ -356,7 +369,6 @@ export function handleIncomingMessage(deps: MessageHandlerDeps, message: Inbound
       });
 
       await captureAttachment(deps, message, sourceMessageId);
-      alwaysExtract(deps, message, sourceMessageId);
 
       // `message-batch.ts` decides whether this bubble joins a pending batch
       // (nothing to do right now — its eventual flush arrives later via
@@ -688,7 +700,34 @@ export async function processTurnForBatch(
         isFromKnownMemberDm ||
         isTriggered(message);
     }
-    if (!triggered && !awaitingReply) return;
+    if (!triggered && !awaitingReply) {
+      // This is the one place `alwaysExtract` may run — deliberately past
+      // the admission gate above (line ~540-548), not at record time in
+      // `handleIncomingMessage`. Found in review, 2026-08-22: calling it
+      // before admission meant ANY message this WhatsApp number ever
+      // received — a stranger's DM, a message in an unconfigured group
+      // Anya happens to sit in — could be stored as an org-scoped memory
+      // the moment `ANYA_ALWAYS_EXTRACT_ENABLED=true`, purely because
+      // `deps.organization !== null`. `configured`/admission only ever
+      // gated later *visibility*, never whether extraction ran at all.
+      //
+      // Also deliberately gated on `!triggered` (not just "admitted"): a
+      // triggered message already gets extracted by `runTurn` itself at
+      // the end of its own turn, so this only ever runs for the message
+      // shape it exists to cover — admitted, but never otherwise opening a
+      // turn. That removes the race this used to have with `runTurn`'s own
+      // extraction call for the *same* message (two concurrent
+      // `getOwnRecord` reads racing each other's writes) — the two call
+      // sites are now mutually exclusive by construction, not just
+      // "disclosed and accepted."
+      //
+      // Awaited, not fire-and-forget: this chat's next queued message must
+      // not start processing (and possibly extract for the same sender)
+      // before this one's write has landed — same reasoning `message-
+      // queue.ts` already serializes turn processing for.
+      await alwaysExtract(deps, message, sourceMessageId);
+      return;
+    }
 
     // Nothing for the model to respond to — checking text alone here would
     // silently drop every uncaptioned image (a real bug this project caught
