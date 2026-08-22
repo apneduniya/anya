@@ -45,6 +45,8 @@ import type { SessionFactory } from "./rocky/index.js";
 import { buildRetractInstruction, extractRetractMarker } from "./retract-marker.js";
 import { extractStickerMarker, buildStickerInstruction } from "./sticker-marker.js";
 import { buildBubbleInstruction, extractBubbleMarkers } from "./bubble-marker.js";
+import { buildNoActionInstruction } from "./no-action-instruction.js";
+import { buildReminderOfferInstruction } from "./reminder-offer-instruction.js";
 import {
   buildExpressionDirective,
   capEmojiDensity,
@@ -1219,6 +1221,11 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     buildStickerInstruction(),
     buildExpressionDirective(expressionBudget),
     buildRetractInstruction(),
+    // Always included, unconditionally — core rule 1 reinforcement, not a
+    // capability-gated or opt-in feature like the ones below it. See
+    // `no-action-instruction.ts`'s own doc comment for the real production
+    // messages that motivated this.
+    buildNoActionInstruction(),
     ...(deps.multiBubbleEnabled ? [buildBubbleInstruction()] : []),
     // Only for a turn that actually holds `use_shell`. Without this the
     // model reliably refuses to call `Bash` at all despite it being present
@@ -1226,6 +1233,9 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     // `buildShellInstruction`'s own doc comment for the full measurement and
     // for why the generic capability-summary line is not sufficient alone.
     ...(hasShellCapability ? [buildShellInstruction()] : []),
+    // Only when the automations tool server actually mounted this turn — no
+    // point telling the model to offer something it can't follow through on.
+    ...(automationsServer !== null ? [buildReminderOfferInstruction()] : []),
     ...(confirmationCheck?.classification === "approved"
       ? [
           buildApprovedConfirmationInstruction(
