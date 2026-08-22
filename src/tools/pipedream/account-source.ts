@@ -22,6 +22,7 @@
  */
 import type { McpServerConfig } from "@rocky-proxy/sdk";
 import type { Db } from "../../db/index.js";
+import type { Clock } from "../../lib/time.js";
 import type { Logger } from "../../lib/logger.js";
 import { qualifyMcpTool } from "../../agent/capabilities.js";
 import type { Asker, TurnScope } from "../../scope/types.js";
@@ -39,6 +40,7 @@ import {
   resolveConnectionScope,
   type ConnectionScopeRow,
 } from "./scope.js";
+import type { SyncResult } from "./sync.js";
 import { classifyPipedreamTool, type PipedreamToolAnnotations } from "./tool-classification.js";
 
 /** One connection's data, already loaded from the database by the caller
@@ -142,10 +144,22 @@ const EMPTY_SESSION_TOOLS: SessionToolConfig = {
  * composition root (`src/index.ts`), with whatever config/secrets it needs
  * closed over. Nothing downstream of this ever sees a `PipedreamConfig`,
  * a bearer token, or `NODE_ENV`.
+ *
+ * `refreshAppToolCache`/`clock` follow `mintToken`'s own existing DI
+ * pattern (injected, not imported from `sync.js` directly) rather than a
+ * new exception to it.
  */
 export function createPipedreamAccountSource(
   config: PipedreamConfig,
   mintToken: (config: PipedreamConfig) => Promise<string>,
+  refreshAppToolCache: (
+    db: Db,
+    clock: Clock,
+    config: PipedreamConfig,
+    appSlug: string,
+    log: Logger,
+  ) => Promise<SyncResult>,
+  clock: Clock,
   nodeEnv: string,
   log: Logger,
 ): McpAccountSource {
@@ -173,16 +187,44 @@ export function createPipedreamAccountSource(
         if (activeConnections.length > 0) {
           token = await mintToken(config);
           connections = await Promise.all(
-            activeConnections.map(async (connection) => ({
-              connectionId: connection.id,
-              appSlug: connection.appSlug,
-              connectorJid: connection.connectorJid,
-              scopes: await loadConnectionScopes(db, connection.id),
-              tools: (await loadCachedTools(db, connection.appSlug)).map((t) => ({
-                toolName: t.toolName,
-                annotations: t.annotations,
-              })),
-            })),
+            activeConnections.map(async (connection) => {
+              let cached = await loadCachedTools(db, connection.appSlug);
+              // Self-heal on an empty cache, found in review: without this,
+              // a connection's tools stay permanently unmounted for as long
+              // as it takes one of three *out-of-band* mechanisms
+              // (connect_app's own refresh, the 6-hourly systemd timer, an
+              // operator running `pnpm sync:pipedream-tools` by hand) to
+              // catch up — the exact 2026-08-22 incident, for any connection
+              // any of those three doesn't happen to cover yet. This is the
+              // one path every connection's tools are actually resolved
+              // through, so healing here removes the *need* for the other
+              // three to be perfect, rather than adding a fourth thing that
+              // also has to remember to run. One attempt, best-effort — a
+              // genuinely persistent failure (a real Pipedream outage, an
+              // app that legitimately exposes zero tools) still degrades to
+              // this connection mounting nothing, same as before.
+              if (cached.length === 0) {
+                try {
+                  await refreshAppToolCache(db, clock, config, connection.appSlug, log);
+                  cached = await loadCachedTools(db, connection.appSlug);
+                } catch (refreshErr: unknown) {
+                  log.warn(
+                    { err: refreshErr, appSlug: connection.appSlug },
+                    "pipedream account source: self-heal refresh failed for an empty tool cache — continuing with none",
+                  );
+                }
+              }
+              return {
+                connectionId: connection.id,
+                appSlug: connection.appSlug,
+                connectorJid: connection.connectorJid,
+                scopes: await loadConnectionScopes(db, connection.id),
+                tools: cached.map((t) => ({
+                  toolName: t.toolName,
+                  annotations: t.annotations,
+                })),
+              };
+            }),
           );
         }
       } catch (err: unknown) {

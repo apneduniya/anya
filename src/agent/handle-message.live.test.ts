@@ -1223,6 +1223,12 @@ describe("handleIncomingMessage", () => {
         mcpAccountSource: createPipedreamAccountSource(
           fakePipedreamConfig,
           () => Promise.resolve("fake-token-for-test"),
+          // Never actually reached — this test pre-populates the tool cache
+          // via `replaceToolCache` below, so `loadCachedTools` never comes
+          // back empty and the self-heal path never fires. Fake anyway
+          // rather than a function that would throw if it somehow did.
+          async (_db, _clock, _config, appSlug) => ({ appSlug, toolCount: 0 }),
+          () => new Date(),
           "test",
           log,
         ),
