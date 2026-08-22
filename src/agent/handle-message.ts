@@ -43,6 +43,7 @@ import type { PipedreamConfig } from "../tools/pipedream/index.js";
 import { checkWatchTriggers } from "../tools/automations/repository.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { deriveTurnScope } from "../scope/index.js";
+import { checkUsageCap } from "../usage/cap.js";
 
 /**
  * Length-proportional, clamped pacing between successive bubble/chunk sends
@@ -269,14 +270,36 @@ export async function captureAttachment(
  *
  * The new call site fixes both: it only ever runs past the admission gate,
  * and only in the branch that will *not* call `runTurn` — so this and
- * `runTurn`'s own extraction are mutually exclusive for any given message,
- * never concurrent, and the two bugs above cannot recur by construction
- * rather than by disclosed-and-accepted risk.
+ * `runTurn`'s own extraction are mutually exclusive for any given message.
+ * That guarantee holds *within one chat* (this and every other call in the
+ * same chat are strictly ordered by `message-queue.ts`'s per-chat
+ * serialization) — corrected in review, this previously overclaimed "never
+ * concurrent" outright. Across two *different* chats for the same sender
+ * (a configured group and their own DM, say), the two chats' queues run
+ * fully concurrently by design, so a narrower cross-chat version of the
+ * original race remains a disclosed, accepted residual risk, not something
+ * this construction actually closes.
  *
  * Awaited by its caller (not fire-and-forget) for the same reason
  * `message-queue.ts` serializes turn processing per chat at all: the next
  * queued message in this chat must not start before this one's write has
  * landed, or the exact race above reappears one level up.
+ *
+ * Gated on the same org-wide usage cap `runTurn` checks before it starts a
+ * session (`usage/cap.ts`) — found missing in review: without this, an org
+ * already blocked over its monthly cap would have every triggered turn
+ * correctly stop spending while this path kept calling the real classifier
+ * on every admitted, untriggered message regardless, quietly breaking the
+ * cap's "blocked means no more spend" guarantee the moment this feature is
+ * on. Fails open on its own check failure, same posture as `runTurn`'s.
+ *
+ * Passes `allowSupersede: false` — this path structurally cannot produce a
+ * reply, so there is no message to carry `describeExtraction`'s supersede
+ * notice through even in principle. Silently overwriting a stored fact with
+ * nobody ever told is the exact plan-0001-P1 failure the shared-row
+ * soft-supersede rule already exists to prevent for shared rows; this
+ * applies that same "keep both rather than silently destroy one" posture
+ * here, for every row, not just shared ones.
  *
  * **Disclosed gap, found in review, not closed here**: a voice note is
  * skipped just like any other `message.text === null` case below, but for a
@@ -294,22 +317,54 @@ export async function captureAttachment(
 async function alwaysExtract(
   deps: Pick<
     MessageHandlerDeps,
-    "db" | "log" | "embedder" | "confirmationClassifier" | "organization" | "configuredGroups" | "alwaysExtractEnabled"
+    | "db"
+    | "log"
+    | "clock"
+    | "embedder"
+    | "confirmationClassifier"
+    | "organization"
+    | "alwaysExtractEnabled"
+    | "chapterTimezone"
+    | "usageMonthlyCapUsd"
+    | "usageWarnThresholdFraction"
   >,
   message: InboundMessage,
   sourceMessageId: string | null,
+  // The admission gate's own already-resolved answer to "is this chat a
+  // configured group" (`processTurnForBatch`'s `group` local) — passed in
+  // rather than recomputed from `deps.configuredGroups`/`message.chatId`
+  // here. Found in review: the recomputed version used a different
+  // expression of the identical rule turn.ts's own call site already
+  // computes, real drift risk since `configured` governs later visibility
+  // (privacy-relevant) and now has two independent places to keep in sync
+  // instead of one.
+  isFromConfiguredGroup: boolean,
 ): Promise<void> {
   if (!deps.alwaysExtractEnabled) return;
   if (sourceMessageId === null) return;
   if (deps.organization === null) return;
   if (message.text === null || message.text.trim().length === 0) return;
 
+  const usageCap = await checkUsageCap(
+    deps.db,
+    deps.organization.id,
+    deps.clock(),
+    deps.chapterTimezone,
+    deps.usageMonthlyCapUsd,
+    deps.usageWarnThresholdFraction,
+  ).catch((err: unknown) => {
+    deps.log.error(
+      { err, chatId: message.chatId },
+      "always-extract: usage cap check failed — failing open rather than blocking on a metering outage",
+    );
+    return null;
+  });
+  if (usageCap?.blocked) return;
+
   const turn = deriveTurnScope({
     isGroup: message.isGroup,
     chatId: message.chatId,
-    configuredGroupJids: deps.configuredGroups.has(message.chatId)
-      ? new Set([message.chatId])
-      : new Set(),
+    configuredGroupJids: isFromConfiguredGroup ? new Set([message.chatId]) : new Set(),
   });
 
   await extractMemoriesFromTurn(
@@ -325,6 +380,7 @@ async function alwaysExtract(
       observedAt: message.sentAt,
       turn,
       organizationId: deps.organization.id,
+      allowSupersede: false,
     },
   ).catch((err: unknown) => {
     deps.log.error(
@@ -588,6 +644,13 @@ export async function processTurnForBatch(
             "Anya's had a lot of messages from you in a short while, so she's going to pause here. Try again a bit later.",
           );
         }
+        // Found in review: this return used to skip `alwaysExtract` outright
+        // — an admitted DM sender (organiser/creator/known member) over the
+        // rate cap would silently lose any time-bound fact stated for the
+        // rest of the window, even though the whole point of this feature
+        // is to catch messages exactly like this one, which need no session
+        // opened for them. The rate cap bounds sessions, not this.
+        await alwaysExtract(deps, message, sourceMessageId, isFromConfiguredGroup);
         return;
       }
     }
@@ -725,7 +788,7 @@ export async function processTurnForBatch(
       // not start processing (and possibly extract for the same sender)
       // before this one's write has landed — same reasoning `message-
       // queue.ts` already serializes turn processing for.
-      await alwaysExtract(deps, message, sourceMessageId);
+      await alwaysExtract(deps, message, sourceMessageId, isFromConfiguredGroup);
       return;
     }
 
