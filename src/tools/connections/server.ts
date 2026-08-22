@@ -228,6 +228,16 @@ export async function startConnectionsToolServer(
       // leaves this app's tools in the same unmounted state they'd have been
       // in before this existed, not a new failure mode.
       //
+      // Disclosed, harmless, found in review: if the connect flow itself
+      // fails after this fires and rolls back via `deleteConnection` below,
+      // this refresh can still complete afterward and write a real
+      // `pipedream_tool_cache` row for that app slug — a cache entry for an
+      // app with no active connection referencing it anymore. Genuinely
+      // inert: `resolveSessionTools` only ever reads this cache for an app
+      // that has an active connection (`loadActiveConnections`), so an
+      // orphaned row is never read by anything. Not reconciled on purpose —
+      // there's no behavior to fix, only unused data to eventually not have.
+      //
       // One retry after a short delay (found in review: the original version
       // was a single unretried attempt, and this exact call is the thing a
       // transient Pipedream 5xx/rate-limit would silently defeat, reproducing

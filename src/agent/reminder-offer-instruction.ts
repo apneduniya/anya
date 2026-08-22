@@ -34,6 +34,24 @@
  * own reasoning, so it was never the case this instruction meant to
  * discourage — but the instruction text says so explicitly now rather than
  * leaving it to be inferred.
+ *
+ * **Raised in review, disclosed rather than built**: this offer has no
+ * explicit trigger/cooldown/dedupe key of its own — core rule 1's own
+ * language ("proactive messages come from rules with an explicit trigger,
+ * reason, cooldown, and dedupe key") is written about standing, unprompted
+ * proactive speech (automations firing on a timer, a rule posting to a
+ * group), and doesn't literally describe this: the turn this fires in was
+ * already opened by a real, deterministic trigger — this instruction only
+ * shapes *what's said* inside an already-approved turn, the same as every
+ * other persona/content instruction in this file. The real, narrower risk
+ * is repetition: nothing stops the same fact, re-discussed across several
+ * turns, from getting offered a reminder more than once, purely on the
+ * model's own re-reading of content each time. Left unbuilt rather than
+ * adding new dedupe state — the actual cost of a repeated offer is a
+ * mildly redundant question, not a duplicate automation (create_automation
+ * still requires a fresh "yes" every time), and worth revisiting only if
+ * this is ever reported as a real, observed annoyance rather than a
+ * theoretical one.
  */
 export function buildReminderOfferInstruction(): string {
   return (
