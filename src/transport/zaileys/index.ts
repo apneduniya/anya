@@ -148,13 +148,35 @@ export function createZaileysTransport(
     for (const handler of stateHandlers) handler(next);
   }
 
+  /**
+   * Anya's own identity in both address spaces — plan 0009 §5. `selfJid` is
+   * captured for this purpose only (§2.3's header note on `toQuotedMessage`
+   * not needing one still holds; this is a separate, new use). `selfLid` is
+   * what `isTagMe` (`normalise.ts`'s `toInboundMessage`) needs and zaileys'
+   * own `MessageContext` never exposes — captured here, the one place this
+   * codebase is allowed to read a raw `Contact`-shaped connect event
+   * (AGENTS.md rule 11 / ADR 0002).
+   */
+  let selfIdentity: { jid: string | null; lid: string | null } = { jid: null, lid: null };
+
   client.on("connect", ({ me }) => {
-    // No longer captured into module state — `toQuotedMessage` needs no
-    // `selfJid`. baileys resolves `fromMe: true` to its own live connected
-    // identity internally (`authState.creds.me.id`, read fresh inside its own
-    // socket layer), so threading a captured JID down to it was dead code,
-    // confirmed by reading `messages-send.js` directly.
-    log.info({ selfJid: me.id }, "transport: connected");
+    selfIdentity = { jid: me.id, lid: me.lid ?? null };
+    if (selfIdentity.lid === null) {
+      // Mirrors the #54 `group_participants` precedent exactly: a direct
+      // field first, a live cache-backed call as fallback, never a
+      // synchronous requirement — `isMentioned` degrades to `isTagMe` alone
+      // (plan 0009 §5 scenario 5) for any message handled before this
+      // resolves, or forever if it never does.
+      client
+        .pnToLid(me.id)
+        .then((resolved) => {
+          if (resolved !== null) selfIdentity = { ...selfIdentity, lid: resolved };
+        })
+        .catch((err: unknown) => {
+          log.warn({ err }, "transport: pnToLid fallback for our own identity failed");
+        });
+    }
+    log.info({ selfJid: me.id, selfLid: selfIdentity.lid }, "transport: connected");
     setState({ status: "connected", since: new Date() });
   });
 
@@ -277,7 +299,7 @@ export function createZaileysTransport(
 
     let message: InboundMessage | null;
     try {
-      message = toInboundMessage(parsed.data, ctx);
+      message = toInboundMessage(parsed.data, ctx, selfIdentity);
     } catch (cause) {
       const vendorError = toVendorError(cause, { event: "message" });
       log.error({ err: vendorError }, "transport: dropping a message that failed normalisation");
@@ -663,6 +685,16 @@ export function createZaileysTransport(
       try {
         const metadata = await client.group.metadata(groupJid);
         let unresolvedLidCount = 0;
+        // Plan 0009 Phase 2's own open question, not a permanent product
+        // need on its own: does `lidToPn`'s local mapping cache ever
+        // actually resolve anything for this account, now, at this scale —
+        // separate from `unresolvedLidCount` below, which only ever counted
+        // failures and would stay silent even if this succeeded constantly.
+        // Kept alongside that counter rather than replacing it, since a
+        // resolved-count answers a different question ("is this mechanism
+        // worth building on") than an unresolved-count does ("how big is
+        // the remaining gap").
+        let resolvedViaLidToPnCount = 0;
         const participants = await Promise.all(
           metadata.participants.map(async (p): Promise<GroupParticipant> => {
             // WhatsApp presents a participant this account hasn't directly
@@ -701,6 +733,7 @@ export function createZaileysTransport(
                 const resolved = await client.lidToPn(p.id);
                 if (resolved) {
                   jid = resolved;
+                  resolvedViaLidToPnCount += 1;
                 } else {
                   // WhatsApp genuinely has no mapping yet for this account
                   // (this account has never exchanged messages with that
@@ -730,6 +763,12 @@ export function createZaileysTransport(
               totalParticipants: participants.length,
             },
             "zaileys: some group participants could not be resolved from a @lid pseudonym to a real phone-number JID — recorded as-is, so they won't match anything scoped by phone JID until WhatsApp teaches this account their mapping",
+          );
+        }
+        if (resolvedViaLidToPnCount > 0) {
+          log.info(
+            { groupJid, resolvedViaLidToPnCount, totalParticipants: participants.length },
+            "zaileys: lidToPn's local mapping cache resolved a @lid participant that group.metadata()'s own phoneNumber field did not — plan 0009 Phase 2 measurement",
           );
         }
         return participants;

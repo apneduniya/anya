@@ -111,6 +111,7 @@ import { openWorkspaceStore } from "../../workspace/store.js";
 import type { Jid } from "../../transport/types.js";
 import { sliceWithContinuation } from "../../lib/text-slice.js";
 import { browserProfileDir, touchesReservedProfilePath } from "./profile.js";
+import type { BrowserContextRegistry } from "./context-registry.js";
 
 export const BROWSER_MCP_SERVER_NAME = "browser";
 
@@ -152,6 +153,14 @@ export interface BrowserToolServerInput {
   readonly workspaceBaseDir: string;
   readonly workspaceQuotaBytes: number;
   readonly log: Logger;
+  /** One real instance, constructed once at boot and shared across every
+   * turn (`src/index.ts`) — never constructed per call. This is what keeps
+   * a scope's Chromium context alive *across* turns instead of relaunching
+   * it on every one; see `context-registry.ts`'s own header for the bug
+   * this closes. Required, not optional, on purpose: an implicit
+   * module-level default here would be exactly the kind of shared mutable
+   * state this codebase's own DI convention exists to avoid. */
+  readonly contextRegistry: BrowserContextRegistry;
 }
 
 /** Best-effort hostname-only extraction for logging — never the full URL
@@ -314,25 +323,59 @@ export async function startBrowserToolServer(
   const profileDir = browserProfileDir(input.workspaceBaseDir, scope);
   const store = openWorkspaceStore(input.workspaceBaseDir, input.workspaceQuotaBytes, scope);
 
-  let context: BrowserContext | null = null;
-  /** Which of `context.pages()` subsequent tool calls act on. Explicit
-   * rather than "always the first page," now that `new_tab`/`switch_tab`/
-   * `close_tab` make more than one page a real, addressable state instead
-   * of an edge case — a bare index into the live array rather than a page
-   * handle, since Playwright's own `pages()` order is stable across calls
-   * within one context. */
-  let activeTabIndex = 0;
+  // Backed by `input.contextRegistry` (2026-08-22) rather than a plain local
+  // `context` variable — see `context-registry.ts`'s own header for the real
+  // per-turn-teardown bug this closes.
+  //
+  // Deliberately **no** local cache of the acquired handle across calls
+  // within one turn (a first version had one, `activeHandle`, and it was a
+  // real bug caught in review: caching meant a context that died mid-turn —
+  // idle-reaped, or crashed and removed by the registry's own `"close"`
+  // listener — kept being used by every later call in that same turn
+  // instead of falling back to "Nothing is open yet," and the registry's own
+  // idle timer (which every `peek`/`acquire` call is supposed to refresh)
+  // only actually got touched once per turn instead of on every real call —
+  // a milder recurrence of the exact bug this file exists to fix. The
+  // registry's own `Map` lookup is cheap (in-process, no I/O), so there is
+  // no real cost to always re-consulting it below instead of trusting a
+  // local variable to still be accurate.
+  function getActiveTabIndex(): number {
+    return input.contextRegistry.peek(profileDir)?.getActiveTabIndex() ?? 0;
+  }
+  function setActiveTabIndex(index: number): void {
+    input.contextRegistry.peek(profileDir)?.setActiveTabIndex(index);
+  }
+
+  /** For read-tier tools (`read_page`, `list_tabs`, ...), which correctly
+   * never auto-launch a browser — reading from nothing makes no sense — but
+   * must still see a context a *previous* turn (or an earlier call in this
+   * same turn) left alive via the registry. Always re-consults the
+   * registry rather than trusting a cached result — see this function's
+   * neighbors' shared header comment above. */
+  function existingContext(): BrowserContext | null {
+    return input.contextRegistry.peek(profileDir)?.context ?? null;
+  }
 
   async function ensureContext(): Promise<
     | { readonly ok: true; readonly context: BrowserContext }
     | { readonly ok: false; readonly message: string }
   > {
-    if (context) return { ok: true, context };
     try {
-      context = await chromium.launchPersistentContext(profileDir, {
-        headless: true,
-      });
-      return { ok: true, context };
+      const acquired = await input.contextRegistry.acquire(profileDir, () =>
+        chromium.launchPersistentContext(profileDir, { headless: true }),
+      );
+      if ("refusedAtCapacity" in acquired) {
+        log.warn(
+          { senderJid: callerJid, scopeKind: scope.kind },
+          "browser: refused to open a new Chromium context, too many are already live",
+        );
+        return {
+          ok: false,
+          message:
+            "Too many browser sessions are already open across other conversations right now — try again in a few minutes once one of them goes idle.",
+        };
+      }
+      return { ok: true, context: acquired.context };
     } catch (err: unknown) {
       log.error(
         { err, senderJid: callerJid, scopeKind: scope.kind },
@@ -350,9 +393,9 @@ export async function startBrowserToolServer(
    * `activeTabIndex` is out of range — e.g. the active tab was just closed. */
   async function currentPage(ctx: BrowserContext): Promise<Page> {
     const pages = ctx.pages();
-    const active = pages[activeTabIndex];
+    const active = pages[getActiveTabIndex()];
     if (active) return active;
-    activeTabIndex = 0;
+    setActiveTabIndex(0);
     const [first] = pages;
     return first ?? (await ctx.newPage());
   }
@@ -453,6 +496,7 @@ export async function startBrowserToolServer(
       },
     },
     async ({ fromChar }) => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [
@@ -494,6 +538,7 @@ export async function startBrowserToolServer(
     async ({ selector }) => {
       const quotaRefusal = await refuseIfOverQuota();
       if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -534,6 +579,7 @@ export async function startBrowserToolServer(
     async ({ selector, text }) => {
       const quotaRefusal = await refuseIfOverQuota();
       if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -570,6 +616,7 @@ export async function startBrowserToolServer(
       inputSchema: {},
     },
     async () => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -618,6 +665,7 @@ export async function startBrowserToolServer(
       },
     },
     async ({ direction }) => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -655,6 +703,7 @@ export async function startBrowserToolServer(
     async ({ key }) => {
       const quotaRefusal = await refuseIfOverQuota();
       if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -688,6 +737,7 @@ export async function startBrowserToolServer(
       },
     },
     async ({ text }) => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -723,6 +773,7 @@ export async function startBrowserToolServer(
       inputSchema: {},
     },
     async () => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -753,6 +804,7 @@ export async function startBrowserToolServer(
     async ({ selector, value }) => {
       const quotaRefusal = await refuseIfOverQuota();
       if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -792,6 +844,7 @@ export async function startBrowserToolServer(
       inputSchema: {},
     },
     async () => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -818,6 +871,7 @@ export async function startBrowserToolServer(
       },
     },
     async ({ selector }) => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -853,6 +907,7 @@ export async function startBrowserToolServer(
       inputSchema: {},
     },
     async () => {
+      const context = existingContext();
       if (!context) {
         return { content: [{ type: "text", text: "No browser is open yet." }] };
       }
@@ -863,7 +918,7 @@ export async function startBrowserToolServer(
       const lines = await Promise.all(
         pages.map(async (p, i) => {
           const title = await p.title().catch(() => "(untitled)");
-          const marker = i === activeTabIndex ? " (active)" : "";
+          const marker = i === getActiveTabIndex() ? " (active)" : "";
           return `${i}. ${title} — ${p.url()}${marker}`;
         }),
       );
@@ -888,7 +943,7 @@ export async function startBrowserToolServer(
       if (!opened.ok) return { content: [{ type: "text", text: opened.message }] };
 
       const page = await opened.context.newPage();
-      activeTabIndex = opened.context.pages().length - 1;
+      setActiveTabIndex(opened.context.pages().length - 1);
       if (url) {
         try {
           await page.goto(url, {
@@ -910,12 +965,15 @@ export async function startBrowserToolServer(
           };
         }
       }
-      log.info({ senderJid: callerJid, tabIndex: activeTabIndex }, "browser: new_tab opened a tab");
+      log.info(
+        { senderJid: callerJid, tabIndex: getActiveTabIndex() },
+        "browser: new_tab opened a tab",
+      );
       return {
         content: [
           {
             type: "text",
-            text: `Done — opened tab ${activeTabIndex}${url ? ` at ${url}` : ""}, now active.`,
+            text: `Done — opened tab ${getActiveTabIndex()}${url ? ` at ${url}` : ""}, now active.`,
           },
         ],
       };
@@ -933,6 +991,7 @@ export async function startBrowserToolServer(
       },
     },
     async ({ index }) => {
+      const context = existingContext();
       if (!context || !context.pages()[index]) {
         return {
           content: [
@@ -943,7 +1002,7 @@ export async function startBrowserToolServer(
           ],
         };
       }
-      activeTabIndex = index;
+      setActiveTabIndex(index);
       return {
         content: [{ type: "text", text: `Done — switched to tab ${index}.` }],
       };
@@ -961,6 +1020,7 @@ export async function startBrowserToolServer(
       },
     },
     async ({ index }) => {
+      const context = existingContext();
       if (!context || !context.pages()[index]) {
         return {
           content: [
@@ -980,14 +1040,15 @@ export async function startBrowserToolServer(
       // different tab was active (e.g. tabs [0,1,2], active=1,
       // close_tab({index:0}) used to leave activeTabIndex=1, which is now
       // the *old* tab 2 — no error, no signal, just a wrong-tab click next).
+      const activeTabIndex = getActiveTabIndex();
       if (index < activeTabIndex) {
-        activeTabIndex -= 1;
+        setActiveTabIndex(activeTabIndex - 1);
       } else if (index === activeTabIndex) {
-        activeTabIndex = 0;
+        setActiveTabIndex(0);
       }
       const newLength = context.pages().length;
-      if (activeTabIndex >= newLength) {
-        activeTabIndex = Math.max(newLength - 1, 0);
+      if (getActiveTabIndex() >= newLength) {
+        setActiveTabIndex(Math.max(newLength - 1, 0));
       }
       return {
         content: [{ type: "text", text: `Done — closed tab ${index}.` }],
@@ -1036,6 +1097,7 @@ export async function startBrowserToolServer(
       }
       const quotaRefusal = await refuseIfOverQuota();
       if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      const context = existingContext();
       if (!context) {
         return {
           content: [
@@ -1133,6 +1195,7 @@ export async function startBrowserToolServer(
       }
       const quotaRefusal = await refuseIfOverQuota();
       if (quotaRefusal) return { content: [{ type: "text", text: quotaRefusal }] };
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -1210,6 +1273,7 @@ export async function startBrowserToolServer(
       },
     },
     async ({ code }) => {
+      const context = existingContext();
       if (!context) {
         return {
           content: [{ type: "text", text: "Nothing is open yet — use navigate first." }],
@@ -1250,14 +1314,12 @@ export async function startBrowserToolServer(
       inputSchema: {},
     },
     async () => {
-      if (context) {
-        await context.close().catch(() => {
-          // Best-effort — the directory removal below is what actually
-          // matters; a close failure here shouldn't block the wipe.
-        });
-        context = null;
-        activeTabIndex = 0;
-      }
+      // Evicts (and closes) the *registry's* entry — a real wipe must not
+      // leave a live process still holding open the very state about to be
+      // deleted from disk, even though it now, since 2026-08-22, outlives
+      // any one turn. Nothing else to forget locally — every lookup in this
+      // file re-consults the registry rather than caching a reference.
+      await input.contextRegistry.evict(profileDir);
       await fs.rm(profileDir, { recursive: true, force: true });
       log.info(
         { senderJid: callerJid, scopeKind: scope.kind },
@@ -1295,22 +1357,26 @@ export async function startBrowserToolServer(
 
   const address = httpServer.address();
   if (address === null || typeof address === "string") {
-    if (context) await (context as BrowserContext).close().catch(() => {});
+    // The Chromium context itself (if one was acquired above) is
+    // deliberately left alone here — it belongs to the registry, not this
+    // one failed call, and evicting it over an unrelated port-bind failure
+    // would kill a perfectly healthy, possibly-shared context for no
+    // reason connected to it.
     throw new Error("startBrowserToolServer: failed to bind an ephemeral 127.0.0.1 port");
   }
 
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
     async close(): Promise<void> {
+      // 2026-08-22: this used to also close the underlying Chromium
+      // context — the exact bug `context-registry.ts`'s own header
+      // describes in full. Only this turn's own MCP transport/HTTP
+      // listener is this call's to close; the browser context now
+      // outlives it on purpose, governed by the registry's own idle
+      // timeout (or an explicit `clear_browser_session`), not by this
+      // turn ending.
       await transport.close();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-      if (context) {
-        await (context as BrowserContext).close().catch(() => {
-          // Logged by the caller (turn.ts's own close-failure posture);
-          // a leaked browser process is a resource leak worth knowing
-          // about, never a reason to fail an otherwise-successful turn.
-        });
-      }
     },
   };
 }

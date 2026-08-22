@@ -18,6 +18,39 @@
   detected — see AGENTS.md's `src/agent/` bullet and `docs/plans/0005-primitives-scheduler-and-
   cloud.md` Phase 4 for the full investigation, live verification, and rejected alternative
   (overriding the setting from a lower-precedence source, which does not work).
+- **2026-08-22 addendum, §5's gate:** a real usability gap, not a security gap — an operator
+  report that the gate re-asked for an *identical, already-approved* action on every retry (a
+  browser tab kept closing mid-task; the same `evaluate_js` script needed three separate yeses in
+  fourteen minutes). §5's core property — one approval covers one exact, argument-matched call,
+  never "any call to this tool" — is unchanged and was explicitly not what the operator asked to
+  relax; a blanket bypass for a trusted-sender tier (`ANYA_CREATOR_JIDS`) was floated and rejected
+  in favor of a narrower fix, applying to every sender. `agent/confirmation.ts`'s
+  `loadRecentResolvedConfirmations` lets `agent/permissions.ts` auto-approve a repeat of an action
+  the same contact already approved and had actually executed (`"consumed"`) in this exact chat,
+  for this exact tool — a `"declined"` or `"expired"` match for the identical action stops the
+  auto-approval and asks fresh instead, so a "no" is never silently overridden. See AGENTS.md's
+  `src/agent/` bullet for the full mechanism and the `"mismatched"` state split it required.
+- **2026-08-22 addendum, §5's gate — "follow OpenClaw on confirmation decisions" (plan 0008):**
+  investigated adding OpenClaw's `auto` exec mode (an LLM auto-reviewer that can approve one
+  low-risk action without asking) as a new tier ahead of asking a human. Found, and did not build:
+  walked against every self-authored server's own gating rationale, the tier has no safe member —
+  `Bash` and `evaluate_js` are this codebase's two tools that already, deliberately, decline to
+  risk-classify a command/script, and they are also OpenClaw's *entire* `auto`-mode domain, so
+  adopting it here would apply everywhere OpenClaw's own reviewer doesn't and nowhere it does; a
+  real production query also found a genuine `write_file` decline-then-different-content-approval
+  an auto-reviewer would plausibly have overridden. Built instead: `agent/write-allowlist.ts`,
+  OpenClaw's *other* tier — deterministic pre-approval by an operator-authored rule, no model in the
+  trust path — with exactly one rule (`write_file` under a configured path prefix) and an explicit,
+  by-construction exclusion of `share`/roles/connections, confirmed directly with the operator as a
+  security boundary rather than a detail: "that should be handled by human only." Also closed a real
+  provenance gap in the existing repeat-approval mechanism (2026-08-22 addendum above): its own
+  audit row was indistinguishable from a live human approval; `confirmationResolutionEnum` gained
+  `"auto_allowed"` for both mechanisms so `resolved_as` alone still answers "on whose say-so."
+  Confirmed, separately and explicitly, that repeat-approval itself keeps applying to `share`/roles/
+  connections unchanged — the "human only" decision governs *novel* actions, not an already-shipped,
+  already-requested mechanism for exact repeats of one a human already approved. Full evidence,
+  rejected-tier writeup, and the live-test cross-contamination bug this surfaced and fixed in
+  `share-confirmation.live.test.ts`: `docs/plans/0008-confirmation-decision-tiers.md`.
 - **Date:** 2026-08-11
 
 ## Context

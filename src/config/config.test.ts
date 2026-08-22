@@ -13,10 +13,9 @@ describe("loadConfig", () => {
     expect(() => loadConfig({})).toThrow(/DATABASE_URL is required/);
   });
 
-  it("defaults the safety switches ON so a fresh deploy cannot message the group", () => {
+  it("defaults dryRun ON so a fresh deploy cannot message the group", () => {
     const config = loadConfig(minimal);
     expect(config.safety.dryRun).toBe(true);
-    expect(config.safety.shadowMode).toBe(true);
   });
 
   it("defaults the chapter timezone to IST, not UTC", () => {
@@ -104,11 +103,6 @@ describe("a blanked variable means 'use the default', never a degenerate value",
       "ANYA_RELEVANCE_VOLUME_WINDOW_MINUTES",
       (c: ReturnType<typeof loadConfig>) => c.relevance.volumeWindowMinutes,
       60,
-    ],
-    [
-      "ANYA_MAX_PROACTIVE_PER_DAY",
-      (c: ReturnType<typeof loadConfig>) => c.safety.maxProactivePerDay,
-      3,
     ],
     [
       "ANYA_CONTINUATION_SAME_SENDER_WINDOW_MINUTES",

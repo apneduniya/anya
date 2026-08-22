@@ -38,6 +38,7 @@ import { createMessageBatcher } from "./message-batch.js";
 import { mentionOrCommandRule } from "./triggers.js";
 import { createFakeTranscriber } from "../voice/index.js";
 import { pipedreamServerName } from "../tools/pipedream/index.js";
+import { createBrowserContextRegistry } from "../tools/browser/context-registry.js";
 import { createPipedreamAccountSource } from "../tools/pipedream/account-source.js";
 import {
   createConnection,
@@ -60,6 +61,18 @@ const alwaysExtractAdmittedSenderJid = toJid("919876500097@s.whatsapp.net");
 const alwaysExtractOutsideSenderJid = toJid("919876500098@s.whatsapp.net");
 const senderJid = toJid("919876500051@s.whatsapp.net");
 const log = createLogger({ level: "silent", pretty: false });
+
+// One shared instance, not one per `baseDeps()` call (30+ call sites in this
+// file) — `browserEnabled: false` means it's never actually acquired
+// against, but each construction still spun up its own (unref'd, harmless,
+// but pointless) idle-reap interval. Found in code review of the fix this
+// backs.
+const browserContextRegistry = createBrowserContextRegistry({
+  clock: () => new Date(),
+  log,
+  idleTimeoutMs: 20 * 60_000,
+  maxConcurrentContexts: 5,
+});
 
 const testGroup = {
   jid: groupJid,
@@ -147,6 +160,10 @@ function baseDeps(
     dmVolumeTracker: createMessageVolumeTracker(24 * 60 * 60_000),
     maxDmTurnsPerWindow: 60,
     dryRun: false,
+    // Not under test here — this file's own live test suite is
+    // `permissions.live.test.ts`. Disabled means every scenario here
+    // behaves exactly as before this feature existed.
+    writeAllowlist: { enabled: false, workspacePathPrefixes: [] },
     // Not under test here — every fixture message is `kind: "text"`,
     // `attachment: null`, so `captureAttachment` no-ops regardless.
     attachmentStore: null,
@@ -157,8 +174,10 @@ function baseDeps(
     workspaceBaseDir: config.workspace.rootDir,
     workspaceQuotaBytes: config.workspace.quotaBytes,
     // Not under test here — this file's own live test suite is
-    // `tools/browser/server.live.test.ts`.
+    // `tools/browser/server.live.test.ts`. `browserEnabled: false` means
+    // this registry is constructed but never actually acquires a context.
     browserEnabled: false,
+    browserContextRegistry,
     // Not under test here — `null` is the default, inherit-ambient behavior.
     claudeConfigDir: null,
     // Not under test here — this file's own live test suite is
@@ -298,6 +317,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await browserContextRegistry.closeAll();
   // Real memory rows the always-extract tests may have created. Deleted
   // *before* the messages delete below — found the hard way, running this
   // suite live: `memories.source_message_id` has a real FK to `messages`,

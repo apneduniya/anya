@@ -162,10 +162,6 @@ const schema = z.object({
   safety: z.object({
     /** Evaluate rules and log intent; send nothing. */
     dryRun: bool.default(true),
-    /** Force every proactive message to the organiser DM regardless of rule audience. */
-    shadowMode: bool.default(true),
-    /** Hard cap, not advisory. Replies to humans are never budget-limited. */
-    maxProactivePerDay: positiveInt(3),
   }),
 
   /**
@@ -506,6 +502,85 @@ const schema = z.object({
    */
   browser: z.object({
     enabled: bool.default(false),
+    /**
+     * How long a scope's real Chromium context stays alive with no tool call
+     * against it, before the idle reaper closes and forgets it. **Added
+     * 2026-08-22**, closing a real, live-verified bug: `tools/browser/
+     * server.ts` used to launch a brand-new Chromium process every single
+     * turn and close the previous one at that same turn's end (confirmed
+     * directly against production `journalctl` — six distinct
+     * `chromium_headless_` process launches, one per turn, in a 15-minute
+     * DM). That collided head-on with the write-confirmation gate: any
+     * browser action needing a human's "yes" (`evaluate_js`, `click`, etc.)
+     * necessarily spans at least two turns, so by the time the "yes"
+     * arrived, the tab it was meant to act on no longer existed — the real
+     * "the tab keeps closing" report this closes. Must comfortably outlive
+     * `agent/confirmation.ts`'s own `CONFIRMATION_WINDOW_MS` (10 minutes) —
+     * a context evicted before a still-open confirmation is answered would
+     * just move the same bug from "always" to "only when someone takes
+     * their time replying." Default is double that window, not equal to it,
+     * for slack against real turn-processing latency on top of the human's
+     * own reply time.
+     */
+    idleTimeoutMinutes: positiveInt(20),
+    /**
+     * Hard cap on distinct scopes' Chromium contexts alive at once. This
+     * host is a single-CPU, ~4GB VM (confirmed via `scripts/health-check.ts`
+     * output) — a headless Chromium instance is real, non-trivial memory
+     * (100-300MB+), and unlike the idle timeout above (which bounds how
+     * *long* one lingers) this bounds how *many* can exist together, in
+     * case several scopes browse concurrently before any of them go idle.
+     * A refusal past this cap is the same "paused, not broken" posture
+     * `refuseIfOverQuota` already uses for workspace storage.
+     */
+    maxConcurrentContexts: positiveInt(5),
+  }),
+
+  /**
+   * Deterministic pre-approval for a write-classified tool call, decided
+   * ahead of time by an operator-authored rule — never a runtime model
+   * judgment (plan 0008 §4, "follow OpenClaw on confirmation decisions").
+   * Off by default, matching every other cost/social-control feature here
+   * (`relevance`, `continuation`, `alwaysExtract`): an operator turns this
+   * on once real friction shows up for a specific, narrow class of write,
+   * not by inherited default. `agent/write-allowlist.ts`'s own header
+   * documents which single rule exists today and why it's the only one —
+   * `share`/roles/connections (scope, capability, and memory-sharing
+   * changes) are never candidates for this mechanism, by explicit operator
+   * decision, 2026-08-22: "that should be handled by human only."
+   */
+  writeAllowlist: z.object({
+    enabled: bool.default(false),
+    /**
+     * `write_file` (`tools/workspace/server.ts`) auto-allows when its
+     * `path` argument starts with one of these prefixes — comma-separated,
+     * same parsing convention as `whatsapp.creatorJids`. Deliberately a
+     * narrow, explicit allowlist of *disposable* locations (e.g.
+     * `scratch/`), never a default that covers every path: the one real
+     * production decline this codebase has for `write_file`
+     * (`reports/browser-tab-closing-2026-08-21.md`, plan 0008 §2.1) was
+     * exactly the shape a blanket rule would have silently skipped past.
+     */
+    workspacePathPrefixes: z
+      .string()
+      .default("scratch/")
+      .transform((v) =>
+        v.split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+          // Every prefix ends in `/`, appended if the operator omitted it —
+          // found in adversarial review, 2026-08-22: `ANYA_WRITE_ALLOWLIST_
+          // WORKSPACE_PREFIXES=scratch` (a plausible typo; nothing in the
+          // variable's own name implies the trailing slash matters) would
+          // otherwise also match `scratch-secrets.md` or any other file
+          // merely sharing the string, not the directory, once matched via
+          // plain `path.startsWith`. `write-allowlist.ts`'s own
+          // `normalizePrefix` does this too, defensively, so this holds
+          // even for a caller that doesn't go through config — but fixing
+          // it here as well means the value logged/compared anywhere else
+          // in this codebase is the same, already-correct string.
+          .map((s) => (s.endsWith("/") ? s : `${s}/`)),
+      ),
   }),
 
   /**
@@ -638,8 +713,6 @@ function read(env: NodeJS.ProcessEnv) {
     organizationSlug: env.ORGANIZATION_SLUG,
     safety: {
       dryRun: env.ANYA_DRY_RUN,
-      shadowMode: env.ANYA_SHADOW_MODE,
-      maxProactivePerDay: env.ANYA_MAX_PROACTIVE_PER_DAY,
     },
     relevance: {
       enabled: env.ANYA_RELEVANCE_ENABLED,
@@ -698,6 +771,12 @@ function read(env: NodeJS.ProcessEnv) {
     },
     browser: {
       enabled: env.ANYA_BROWSER_ENABLED,
+      idleTimeoutMinutes: env.ANYA_BROWSER_IDLE_TIMEOUT_MINUTES,
+      maxConcurrentContexts: env.ANYA_BROWSER_MAX_CONTEXTS,
+    },
+    writeAllowlist: {
+      enabled: env.ANYA_WRITE_ALLOWLIST_ENABLED,
+      workspacePathPrefixes: env.ANYA_WRITE_ALLOWLIST_WORKSPACE_PREFIXES,
     },
     broker: {
       encryptionKey: env.BROKER_ENCRYPTION_KEY,

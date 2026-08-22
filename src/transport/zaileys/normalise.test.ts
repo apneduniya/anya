@@ -13,6 +13,17 @@ import {
 import type { ParsedDeletePayload, ParsedMessageContext } from "./schema.js";
 import { computeZaileysUniqueId } from "./unique-id.js";
 
+/**
+ * `toInboundMessage`'s third parameter is required, not defaulted (see that
+ * function's own comment — a default would silently cover a future
+ * production call site forgetting it, reopening the exact bug it exists to
+ * close). Every call site in this file that isn't specifically testing the
+ * lid-mention feature passes this — an explicit "we captured nothing,"
+ * which degrades `isMentioned` to `ctx.isTagMe` alone, matching every one of
+ * these tests' own pre-existing expectations exactly.
+ */
+const NO_SELF_IDENTITY = { jid: null, lid: null };
+
 function fixture(overrides: Partial<ParsedMessageContext> = {}): ParsedMessageContext {
   return {
     uniqueId: "hash-abc123",
@@ -55,65 +66,160 @@ describe("toMessageKind", () => {
 
 describe("toInboundMessage", () => {
   it("maps roomId to chatId, not the vendor's chatId field (which is a message id, not a chat id)", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.chatId).toBe("120363012345678901@g.us");
   });
 
   it("maps uniqueId to our provider message id, not the vendor's chatId field", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.id).toBe("hash-abc123");
   });
 
   it("maps senderId to a branded senderJid", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.senderJid).toBe("919876543210@s.whatsapp.net");
   });
 
   it("maps isTagMe to isMentioned without making any decision from it", () => {
-    expect(toInboundMessage(fixture({ isTagMe: true }), {})?.isMentioned).toBe(true);
-    expect(toInboundMessage(fixture({ isTagMe: false }), {})?.isMentioned).toBe(false);
+    expect(toInboundMessage(fixture({ isTagMe: true }), {}, NO_SELF_IDENTITY)?.isMentioned).toBe(
+      true,
+    );
+    expect(toInboundMessage(fixture({ isTagMe: false }), {}, NO_SELF_IDENTITY)?.isMentioned).toBe(
+      false,
+    );
+  });
+
+  describe("isMentioned — @lid self-mention detection (plan 0009, real production incident)", () => {
+    const SELF_JID = "916290501098:2@s.whatsapp.net";
+    const SELF_LID = "196001486884935@lid";
+    const SELF_IDENTITY = { jid: SELF_JID, lid: SELF_LID };
+
+    it("scenario 1 — a @lid mention of Anya's own identity is detected even though isTagMe (phone-JID-only) misses it — the real reported bug", () => {
+      const message = toInboundMessage(
+        fixture({ isTagMe: false, mentions: [SELF_LID] }),
+        {},
+        SELF_IDENTITY,
+      );
+      expect(message?.isMentioned).toBe(true);
+    });
+
+    it("scenario 2 — a phone-JID mention with a device suffix Anya's own selfJid carries still matches — normalization within one address space, not a cross-space translation", () => {
+      // The mention itself has no device suffix (the common real shape), but
+      // our own captured selfJid does (SELF_JID above) — this is exactly the
+      // case a bare, un-normalized string comparison would miss.
+      const message = toInboundMessage(
+        fixture({ isTagMe: false, mentions: ["916290501098@s.whatsapp.net"] }),
+        {},
+        SELF_IDENTITY,
+      );
+      expect(message?.isMentioned).toBe(true);
+    });
+
+    it("scenario 2b — already-true isTagMe (the existing correct phone-JID case) keeps working, never regressed by the OR", () => {
+      const message = toInboundMessage(
+        fixture({ isTagMe: true, mentions: ["916290501098@s.whatsapp.net"] }),
+        {},
+        SELF_IDENTITY,
+      );
+      expect(message?.isMentioned).toBe(true);
+    });
+
+    it("scenario 3 — mentioning a different real person, not Anya at all, stays false — the fix is additive, never a false positive", () => {
+      const message = toInboundMessage(
+        fixture({ isTagMe: false, mentions: ["183261976379619@lid"] }),
+        {},
+        SELF_IDENTITY,
+      );
+      expect(message?.isMentioned).toBe(false);
+    });
+
+    it("scenario 4 — mentioning both Anya (via lid) and someone else in the same message: isMentioned is true, and mentionedJids still carries both raw entries unchanged", () => {
+      const message = toInboundMessage(
+        fixture({ isTagMe: false, mentions: [SELF_LID, "183261976379619@lid"] }),
+        {},
+        SELF_IDENTITY,
+      );
+      expect(message?.isMentioned).toBe(true);
+      expect(message?.mentionedJids).toEqual([SELF_LID, "183261976379619@lid"]);
+    });
+
+    it("scenario 5 — selfLid capture failed/absent: degrades to isTagMe alone, never throws", () => {
+      const noLid = { jid: SELF_JID, lid: null };
+      expect(
+        toInboundMessage(fixture({ isTagMe: false, mentions: [SELF_LID] }), {}, noLid)?.isMentioned,
+      ).toBe(false);
+      expect(
+        toInboundMessage(fixture({ isTagMe: true, mentions: [] }), {}, noLid)?.isMentioned,
+      ).toBe(true);
+    });
+
+    it("scenario 6 — the real observed production shape: baileys' own me.lid carries a device suffix, an ordinary mention doesn't", () => {
+      // Confirmed live, the first production connect after this fix shipped:
+      // selfLid arrived as "196001486884935:2@lid", not the bare form this
+      // describe block's own SELF_LID constant uses. A pre-deploy sample of
+      // *other* people's senderLid/group_participants/mention values never
+      // showed a suffix — this is specifically about our own connecting
+      // device's own lid, which is why it needed its own regression case
+      // rather than being assumed covered by scenario 1.
+      const suffixedSelfIdentity = { jid: SELF_JID, lid: "196001486884935:2@lid" };
+      const message = toInboundMessage(
+        fixture({ isTagMe: false, mentions: ["196001486884935@lid"] }),
+        {},
+        suffixedSelfIdentity,
+      );
+      expect(message?.isMentioned).toBe(true);
+    });
   });
 
   it("maps isPrefix to isCommand without making any decision from it", () => {
-    expect(toInboundMessage(fixture({ isPrefix: true }), {})?.isCommand).toBe(true);
-    expect(toInboundMessage(fixture({ isPrefix: false }), {})?.isCommand).toBe(false);
+    expect(toInboundMessage(fixture({ isPrefix: true }), {}, NO_SELF_IDENTITY)?.isCommand).toBe(
+      true,
+    );
+    expect(toInboundMessage(fixture({ isPrefix: false }), {}, NO_SELF_IDENTITY)?.isCommand).toBe(
+      false,
+    );
   });
 
   it("maps an empty text string to null rather than an empty string", () => {
-    const message = toInboundMessage(fixture({ text: "" }), {});
+    const message = toInboundMessage(fixture({ text: "" }), {}, NO_SELF_IDENTITY);
     expect(message?.text).toBeNull();
   });
 
   it("preserves non-empty text", () => {
-    const message = toInboundMessage(fixture({ text: "hello" }), {});
+    const message = toInboundMessage(fixture({ text: "hello" }), {}, NO_SELF_IDENTITY);
     expect(message?.text).toBe("hello");
   });
 
   it("converts the epoch-ms timestamp to a Date", () => {
-    const message = toInboundMessage(fixture({ timestamp: 1_755_000_000_000 }), {});
+    const message = toInboundMessage(
+      fixture({ timestamp: 1_755_000_000_000 }),
+      {},
+      NO_SELF_IDENTITY,
+    );
     expect(message?.sentAt).toEqual(new Date(1_755_000_000_000));
   });
 
   it("carries the raw payload through untouched — sanitisation happens later, in repository.ts", () => {
     const raw = { text: "hello group", isForwarded: false };
-    const message = toInboundMessage(fixture(), raw);
+    const message = toInboundMessage(fixture(), raw, NO_SELF_IDENTITY);
     expect(message?.raw).toBe(raw);
   });
 
   it("returns null when roomId is unresolvable, rather than fabricating a chat id", () => {
-    expect(toInboundMessage(fixture({ roomId: null }), {})).toBeNull();
+    expect(toInboundMessage(fixture({ roomId: null }), {}, NO_SELF_IDENTITY)).toBeNull();
   });
 
   it("throws on a structurally invalid senderId rather than silently passing it through", () => {
-    expect(() => toInboundMessage(fixture({ senderId: "not-a-jid" }), {})).toThrow(
-      /not a recognised WhatsApp JID/,
-    );
+    expect(() =>
+      toInboundMessage(fixture({ senderId: "not-a-jid" }), {}, NO_SELF_IDENTITY),
+    ).toThrow(/not a recognised WhatsApp JID/);
   });
 
   it("maps a DM context (isGroup false, roomId is the peer's JID) the same way as a group", () => {
     const message = toInboundMessage(
       fixture({ isGroup: false, roomId: "919876543210@s.whatsapp.net" }),
       {},
+      NO_SELF_IDENTITY,
     );
     expect(message?.isGroup).toBe(false);
     expect(message?.chatId).toBe("919876543210@s.whatsapp.net");
@@ -121,9 +227,13 @@ describe("toInboundMessage", () => {
 
   it("carries a well-formed inbound image through", () => {
     const download = async () => Buffer.from("fake-jpeg-bytes");
-    const message = toInboundMessage(fixture({ chatType: "image" }), {
-      media: { type: "image", mimetype: "image/jpeg", buffer: download },
-    });
+    const message = toInboundMessage(
+      fixture({ chatType: "image" }),
+      {
+        media: { type: "image", mimetype: "image/jpeg", buffer: download },
+      },
+      NO_SELF_IDENTITY,
+    );
     expect(message?.image?.mimeType).toBe("image/jpeg");
   });
 
@@ -133,6 +243,7 @@ describe("toInboundMessage", () => {
         mentions: ["919876543210@s.whatsapp.net", "919000000001@s.whatsapp.net"],
       }),
       {},
+      NO_SELF_IDENTITY,
     );
     expect(message?.mentionedJids).toEqual([
       "919876543210@s.whatsapp.net",
@@ -141,19 +252,23 @@ describe("toInboundMessage", () => {
   });
 
   it("defaults mentionedJids to an empty array when nobody was tagged", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.mentionedJids).toEqual([]);
   });
 
   it("is null for a raw context with no callable replied function", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.repliedTo).toBeNull();
   });
 
   it("carries a callable repliedTo accessor when the raw context has one", async () => {
-    const message = toInboundMessage(fixture(), {
-      replied: async () => ({ isFromMe: true, text: "Anya's earlier reply" }),
-    });
+    const message = toInboundMessage(
+      fixture(),
+      {
+        replied: async () => ({ isFromMe: true, text: "Anya's earlier reply" }),
+      },
+      NO_SELF_IDENTITY,
+    );
     expect(message?.repliedTo).not.toBeNull();
     await expect(message?.repliedTo?.()).resolves.toEqual({
       isFromMe: true,
@@ -485,34 +600,42 @@ describe("toInboundVoiceNote", () => {
 
 describe("toInboundMessage — voiceNote field", () => {
   it("carries a well-formed ptt voice note through", () => {
-    const message = toInboundMessage(fixture({ chatType: "audio" }), {
-      media: {
-        type: "audio",
-        mimetype: "audio/ogg; codecs=opus",
-        ptt: true,
-        buffer: async () => Buffer.from("ogg bytes"),
+    const message = toInboundMessage(
+      fixture({ chatType: "audio" }),
+      {
+        media: {
+          type: "audio",
+          mimetype: "audio/ogg; codecs=opus",
+          ptt: true,
+          buffer: async () => Buffer.from("ogg bytes"),
+        },
       },
-    });
+      NO_SELF_IDENTITY,
+    );
     expect(message?.voiceNote?.mimeType).toBe("audio/ogg; codecs=opus");
     // Still generically archivable through `attachment`, independently:
     expect(message?.attachment?.kind).toBe("audio");
   });
 
   it("is null for a shared (non-ptt) audio file, even though attachment still carries it", () => {
-    const message = toInboundMessage(fixture({ chatType: "audio" }), {
-      media: {
-        type: "audio",
-        mimetype: "audio/mpeg",
-        ptt: false,
-        buffer: async () => Buffer.from("mp3 bytes"),
+    const message = toInboundMessage(
+      fixture({ chatType: "audio" }),
+      {
+        media: {
+          type: "audio",
+          mimetype: "audio/mpeg",
+          ptt: false,
+          buffer: async () => Buffer.from("mp3 bytes"),
+        },
       },
-    });
+      NO_SELF_IDENTITY,
+    );
     expect(message?.voiceNote).toBeNull();
     expect(message?.attachment?.kind).toBe("audio");
   });
 
   it("is null for a text message with no media", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.voiceNote).toBeNull();
   });
 });
@@ -633,20 +756,24 @@ describe("toInboundAttachment", () => {
 
 describe("toInboundMessage — attachment field", () => {
   it("carries a well-formed inbound document attachment through", () => {
-    const message = toInboundMessage(fixture({ chatType: "document" }), {
-      media: {
-        type: "document",
-        mimetype: "application/pdf",
-        fileName: "poster.pdf",
-        buffer: async () => Buffer.from("pdf bytes"),
+    const message = toInboundMessage(
+      fixture({ chatType: "document" }),
+      {
+        media: {
+          type: "document",
+          mimetype: "application/pdf",
+          fileName: "poster.pdf",
+          buffer: async () => Buffer.from("pdf bytes"),
+        },
       },
-    });
+      NO_SELF_IDENTITY,
+    );
     expect(message?.attachment?.kind).toBe("document");
     expect(message?.attachment?.mimeType).toBe("application/pdf");
   });
 
   it("is null for a text message with no media", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.attachment).toBeNull();
   });
 });
@@ -722,15 +849,19 @@ describe("extractReadReceiptKey", () => {
 
 describe("toInboundMessage — readReceiptKey field", () => {
   it("carries a well-formed key through from raw.message().key", () => {
-    const message = toInboundMessage(fixture(), {
-      message: () => ({
-        key: {
-          remoteJid: "120363012345678901@g.us",
-          id: "3EB0ABC123",
-          fromMe: false,
-        },
-      }),
-    });
+    const message = toInboundMessage(
+      fixture(),
+      {
+        message: () => ({
+          key: {
+            remoteJid: "120363012345678901@g.us",
+            id: "3EB0ABC123",
+            fromMe: false,
+          },
+        }),
+      },
+      NO_SELF_IDENTITY,
+    );
     expect(message?.readReceiptKey).toEqual({
       remoteJid: "120363012345678901@g.us",
       id: "3EB0ABC123",
@@ -739,7 +870,7 @@ describe("toInboundMessage — readReceiptKey field", () => {
   });
 
   it("is null when the raw payload carries no resolvable key", () => {
-    const message = toInboundMessage(fixture(), {});
+    const message = toInboundMessage(fixture(), {}, NO_SELF_IDENTITY);
     expect(message?.readReceiptKey).toBeNull();
   });
 });

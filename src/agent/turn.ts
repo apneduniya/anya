@@ -35,6 +35,7 @@ import {
 } from "./context.js";
 import { extractMemoriesFromTurn } from "../memory/extract.js";
 import { buildPermissionHandler } from "./permissions.js";
+import type { WriteAllowlistConfig } from "./write-allowlist.js";
 import { classifyArchiveTool } from "../tools/archive/tool-classification.js";
 import { classifyMemoryTool } from "../tools/memory/tool-classification.js";
 import { classifyRecallTool } from "../tools/recall/tool-classification.js";
@@ -112,6 +113,7 @@ import {
   startBrowserToolServer,
 } from "../tools/browser/server.js";
 import { classifyBrowserTool } from "../tools/browser/tool-classification.js";
+import type { BrowserContextRegistry } from "../tools/browser/context-registry.js";
 import { ambientWorkspaceScope } from "../workspace/scope.js";
 import { createConnectToken } from "../tools/pipedream/client.js";
 import { refreshAppToolCache as refreshPipedreamAppToolCache } from "../tools/pipedream/sync.js";
@@ -182,6 +184,10 @@ export interface RunTurnDeps {
     readonly model: string;
   };
   readonly dryRun: boolean;
+  /** `config.writeAllowlist` — see `write-allowlist.ts`'s own header for
+   * what this can and cannot ever pre-approve (never `share`/roles/
+   * connections). */
+  readonly writeAllowlist: WriteAllowlistConfig;
   /** What `tools/archive/server.ts`'s `send_attachment` tool and
    * `tools/connections/server.ts`'s `connect_app` tool actually send
    * through — narrowed the same way `agent/handle-message.ts`'s own
@@ -218,6 +224,13 @@ export interface RunTurnDeps {
    * credential — so this is checked explicitly rather than inferred from
    * some other value being blank. */
   readonly browserEnabled: boolean;
+  /** One real instance, constructed once at boot (`src/index.ts`) and
+   * shared across every turn — never per turn. Keeps a scope's Chromium
+   * context alive *across* turns instead of relaunching it on every one;
+   * see `tools/browser/context-registry.ts`'s own header for the real,
+   * live-verified "the browser tab keeps closing" bug this closes
+   * (2026-08-22). */
+  readonly browserContextRegistry: BrowserContextRegistry;
   /** `config.model.claudeConfigDir` — `null` means no override (today's
    * behavior: inherit whatever `CLAUDE_CONFIG_DIR` the launching process
    * has). When set, passed explicitly via `SessionOptions.env` so it wins
@@ -978,6 +991,7 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
         workspaceBaseDir: deps.workspaceBaseDir,
         workspaceQuotaBytes: deps.workspaceQuotaBytes,
         log: deps.log,
+        contextRegistry: deps.browserContextRegistry,
       });
     } catch (err: unknown) {
       deps.log.error(
@@ -1068,6 +1082,13 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
   // risk the two drifting (e.g. one reading `turnScope` before a later
   // reassignment this file doesn't have yet, but might).
   const browserAmbientScope = browserServer ? ambientWorkspaceScope(turnScope) : null;
+  // Unconditional, unlike `browserAmbientScope` above — the workspace server
+  // mounts independently of the browser feature, and `write-allowlist.ts`'s
+  // `write_file` rule needs to know this turn's ambient scope regardless of
+  // whether a browser tool server happens to exist this turn (added
+  // 2026-08-22, adversarial review — see that file's own header for the gap
+  // this closes).
+  const workspaceAmbientScope = ambientWorkspaceScope(turnScope);
   // Plan 0005 Phase 4 — `Bash` is re-enabled (removed from `disallowedTools`)
   // only for a turn holding `use_shell`, and only ever with a real,
   // enabled sandbox attached; see `exec-sandbox.ts`'s own header for why
@@ -1304,6 +1325,8 @@ export async function runTurn(deps: RunTurnDeps, input: AgentTurnInput): Promise
     log: deps.log,
     dryRun: deps.dryRun,
     browserAmbientScope,
+    writeAllowlist: deps.writeAllowlist,
+    workspaceAmbientScope,
   });
 
   // Merged rather than two separate `env` writers: `SessionOptions.env` is
