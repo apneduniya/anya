@@ -750,6 +750,70 @@ Application layout — **built** vs *planned*:
   `persona/` is the validated character-file loader + system-prompt assembly
   (`agents/product/persona.md`); `fake/` is the `AgentSession`-shaped test double `pnpm test` runs
   against — no real `claude` CLI, no `ANTHROPIC_API_KEY`, no live cost or nondeterminism.
+  **Added 2026-08-22, closes a real operator report** ("Anya didn't respond to a 'remember this'
+  message, and separately she's replying uselessly") — investigated against real production
+  `messages`/`memories` rows before writing anything, not guessed. `no-action-instruction.ts`'s
+  `buildNoActionInstruction()`: found three real messages in one 20-hour window whose entire
+  reply text was the model narrating its own non-decision ("This is just an announcement to the
+  group, not a request for Anya to do anything. No action needed from me here.") — a direct
+  violation of core rule 1 (the decision to speak is deterministic code), using `turn.ts`'s own
+  pre-existing empty-text-means-silence path, which nothing had ever told the model to prefer over
+  narrating. Took six review rounds to land: an early draft's example named a real chapter
+  member (replaced with a fictional one — this file quotes real production text as evidence but
+  must never *reproduce* an identifiable person's name in what ships to every deployment), and the
+  original examples were entirely group-shaped, which risked an ordinary short DM reply ("ok cool")
+  being misjudged as "nothing to do" — closed with an explicit paragraph: in a DM almost everything
+  said to Anya is addressed to her, so silence there is reserved for the rare case that's genuinely
+  like the group scenario (a stray forwarded message), not an ordinary short reply.
+  `reminder-offer-instruction.ts`'s `buildReminderOfferInstruction()` closes a second, separate gap
+  found the same investigation: a real, correctly-extracted time-bound memory ("full GDG core team
+  meeting tomorrow at 10 pm," confidence 1) never became an actual reminder, confirmed by querying
+  the real `automations` table directly (zero rows, ever) — extraction is deliberately passive and
+  silent (`agents/architecture/memory.md`), so nothing else in the system was ever going to bridge
+  a stored fact into `tools/automations/`'s `create_automation`. The instruction is deliberately
+  soft ("mention you can set one up," never "always create one") — the tool's own existing
+  write-confirmation gate, not this instruction, is what actually prevents an unwanted automation.
+  The two instructions are cross-referenced against each other in their own text, since a
+  time-bound fact could otherwise read as both "say nothing" and "offer a reminder" in the same
+  turn.
+
+  The same investigation found `history.ts`'s flat `HISTORY_MESSAGE_LIMIT = 10` losing real
+  context in a busy chat: a real message ("gdg, u remember this or forgot??") scrolled out of the
+  10-message window in 53 minutes behind roughly 19 unrelated messages in the real chapter group,
+  confirmed against real timestamps rather than assumed, so a later, genuinely-triggered turn
+  ("anya?? dont be shy answer") had no way to see it and answered out of genuine ignorance, not
+  evasion. Replaced with a hybrid time+count window: `HISTORY_MIN_MESSAGES` (10, unconditionally
+  kept — unchanged behavior for a quiet chat) plus `HISTORY_WINDOW_MINUTES` (60) for anything
+  older, capped overall at `HISTORY_MAX_MESSAGES` (40) for cost. **Both the window filter and the
+  query's own `ORDER BY`/`LIMIT` use `created_at`, never `sentAt`** — a review round caught a first
+  version filtering by `created_at` while still ordering/limiting by `sentAt`, which could disagree
+  about which rows reached the filter at all for a message delivered late (old `sentAt`, recent
+  `created_at`); `created_at` throughout matches `transport/repository.ts`'s own
+  `loadLastOutboundRun`/`isContinuationOfAnyaReply`, which already avoid `sentAt` for the identical
+  clock-skew reason.
+
+  `ANYA_ALWAYS_EXTRACT_ENABLED` (off by default, same opt-in cost posture as
+  `relevance`/`continuation`) closes a third gap from the same investigation: `memory/extract.ts`'s
+  classifier only ever ran on the one message that triggered a turn, so anything said in a message
+  that never triggered Anya (no mention, no name-keyword, relevance/continuation off or missed) was
+  never even considered for extraction — confirmed real, since both the meeting time and a
+  ticket-launch time above were only captured because those particular messages happened to also
+  trigger a turn. `handle-message.ts`'s `alwaysExtract` runs the classifier on an admitted-but-
+  untriggered message too, called from exactly one place — `processTurnForBatch`'s
+  `!triggered && !awaitingReply` branch, plus the DM rate-cap's own early return — and that
+  placement is load-bearing, not incidental: a first version called it at record time in
+  `handleIncomingMessage`, before the admission gate ever ran, so a complete stranger's DM or a
+  message in an unconfigured group could be extracted purely because an organization existed
+  somewhere; fixed by moving the call past admission rather than adding a second check. Also gated
+  on the same org-wide usage cap `runTurn` checks before starting (a gap the DM rate-cap's own
+  early return was found to silently skip, in review, before being fixed to check first). Passes
+  `allowSupersede: false` (new field on `ExtractTurnInput`) since this path can never produce a
+  reply to carry a supersede notice — reuses the same "keep both rather than silently destroy one"
+  rule `share`-scoped memories already had (`KeptContradiction.reason` now distinguishes `"shared"`
+  from the new `"no-reply-path"` case in `turn.ts`'s own `describeExtraction()` text). Runs
+  independently of, and is made mutually exclusive per-chat with, `runTurn`'s own triggered-turn
+  extraction by that same branch placement — a residual, disclosed risk remains across *different*
+  senders in the same chat racing each other, not closed by this change.
 - **`src/tools/accounts/`** (plan 0005 Phase 6, closes a rule-11 gap plan 0003 §5 edge case 13
   had already named and left open) - `types.ts`'s `McpAccountSource` port, one method
   (`resolveSessionTools(db, organizationId, asker, turn): Promise<SessionToolConfig>`), read-side
@@ -786,7 +850,46 @@ Application layout — **built** vs *planned*:
   `pipedream_tool_cache` DB surface. `agent/capabilities.ts`'s `resolvePipedreamSessionTools`
   mounts **one server per connection**, never per app — two connections of the same app (a
   member's personal Gmail alongside the org's shared Gmail) must never collapse into one server
-  name, or whichever loaded last would silently win.
+  name, or whichever loaded last would silently win. **Added 2026-08-22, closes a real gap found
+  investigating a "Gmail tools never showed up" report**: `sync.ts`'s `refreshAppToolCache` existed
+  but nothing had ever called it for a real deployment outside `connect_app`'s own one-time refresh
+  at connect time — confirmed directly against production's `pipedream_tool_cache` table, which had
+  a real, active Gmail connection with **zero** cached tool rows, so every turn correctly resolved
+  zero Gmail tools per `account-source.ts`'s own "degrade to empty on any gap" posture; this was
+  never a bug in that posture, only in the fact nothing kept the cache warm afterward.
+  `account-source.ts`'s `resolveSessionTools` now self-heals: on finding an active connection whose
+  app has zero cached tools, it fires `refreshAppToolCache` in the background rather than leaving
+  the gap to persist until a human happened to notice and re-run something by hand. This one block
+  took five review rounds to get right, worth recording in full since the same shape of mistake
+  recurred across rounds rather than being caught once and done: healing was first keyed per
+  *connection*, which let two connections of the same app race the cache's own unique
+  `(app_slug, tool_name)` index — fixed by deduping to per-app-slug. It then had no timeout, so a
+  real Pipedream outage could hang the healing call indefinitely — fixed with a 4-second
+  `Promise.race`. It then added a 5-minute per-app cooldown (`lastHealAttemptAt`) to stop repeated
+  attempts hammering a genuinely-broken app every turn, but the cooldown's own early return
+  skipped the cheap cache re-read too, not just the expensive refresh — caught before the next
+  review round and fixed to always re-read regardless of cooldown state. The review round after
+  that found two compounding bugs in what was left: the re-read sat unguarded inside
+  `resolveSessionTools`'s own outer try/catch, which returns an empty tool set for the **entire
+  org** on any throw — a transient DB error re-reading one app's cache could have silently
+  unmounted every *other* healthy connection's tools too; and, the more severe of the two, the
+  refresh call was **awaited**, adding up to a real 4 seconds of latency to any WhatsApp reply that
+  touched an app with an empty cache — a prior comment on this exact code had wrongly asserted
+  this "doesn't meaningfully delay the reply," which was untested and wrong. Both closed by the
+  same fix rather than two patches: rewriting the heal call to be genuinely fire-and-forget
+  (`void Promise.race([...]).catch(...)`) rather than awaited, which structurally removes the
+  blast-radius bug too, since fire-and-forget code no longer sits inside the outer try/catch's own
+  call chain — no separate per-app try/catch was needed once this was fixed at the root.
+  Live-verified end to end (`account-source.live.test.ts`, real Postgres, a faked, deliberately
+  slow `refreshAppToolCache` so a regression back to "awaited" would show up as ~2s elapsed instead
+  of the ~450ms baseline the surrounding real DB round trips alone cost): `resolveSessionTools`
+  returns before the heal completes, and a second call afterward sees the healed cache. Zero test
+  coverage existed across every one of the first four rounds — this file is the first coverage this
+  block has ever had. `scripts/sync-pipedream-tools.ts` (`pnpm sync:pipedream-tools [appSlug]`) is
+  the operator-facing counterpart for a manual refresh, and `deploy/anya-pipedream-sync.{service,
+  timer}` runs it unattended every 6 hours in production, so an empty cache is now closed by three
+  independent layers — the one-time refresh at connect time, the per-turn self-heal above, and this
+  periodic sweep — rather than depending on any single one never failing silently again.
 - **`src/tools/memory/`** (plan 0001, extended plan 0006) - `forget`/`share`/
   `who_can_see`/`undo_last_change`, all natural-language-invocable (the model calls these as tools;
   there is no slash command to type). **`whatdoyouknow` and `who_is` moved out 2026-08-21** into
