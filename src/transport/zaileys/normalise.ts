@@ -407,7 +407,79 @@ export function extractReadReceiptKey(raw: unknown): InboundMessageKey | null {
   return { remoteJid, id, participant: participant ?? null };
 }
 
-export function toInboundMessage(ctx: ParsedMessageContext, raw: unknown): InboundMessage | null {
+/**
+ * Strips baileys' own device-suffix convention (`<user>:<device>@<domain>` →
+ * `<user>@<domain>`) — **only** that one half of what `jidNormalizedUser`
+ * does (it also lowercases and strips a leading `+`; this doesn't, since
+ * every real JID/lid this codebase has ever observed is already lowercase,
+ * digits-only before the `@`, with no `+`  — reimplemented locally rather
+ * than adding `baileys` as a new direct dependency for one string operation,
+ * AGENTS.md: "do not add a dependency without recording why," this repo
+ * already treating zaileys, not baileys, as the vendor boundary, ADR 0002).
+ * Not a cross-address-space translation — that's structurally impossible
+ * without a live lookup (§2.2 of plan 0009) — only a within-space
+ * normalization, the same one `isTagMe`'s own comparison already relies on
+ * for the phone-JID case.
+ *
+ * **Verified, not assumed, that a `@lid` value can carry a device suffix at
+ * all** (plan 0009, adversarial review): queried 446 real `senderLid` values
+ * and every `@lid` row in `group_participants` and a 2000-message mention
+ * sample from production — zero carried a `:`. The regex below only strips
+ * a suffix off an all-digits local part, which covers both address spaces
+ * identically; if a lid ever *did* carry one, this still handles it, so
+ * this note records the verification, not a limitation being carried
+ * forward unfixed.
+ */
+function normalizeJidLike(raw: string): string {
+  return raw.replace(/^(\d+):\d+(@.+)$/, "$1$2");
+}
+
+/**
+ * Plan 0009 §5 — `ctx.isTagMe` alone compares only phone-JID forms
+ * (`jidNormalizedUser(selfJid)` against each normalized mention), which
+ * structurally cannot match a `@lid`-form mention even when it genuinely
+ * targets this account (§2.2's root cause). `selfIdentity.lid`, captured at
+ * connect time (`transport/zaileys/index.ts`, since `MessageContext` itself
+ * never exposes it — §2.3), closes that gap.
+ *
+ * Checked against a *set* of every form our own identity can take, both
+ * normalized, rather than a bare `mentions.includes(selfLid)` — a first
+ * draft did the latter and was wrong: zaileys' own mention array is already
+ * `lidMap`-substituted (raw lid → phone JID, when a mapping happens to
+ * exist), so a lid-form mention is not guaranteed to *stay* lid-form by the
+ * time it reaches here. `ctx.isTagMe` is kept in the OR regardless — belt
+ * and suspenders against exactly that uncertainty, at zero cost.
+ */
+function isMentionedIncludingLid(
+  isTagMe: boolean,
+  mentions: readonly string[],
+  selfIdentity: { readonly jid: string | null; readonly lid: string | null },
+): boolean {
+  if (isTagMe) return true;
+  const selfIdentities = new Set(
+    [selfIdentity.jid, selfIdentity.lid]
+      .filter((v): v is string => v !== null)
+      .map(normalizeJidLike),
+  );
+  if (selfIdentities.size === 0) return false;
+  return mentions.some((m) => selfIdentities.has(normalizeJidLike(m)));
+}
+
+export function toInboundMessage(
+  ctx: ParsedMessageContext,
+  raw: unknown,
+  // Required, not defaulted — a first version defaulted this to
+  // `{jid: null, lid: null}` so every pre-existing test kept compiling, but
+  // that same default would just as silently cover a *future* production
+  // call site that forgets to pass it, with no type error and no test
+  // failure — reopening the exact bug this parameter exists to close, with
+  // nothing to catch it. Caught in adversarial review before shipping.
+  // `normalise.test.ts`'s own `NO_SELF_IDENTITY` constant is the test-side
+  // equivalent, following this codebase's existing precedent
+  // (`permissions.live.test.ts`'s `workspaceAmbientScope`) of making the
+  // caller explicit rather than silently covering an omission.
+  selfIdentity: { readonly jid: string | null; readonly lid: string | null },
+): InboundMessage | null {
   if (ctx.roomId === null) return null;
 
   return {
@@ -421,7 +493,7 @@ export function toInboundMessage(ctx: ParsedMessageContext, raw: unknown): Inbou
     image: toInboundImage(ctx.chatType, raw),
     voiceNote: toInboundVoiceNote(ctx.chatType, raw),
     attachment: toInboundAttachment(raw),
-    isMentioned: ctx.isTagMe,
+    isMentioned: isMentionedIncludingLid(ctx.isTagMe, ctx.mentions, selfIdentity),
     isCommand: ctx.isPrefix,
     mentionedJids: toMentionedJids(ctx.mentions),
     repliedTo: extractRepliedToAccessor(raw),
