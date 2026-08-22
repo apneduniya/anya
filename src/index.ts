@@ -263,7 +263,6 @@ async function start({
       nodeEnv: config.nodeEnv,
       chapterTimezone: config.chapterTimezone,
       dryRun: config.safety.dryRun,
-      shadowMode: config.safety.shadowMode,
       commit: build.sha,
       commitSource: build.source,
     },
@@ -271,7 +270,6 @@ async function start({
   );
 
   if (config.safety.dryRun) log.warn("ANYA_DRY_RUN is on — nothing will be sent");
-  if (config.safety.shadowMode) log.warn("ANYA_SHADOW_MODE is on — proactive output goes to DM");
   // Same absent-means-disabled posture Notion used to have: an unconfigured
   // deployment logs once, at boot, rather than every turn silently reaching
   // for a broker that was never set up.
