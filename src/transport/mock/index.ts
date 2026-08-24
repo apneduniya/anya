@@ -346,6 +346,15 @@ export function createMockTransport(seed: MockTransportSeed): MockTransport {
         return {
           isFromMe: target.isFromMe,
           text: target.text.length > 0 ? target.text : null,
+          // Real, addressable — `target.id` is the same id `send()`/
+          // `receiveMessage()` handed to `recordOutboundMessage`/
+          // `recordInboundMessage` for this exact message, so
+          // `resolveGenuineReplyAuthorship`'s correlation against
+          // `messages.quoteKey` succeeds here exactly like it would against
+          // a real zaileys-resolved quote (plan 0007 scenario 19) — the mock
+          // has no wire to forge from, but the correlation path itself stays
+          // exercisable end to end via `pnpm mock:whatsapp`.
+          quoteKey: { remoteJid: target.chatId, id: target.id, participant: null },
         };
       };
       const message: InboundMessage = {

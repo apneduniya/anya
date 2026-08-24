@@ -235,18 +235,41 @@ proves the code you tested, and nothing tells you what you didn't.
   during that same live run). Verified empirically to be a real assertion, not a no-op: flipping the
   mock's capability to `false` skips it correctly; injecting a real failure into `send()` fails it.
 
-**Still open — scenario 19, forged authorship.** zaileys resolves an inbound reply-quote from the
-wire (`contextInfo.participant`/`quotedMessage`) whenever its own message store misses, which is the
-common case on this deployment (`createClient` configures no store). Both `isFromMe` and the quoted
-text are then attacker-controlled. Not exploitable today — `ANYA_CONTINUATION_ENABLED` defaults off,
-so `createReplyToAnyaRule` (the trigger this would forge) is not in the pipeline — but stage 1
-(already merged before this fix) is the first thing to *render* a forged quote to the model as fact
-the moment that switch flips. Deferred deliberately, not overlooked: the fix belongs in
-`extractRepliedToAccessor` (`normalise.ts`), correlating the inbound `contextInfo.stanzaId` against
-this codebase's own `messages.quote_key` — now that it exists — to resolve genuine authorship
-instead of trusting the wire. That is a transport-layer function gaining a DB dependency it does not
-have today, which is an architecture decision, not a mechanical fix, and did not belong rushed into
-the same PR as the send-path rebuild above.
+**Fixed 2026-08-23 — scenario 19, forged authorship.** zaileys resolves an inbound reply-quote from
+the wire (`contextInfo.participant`/`quotedMessage`) whenever its own message store misses, which is
+the common case on this deployment (`createClient` configures no store). Both `isFromMe` and the
+quoted text are then attacker-controlled.
+
+The architecture concern that deferred this — giving a transport-layer function a DB dependency it
+didn't have — turned out to have a clean resolution that avoids the trade entirely: `normalise.ts`
+stays pure. `extractRepliedToAccessor` now additionally extracts `quoteKey`, the *quoted* message's
+own real, vendor-neutral key (reusing `extractReadReceiptKey` as-is against the resolved context,
+which is `MessageContext`-shaped like any other and already exposes the same `.message()` method) —
+this is still just a claim, the id the sender says it's quoting, computed from the same wire data as
+before. The actual verification — correlating that id against `messages.quoteKey` to answer from
+what this codebase itself recorded — lives one layer up, in `transport/repository.ts`'s new
+`resolveGenuineReplyAuthorship(db, chatId, quoteKey)`, which already had DB access. No matching row
+(an unrecorded target, or a genuinely fabricated id) resolves to `null` — fail-closed, never a
+fallback to trusting the wire.
+
+Two call sites needed it, not one, and finding the second was the point of not treating the fix as
+done after the first: `agent/triggers.ts`'s `createReplyToAnyaRule` is the trigger decision (a forged
+claim must never fire the rule), but `agent/turn.ts`'s render path — `buildTurnPrompt`/
+`buildRepliedToLine`, which states "one of Anya's own earlier messages" as fact to the model
+*regardless of which trigger fired* — was the actual risk the plan's own §8 note called out ("the
+first thing to render a forged quote to the model as fact"), and fixing only the rule would have left
+it wide open the moment any other trigger (an @mention, a command) fired on a message that also
+carried a forged self-quote. Both now verify before trusting `isFromMe: true`; an unconfirmed claim
+degrades to "someone else's message" (text kept — it's still a real, if unverified, quote of
+*something*, and already passes through `quoted()`'s escaping either way) rather than being dropped
+or, worse, trusted. `transport/mock/index.ts`'s `repliedTo` accessor gained a matching `quoteKey` too,
+so the fix stays exercisable end-to-end via `pnpm mock:whatsapp`, not just in unit tests.
+
+Live-verified against real Postgres (`turn.live.test.ts`'s new
+"reply-quote authorship verification (plan 0007 scenario 19)" describe block): a forged self-quote
+with no matching `messages` row renders as "an earlier message from someone else in this chat," never
+as Anya's own; a genuine self-quote renders using the row's own recorded text, not whatever copy the
+wire carried.
 
 The 5.1 policy (when she quotes) is unaffected by any of this and can land independently once
 scenario 19 is resolved or explicitly accepted as a residual risk.

@@ -13,7 +13,7 @@ import { and, desc, eq, gt, inArray, notInArray, sql } from "drizzle-orm";
 import { contacts, messages } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import type { Clock } from "../lib/time.js";
-import type { InboundMessage, Jid, MessageKind } from "./types.js";
+import type { InboundMessage, InboundMessageKey, Jid, MessageKind } from "./types.js";
 
 /**
  * The `contacts` row Anya's own messages are attributed to.
@@ -473,4 +473,55 @@ export async function isContinuationOfAnyaReply(
   if (last.sourceVendor === "automation") return false;
   if (last.createdAt.getTime() < since.getTime()) return false;
   return secondLast.senderJid === senderJid;
+}
+
+/**
+ * Answers "who actually said this, and what did they actually say" for a
+ * resolved reply-quote's target — plan 0007 scenario 19, a real forgery
+ * path found in review. `RepliedToMessage.isFromMe`/`.text` are the
+ * *wire's own claim*: when the resolving transport's message store misses
+ * (the common case for this deployment — zaileys' `createClient` configures
+ * none), both fields resolve straight from the quoting message's own
+ * `contextInfo`, which the sender fully controls. Trusting them directly
+ * would let anyone forge "Anya said X" with no @mention and no command —
+ * exactly the authentication `agent/triggers.ts`'s `createReplyToAnyaRule`
+ * needs for that trigger.
+ *
+ * The fix is to stop trusting the claim and check it: `quoteKey` is the
+ * *quoted message's own* real, vendor-neutral key — the id the sender is
+ * claiming to quote, not the sender's claim about who wrote it. This looks
+ * that id up against `messages.quoteKey`, which every row (inbound and
+ * outbound alike) already carries from the point it was genuinely recorded
+ * (see `recordInboundMessage`/`recordOutboundMessage` above), and answers
+ * from that row's own `senderJid`/`body` instead — ground truth this
+ * codebase itself wrote, not the wire's say-so.
+ *
+ * Scoped by the caller's own `chatId`, not `quoteKey.remoteJid` — the same
+ * "always scope by the chat you're actually in" reasoning plan 0007 §4 row 4
+ * already applies to outbound quoting, mirrored here for the inbound
+ * direction: trusting a self-reported `remoteJid` would let a forged key
+ * redirect the lookup at a message from a chat the current sender was never
+ * part of.
+ *
+ * Returns `null` — not the wire's claim, not a guess — when no matching row
+ * exists (a `quoteKey` this codebase never recorded, or one that predates
+ * this column). Fail-closed on purpose: an unverifiable claim is treated as
+ * "not a confirmed reply to Anya," never as "trust the wire instead," which
+ * would silently reopen exactly the hole this function exists to close.
+ */
+export async function resolveGenuineReplyAuthorship(
+  db: Db,
+  chatId: Jid,
+  quoteKey: InboundMessageKey,
+): Promise<{ isFromMe: boolean; text: string | null } | null> {
+  const [row] = await db
+    .select({ senderJid: messages.senderJid, body: messages.body })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), sql`${messages.quoteKey} ->> 'id' = ${quoteKey.id}`))
+    .limit(1);
+  if (row === undefined) return null;
+  return {
+    isFromMe: row.senderJid === ANYA_CONTACT_JID,
+    text: row.body.length > 0 ? row.body : null,
+  };
 }

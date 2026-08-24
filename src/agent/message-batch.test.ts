@@ -174,11 +174,15 @@ describe("createMessageBatcher", () => {
 });
 
 describe("mergeBatchMessages", () => {
+  // `quoteKey: null` throughout — this suite is about which bubble's
+  // accessor wins the merge, not about verifying authorship (that's
+  // `triggers.test.ts`'s `createReplyToAnyaRule` coverage, plan 0007
+  // scenario 19); `mergedRepliedTo` itself never reads this field.
   function repliesToAnya(text: string | null = "an Anya reply"): RepliedToAccessor {
-    return async () => ({ isFromMe: true, text });
+    return async () => ({ isFromMe: true, text, quoteKey: null });
   }
   function repliesToSomeoneElse(text: string | null = "someone else's message"): RepliedToAccessor {
-    return async () => ({ isFromMe: false, text });
+    return async () => ({ isFromMe: false, text, quoteKey: null });
   }
 
   // Greptile P1 (first attempt), verified real: `{ ...last, ... }` alone
