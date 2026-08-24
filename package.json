@@ -43,12 +43,12 @@
     "enrich:directory-profiles": "tsx --env-file=.env scripts/enrich-directory-profiles.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.117.1",
-    "@aws-sdk/client-s3": "^3.1107.0",
+    "@anthropic-ai/sdk": "^0.120.0",
+    "@aws-sdk/client-s3": "^3.1115.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@rocky-proxy/sdk": "file:./vendor/rocky-proxy/sdk",
     "croner": "^10.0.1",
-    "drizzle-orm": "^0.44.0",
+    "drizzle-orm": "^0.45.2",
     "libphonenumber-js": "^1.13.11",
     "luxon": "^3.5.0",
     "pino": "^10.0.0",
